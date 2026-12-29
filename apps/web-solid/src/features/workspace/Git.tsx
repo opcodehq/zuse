@@ -4,10 +4,11 @@ import { rpc } from "@/core/connection";
 import { M } from "@/core/methods";
 import { RpcError } from "@/core/rpc";
 import { state } from "@/core/store";
+import { t } from "@/features/settings/i18n";
 import { Icon } from "@/ui/Icon";
 import { Button, Menu, TextField, Toggle } from "@/ui/primitives";
 import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
-import { createWriter, WriteButton, WritingNote } from "./git-writing";
+import { createWriter, Prose, WriteButton, WritingNote } from "./git-writing";
 import { Banner, Empty, Loading, statusLetter, statusTone } from "./parts";
 import { emptyGit, errorText, gitPending, setGitSnapshot, setWorkspace, workspace, type Target } from "./store";
 import type { GitFileStatus, GitOperation, GitWorkspace } from "./types";
@@ -152,6 +153,8 @@ export function GitPanel(props: { target: Target }) {
     const s = snapshot();
     return s && available() ? primaryAction(s, created() ?? s.createdPullRequestUrl ?? null) : null;
   };
+  // The card below has the filled button while there is work to commit.
+  const stepVariant = () => (form() === "pr" || snapshot()?.files.length ? "default" : "primary");
   const failure = () => notice() ?? git().error ?? git().fetchError;
   const canCommit = () => stagedPaths().length > 0 && message().trim().length > 0 && !busy();
 
@@ -193,14 +196,14 @@ export function GitPanel(props: { target: Target }) {
             <Show
               when={action().kind !== "openPr"}
               fallback={
-                <Button size="sm" variant="primary" onClick={() => window.open((action() as { url: string }).url, "_blank", "noopener")}>
+                <Button size="sm" variant={stepVariant()} onClick={() => window.open((action() as { url: string }).url, "_blank", "noopener")}>
                   Open PR
                 </Button>
               }
             >
               <Button
                 size="sm"
-                variant="primary"
+                variant={stepVariant()}
                 disabled={busy()}
                 onClick={() => {
                   const kind = action().kind;
@@ -253,7 +256,8 @@ export function GitPanel(props: { target: Target }) {
             <div class="ws-git-body">
               <Show when={form() === "pr"}>
                 <form
-                  class="ws-form"
+                  class="ws-card"
+                  aria-label="Create pull request"
                   onSubmit={(e) => {
                     e.preventDefault();
                     const value = pr();
@@ -263,30 +267,34 @@ export function GitPanel(props: { target: Target }) {
                     );
                   }}
                 >
-                  <div class="ws-form-title">Create pull request</div>
-                  <div class="ws-text-box">
-                    <input class="ws-text-title" placeholder="Title" aria-label="Pull request title" value={pr().title} onInput={(e) => setPr({ ...pr(), title: e.currentTarget.value })} ref={focusSoon} />
-                    <textarea placeholder="Description" aria-label="Pull request description" rows={3} value={pr().body} onInput={(e) => setPr({ ...pr(), body: e.currentTarget.value })} />
-                    <Show when={prWriter.offered()}>
-                      <div class="ws-text-actions"><WriteButton writer={prWriter} label="Write the title and description" /></div>
+                  <div class="ws-route">
+                    <Icon name="git-branch" size={13} class="ws-muted" />
+                    <span class="ws-truncate ws-route-from">{s().branch}</span>
+                    <Icon name="arrow-right" size={13} class="ws-muted" />
+                    <input placeholder={t("native-git_default_branch", "Default branch")} aria-label="Base branch" value={pr().base} onInput={(e) => setPr({ ...pr(), base: e.currentTarget.value })} />
+                    <Show when={!pr().showRepository}>
+                      <button type="button" class="ws-route-more" onClick={() => setPr({ ...pr(), showRepository: true })}>{t("native-git_other_repository", "Other repository…")}</button>
                     </Show>
                   </div>
-                  <WritingNote writer={prWriter} />
-                  <TextField placeholder="Base branch (optional)" aria-label="Base branch" value={pr().base} onInput={(e) => setPr({ ...pr(), base: e.currentTarget.value })} />
                   <Show when={pr().showRepository}>
-                    <TextField placeholder="owner/repo" aria-label="Base repository" value={pr().repository} onInput={(e) => setPr({ ...pr(), repository: e.currentTarget.value })} />
+                    <div class="ws-route">
+                      <input placeholder="owner/repo" aria-label="Base repository" value={pr().repository} onInput={(e) => setPr({ ...pr(), repository: e.currentTarget.value })} />
+                    </div>
                   </Show>
-                  <div class="ws-form-row">
+                  <Prose writer={prWriter} lines={4}>
+                    <input class="ws-prose-title" placeholder="Title" aria-label="Pull request title" value={pr().title} onInput={(e) => setPr({ ...pr(), title: e.currentTarget.value })} ref={focusSoon} />
+                    <textarea placeholder="Description" aria-label="Pull request description" rows={3} value={pr().body} onInput={(e) => setPr({ ...pr(), body: e.currentTarget.value })} />
+                  </Prose>
+                  <WritingNote writer={prWriter} />
+                  <div class="ws-card-actions" data-ruled="">
+                    <WriteButton writer={prWriter} label="Write the title and description" />
+                    <div class="ws-grow" />
                     <label class="ws-inline-toggle">
                       <Toggle checked={pr().draft} label="Draft" onChange={(draft) => !busy() && setPr({ ...pr(), draft })} />
                       <span>Draft</span>
                     </label>
-                    <Show when={!pr().showRepository}>
-                      <button type="button" class="ws-link" onClick={() => setPr({ ...pr(), showRepository: true })}>Other repository…</button>
-                    </Show>
-                    <div class="ws-grow" />
                     <Button size="sm" variant="ghost" disabled={busy()} onClick={() => (prWriter.stop(), setForm(null))}>Cancel</Button>
-                    <Button size="sm" variant="primary" type="submit" disabled={busy() || !s().complete}>{pending()?.label === "Creating" ? "Creating…" : "Create"}</Button>
+                    <Button size="sm" variant="primary" type="submit" disabled={busy() || !s().complete}>{pending()?.label === "Creating" ? "Creating…" : t("native-git_create", "Create")}</Button>
                   </div>
                 </form>
               </Show>
@@ -316,7 +324,14 @@ export function GitPanel(props: { target: Target }) {
               <Show when={!s().complete}>
                 <div class="ws-small ws-danger">Partial status. Actions are unavailable until Git reports every file.</div>
               </Show>
-              <Show when={s().files.length} fallback={<div class="ws-small ws-muted ws-git-clean">No local changes</div>}>
+              <Show when={form() !== "pr" && s().files.length}>
+                <form
+                  class="ws-card"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (canCommit()) send({ action: "commit", message: message() }, "Committing");
+                  }}
+                >
                 <button
                   type="button"
                   class="ws-git-row ws-git-all"
@@ -356,25 +371,19 @@ export function GitPanel(props: { target: Target }) {
                           onClick={() => send(work() ? { action: "stage", paths: [file.path] } : { action: "unstage", paths: [file.path] }, work() ? "Staging" : "Unstaging")}
                         >
                           <Check state={isStaged() && !work() ? true : !isStaged() ? false : null} />
-                          <span class="ws-git-letter" data-tone={statusTone(letter())}>{letter()}</span>
                           <span class="ws-git-name">{basename(file.path)}</span>
-                          <span class="ws-truncate ws-faint ws-small">{dirname(file.path)}</span>
+                          <span class="ws-truncate ws-faint ws-small ws-grow">{dirname(file.path)}</span>
+                          <span class="ws-git-letter" data-tone={statusTone(letter())}>{letter()}</span>
                         </button>
                       );
                     }}
                   </For>
                 </div>
-                <form
-                  class="ws-text-box"
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    if (canCommit()) send({ action: "commit", message: message() }, "Committing");
-                  }}
-                >
+                <Prose writer={messageWriter} lines={2} ruled>
                   <textarea
                     placeholder="Commit message"
                     aria-label="Commit message"
-                    rows={1}
+                    rows={2}
                     value={message()}
                     onInput={(e) => setMessage(e.currentTarget.value)}
                     onKeyDown={(e) => {
@@ -383,15 +392,16 @@ export function GitPanel(props: { target: Target }) {
                       e.currentTarget.form?.requestSubmit();
                     }}
                   />
-                  <div class="ws-text-actions">
-                    <WriteButton writer={messageWriter} label={stagedPaths().length ? "Write a message from the staged changes" : "Stage changes to write a message"} disabled={!stagedPaths().length} />
-                    <div class="ws-grow" />
-                    <Button size="sm" variant={canCommit() ? "primary" : "default"} type="submit" disabled={!canCommit() || !s().complete}>
-                      Commit
-                    </Button>
-                  </div>
-                </form>
+                </Prose>
                 <WritingNote writer={messageWriter} />
+                <div class="ws-card-actions">
+                  <WriteButton writer={messageWriter} label={stagedPaths().length ? "Write a message from the staged changes" : "Stage changes to write a message"} disabled={!stagedPaths().length} />
+                  <div class="ws-grow" />
+                  <Button size="sm" variant={canCommit() ? "primary" : "default"} type="submit" disabled={!canCommit() || !s().complete}>
+                    {stagedPaths().length ? `Commit ${plural(stagedPaths().length, "file")}` : "Commit"}
+                  </Button>
+                </div>
+                </form>
               </Show>
               <Show when={git().lastFetchAt}>
                 <div class="ws-small ws-faint">Fetched {timeAgo(git().lastFetchAt!)}</div>

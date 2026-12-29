@@ -67,9 +67,17 @@ try {
   await page.eval("showGit()");
   await picture("commit-ready");
 
+  await press(WRITE);
+  await page.waitFor("!!document.querySelector('.ws-prose-lines')");
+  await picture("commit-waiting");
+  await press("Stop");
+  await expect("the lines go with the request", "!document.querySelector('.ws-prose-lines')");
+  await page.eval("gitText.asked.length = gitText.stopped = 0");
+
   await typed("wip drafts");
   await press(WRITE);
   await page.waitFor(WRITING);
+  await expect("typed text is never covered", "!document.querySelector('.ws-prose-lines')");
   await expect("asks about the staged changes", "gitText.asked[0].text.kind === 'commitMessage' && gitText.asked[0].targetDeviceId === 'remote'");
   await expect("typed text stays while writing", `document.querySelector('${MESSAGE}').value === 'wip drafts'`);
   await picture("commit-writing");

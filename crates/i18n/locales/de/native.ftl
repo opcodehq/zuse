@@ -312,6 +312,50 @@ native-git_write_failed = Der Text konnte nicht gelesen werden. Versuche es erne
 # Context: Git panel: no text came in time.
 native-git_write_timed_out = Das Schreiben hat zu lange gedauert. Versuche es erneut.
 
+# Context: Git panel, number of changed files. $count (number).
+native-git_changes_plural =
+    { $count ->
+        [one] 1 Änderung
+       *[other] { $count } Änderungen
+    }
+
+# Context: Git panel, how many of the changed files are staged. $count (string).
+native-git_staged = { $count } gestagt
+
+# Context: Git panel, button that commits the staged files. $count (number).
+native-git_commit_files_plural =
+    { $count ->
+        [one] 1 Datei committen
+       *[other] { $count } Dateien committen
+    }
+
+# Context: Create pull request, the base branch field while it is empty.
+native-git_default_branch = Standard-Branch
+
+# Context: Create pull request, the button that opens it.
+native-git_create = Erstellen
+
+# Context: Create pull request, link that shows a field for another base repository.
+native-git_other_repository = Anderes Repository …
+
+# Context: Diff tab, title when a branch has no changes. $base (string): branch it is compared with.
+native-diff_nothing_new = Nichts Neues im Vergleich zu { $base }
+
+# Context: Diff tab, title when the branch itself is the base and has no changes. $base (string).
+native-diff_nothing_new_on = Nichts Neues auf { $base }
+
+# Context: Diff tab, line under the title when there are no changes.
+native-diff_nothing_new_hint = Bearbeitungen und Commits erscheinen hier.
+
+# Context: Diff tab, title when the working tree is clean.
+native-diff_all_committed = Alles ist committet
+
+# Context: Diff tab, title when the latest turn changed no files.
+native-diff_nothing_this_turn = Keine Änderungen in dieser Runde
+
+# Context: Diff tab, button under an empty view.
+native-diff_show_branch = Branch-Änderungen anzeigen
+
 # Context: Settings, General: heading for the short text Zuse writes itself.
 native-writing = Schreiben
 

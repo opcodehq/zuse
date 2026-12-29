@@ -312,6 +312,50 @@ native-git_write_failed = 텍스트를 읽을 수 없습니다. 다시 시도하
 # Context: Git panel: no text came in time.
 native-git_write_timed_out = 작성하는 데 너무 오래 걸렸습니다. 다시 시도하세요.
 
+# Context: Git panel, number of changed files. $count (number).
+native-git_changes_plural =
+    { $count ->
+        [one] 변경 사항 1개
+       *[other] 변경 사항 { $count }개
+    }
+
+# Context: Git panel, how many of the changed files are staged. $count (string).
+native-git_staged = { $count }개 스테이징됨
+
+# Context: Git panel, button that commits the staged files. $count (number).
+native-git_commit_files_plural =
+    { $count ->
+        [one] 파일 1개 커밋
+       *[other] 파일 { $count }개 커밋
+    }
+
+# Context: Create pull request, the base branch field while it is empty.
+native-git_default_branch = 기본 브랜치
+
+# Context: Create pull request, the button that opens it.
+native-git_create = 만들기
+
+# Context: Create pull request, link that shows a field for another base repository.
+native-git_other_repository = 다른 저장소…
+
+# Context: Diff tab, title when a branch has no changes. $base (string): branch it is compared with.
+native-diff_nothing_new = { $base }와(과) 비교해 새로운 변경 사항이 없습니다
+
+# Context: Diff tab, title when the branch itself is the base and has no changes. $base (string).
+native-diff_nothing_new_on = { $base }에 새로운 변경 사항이 없습니다
+
+# Context: Diff tab, line under the title when there are no changes.
+native-diff_nothing_new_hint = 수정 사항과 커밋이 여기에 표시됩니다.
+
+# Context: Diff tab, title when the working tree is clean.
+native-diff_all_committed = 모두 커밋되었습니다
+
+# Context: Diff tab, title when the latest turn changed no files.
+native-diff_nothing_this_turn = 이번 턴에는 변경 사항이 없습니다
+
+# Context: Diff tab, button under an empty view.
+native-diff_show_branch = 브랜치 변경 사항 보기
+
 # Context: Settings, General: heading for the short text Zuse writes itself.
 native-writing = 글쓰기
 

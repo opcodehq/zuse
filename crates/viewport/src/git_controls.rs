@@ -11,8 +11,11 @@ use zuse_protocol::{
     git_workspace::{GitOperation, GitWorkspace},
     methods,
 };
+mod commit;
 mod fields;
+mod pull_request;
 mod writing;
+use fields::INSET;
 use writing::{Field, Writing};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Target {
@@ -21,7 +24,6 @@ pub struct Target {
     pub device_id: String,
     pub archived: bool,
 }
-const ROW_HEIGHT: f32 = 26.;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BranchForm {
     Create,
@@ -83,6 +85,7 @@ impl GitControls {
             ..Default::default()
         };
         let description = tr(cx, msg::projects::pr_pane_description);
+        let base = tr(cx, msg::native::git_default_branch);
         let mut field = |placeholder: &str| {
             cx.new(|cx| {
                 let mut input = InputState::new(window, cx).placeholder(placeholder.to_owned());
@@ -92,7 +95,7 @@ impl GitControls {
         };
         let branch = field("Branch name");
         let pr_title = field("Title");
-        let pr_base = field("Base branch (optional)");
+        let pr_base = field(&base);
         let pr_repository = field("owner/repo");
         let mut area = |placeholder: SharedString, rows: (usize, usize)| {
             cx.new(|cx| {
@@ -104,8 +107,8 @@ impl GitControls {
                 input
             })
         };
-        let message = area("Commit message".into(), (1, 6));
-        let pr_body = area(description.into(), (3, 10));
+        let message = area("Commit message".into(), (2, 8));
+        let pr_body = area(description.into(), (3, 14));
         let mut subscriptions: Vec<Subscription> = [&branch, &pr_title, &pr_base, &pr_repository]
             .into_iter()
             .map(|input| cx.observe(input, |_, _, cx| cx.notify()))
@@ -377,145 +380,6 @@ impl GitControls {
             })
             .unwrap_or_default()
     }
-    fn files(
-        &mut self,
-        range: std::ops::Range<usize>,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
-        let Some(snapshot) = &self.snapshot else {
-            return vec![];
-        };
-        range
-            .filter_map(|i| snapshot.files.get(i).cloned().map(|file| (i, file)))
-            .map(|(i, file)| {
-                let staged = !matches!(
-                    file.index,
-                    GitFileState::Unchanged | GitFileState::Untracked
-                );
-                let work = file.worktree != GitFileState::Unchanged;
-                let (dir, name) = match file.path.rsplit_once('/') {
-                    Some((dir, name)) => (Some(dir.to_owned()), name.to_owned()),
-                    None => (None, file.path.clone()),
-                };
-                let letter = status_letter(if work { file.worktree } else { file.index });
-                let path = file.path;
-                let checked = match (staged, work) {
-                    (true, false) => Some(true),
-                    (false, _) => Some(false),
-                    (true, true) => None,
-                };
-                let hover = self.colors.border.opacity(0.5);
-                div()
-                    .id(("git-file", i))
-                    .role(Role::CheckBox)
-                    .aria_label(path.clone())
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .h(px(ROW_HEIGHT))
-                    .px(px(4.))
-                    .min_w_0()
-                    .rounded(px(5.))
-                    .cursor_pointer()
-                    .hover(move |d| d.bg(hover))
-                    .child(self.checkbox(checked))
-                    .child(
-                        div()
-                            .flex_none()
-                            .w(px(10.))
-                            .text_size(px(11.))
-                            .text_color(self.colors.muted)
-                            .child(letter),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .max_w(relative(0.7))
-                            .truncate()
-                            .text_size(px(12.))
-                            .child(SensitiveText::new(name)),
-                    )
-                    .children(dir.map(|dir| {
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(11.))
-                            .text_color(self.colors.muted)
-                            .child(SensitiveText::new(dir))
-                    }))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let paths = vec![path.clone()];
-                        // A partly staged file stages the rest first.
-                        this.send(
-                            Some(if work {
-                                GitOperation::Stage { paths }
-                            } else {
-                                GitOperation::Unstage { paths }
-                            }),
-                            cx,
-                        )
-                    }))
-                    .into_any_element()
-            })
-            .collect()
-    }
-    /// `Some(true)` checked, `Some(false)` empty, `None` partly staged.
-    fn checkbox(&self, checked: Option<bool>) -> Div {
-        let colors = self.colors;
-        let filled = checked != Some(false);
-        div()
-            .flex_none()
-            .size(px(14.))
-            .rounded(px(4.))
-            .border_1()
-            .border_color(if filled { colors.text } else { colors.muted })
-            .when(filled, |d| d.bg(colors.text))
-            .flex()
-            .items_center()
-            .justify_center()
-            .when(checked == Some(true), |d| {
-                d.child(
-                    svg()
-                        .path("icons/check.svg")
-                        .size(px(10.))
-                        .text_color(colors.background),
-                )
-            })
-            .when(checked.is_none(), |d| {
-                d.child(
-                    div()
-                        .w(px(7.))
-                        .h(px(2.))
-                        .rounded(px(1.))
-                        .bg(colors.background),
-                )
-            })
-    }
-    fn button(&self, id: impl Into<ElementId>, text: &str) -> Stateful<Div> {
-        div()
-            .id(id)
-            .flex_none()
-            .cursor_pointer()
-            .h(px(24.))
-            .flex()
-            .items_center()
-            .px(px(10.))
-            .rounded(px(6.))
-            .border_1()
-            .border_color(self.colors.border)
-            .text_size(px(12.))
-            .child(text.to_owned())
-            .when(self.pending.is_some(), |d| d.opacity(0.45))
-    }
-    /// The one filled button a view offers.
-    fn primary_button(&self, id: impl Into<ElementId>, text: &str) -> Stateful<Div> {
-        self.button(id, text)
-            .border_color(self.colors.text)
-            .bg(self.colors.text)
-            .text_color(self.colors.background)
-    }
     fn menu_item(&self, id: &'static str, text: &str) -> Stateful<Div> {
         let hover = self.colors.border.opacity(0.6);
         div()
@@ -588,16 +452,7 @@ impl GitControls {
                 .child(self.menu_separator())
                 .child(
                     self.menu_item("git-create-pr", "Create pull request…")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.menu_open = false;
-                            this.branch_form = None;
-                            this.creating_pr = true;
-                            this.draft_pr = this.snapshot.as_ref().is_some_and(|s| {
-                                s.open_as
-                                == zuse_protocol::pull_request_settings::PullRequestOpenAs::Draft
-                            });
-                            cx.notify();
-                        })),
+                        .on_click(cx.listener(|this, _, _, cx| this.open_pull_request_form(cx))),
                 )
                 .child(self.menu_item("git-new-branch", "New branch…").on_click(
                     cx.listener(|this, _, _, cx| this.open_branch_form(BranchForm::Create, cx)),
@@ -673,8 +528,6 @@ impl Render for GitControls {
             .as_ref()
             .map(|s| s.branch.clone())
             .unwrap_or_else(|| "Git".into());
-        let staged = self.staged();
-        let unstaged = self.unstaged();
         let failure = self
             .notice
             .clone()
@@ -703,19 +556,28 @@ impl Render for GitControls {
             .as_ref()
             .filter(|_| available && self.expanded)
             .and_then(|s| primary_action(s, self.created_pr.as_deref()));
+        // The card below has the filled button while there is work to commit.
+        let committing = self
+            .snapshot
+            .as_ref()
+            .is_some_and(|s| !s.files.is_empty() || self.creating_pr);
+        let step = |text: String| {
+            if committing {
+                self.button("git-primary", text)
+            } else {
+                self.primary_button("git-primary", text)
+            }
+        };
         let primary = primary.map(|action| match action {
-            PrimaryAction::Publish => self
-                .primary_button("git-primary", "Publish")
+            PrimaryAction::Publish => step("Publish".into())
                 .on_click(cx.listener(|this, _, _, cx| this.send(Some(GitOperation::Push), cx))),
-            PrimaryAction::Pull => self
-                .primary_button("git-primary", &format!("Pull {behind}"))
+            PrimaryAction::Pull => step(format!("Pull {behind}"))
                 .on_click(cx.listener(|this, _, _, cx| this.send(Some(GitOperation::Pull), cx))),
-            PrimaryAction::Push => self
-                .primary_button("git-primary", &format!("Push {ahead}"))
+            PrimaryAction::Push => step(format!("Push {ahead}"))
                 .on_click(cx.listener(|this, _, _, cx| this.send(Some(GitOperation::Push), cx))),
-            PrimaryAction::OpenPullRequest(url) => self
-                .primary_button("git-primary", "Open PR")
-                .on_click(move |_, _, cx| cx.open_url(&url)),
+            PrimaryAction::OpenPullRequest(url) => {
+                step("Open PR".into()).on_click(move |_, _, cx| cx.open_url(&url))
+            }
         });
         let menu = self
             .snapshot
@@ -756,7 +618,7 @@ impl Render for GitControls {
             .flex()
             .items_center()
             .gap(px(6.))
-            .h(px(26.))
+            .h(px(28.))
             .child(
                 div()
                     .id("git-panel-toggle")
@@ -786,7 +648,14 @@ impl Render for GitControls {
                             .size(px(13.))
                             .text_color(colors.muted),
                     )
-                    .child(div().min_w_0().truncate().text_size(px(12.)).child(branch))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(SensitiveText::new(branch)),
+                    )
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.expanded = !this.expanded;
                         this.menu_open = false;
@@ -809,8 +678,8 @@ impl Render for GitControls {
             .border_b_1()
             .border_color(colors.border)
             .px(px(10.))
-            .py(px(4.))
-            .gap(px(6.))
+            .py(px(6.))
+            .gap(px(8.))
             .child(header);
         if !self.expanded {
             return view.when_some(self.error.clone(), |view, error| {
@@ -831,104 +700,8 @@ impl Render for GitControls {
         }
         if let Some(snapshot) = &self.snapshot {
             if self.creating_pr {
-                let draft = self.draft_pr;
-                let show_repository = self.pr_show_repository;
-                let create = self
-                    .primary_button(
-                        "git-create-pr-submit",
-                        if self.pending.is_some() {
-                            "Creating…"
-                        } else {
-                            "Create"
-                        },
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let title = this.pr_title.read(cx).value().to_string();
-                        let body = this.pr_body.read(cx).value().to_string();
-                        let base = this.pr_base.read(cx).value().trim().to_owned();
-                        let repository = this.pr_repository.read(cx).value().trim().to_owned();
-                        this.send(
-                            Some(GitOperation::CreatePullRequest {
-                                title,
-                                body,
-                                base,
-                                base_repository: (!repository.is_empty()).then_some(repository),
-                                draft: this.draft_pr,
-                            }),
-                            cx,
-                        );
-                    }));
                 return view
-                    .child(
-                        self.text_box(
-                            self.pr_title.focus_handle(cx).is_focused(window)
-                                || self.pr_body.focus_handle(cx).is_focused(window),
-                            vec![
-                                div()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child(privacy::editor(&self.pr_title)),
-                                div().child(privacy::editor(&self.pr_body)),
-                            ],
-                            self.write_button(Field::PullRequest, true, cx)
-                                .into_iter()
-                                .collect(),
-                        ),
-                    )
-                    .children(self.writing_note(Field::PullRequest, cx))
-                    .child(self.line_field(&self.pr_base, window, cx))
-                    .when(show_repository, |d| {
-                        d.child(self.line_field(&self.pr_repository, window, cx))
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .child(
-                                crate::settings_style::toggle(
-                                    "git-create-pr-draft",
-                                    draft,
-                                    "Draft",
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        if this.pending.is_none() {
-                                            this.draft_pr = !this.draft_pr;
-                                            cx.notify();
-                                        }
-                                    },
-                                )),
-                            )
-                            .child(line(
-                                tr(cx, msg::projects::pr_pane_draft).to_string(),
-                                colors.text,
-                            ))
-                            .when(!show_repository, |d| {
-                                d.child(
-                                    div()
-                                        .id("git-create-pr-repository")
-                                        .ml(px(6.))
-                                        .cursor_pointer()
-                                        .text_size(px(11.))
-                                        .text_color(colors.muted)
-                                        .child("Other repository…")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.pr_show_repository = true;
-                                            cx.notify();
-                                        })),
-                                )
-                            })
-                            .child(div().flex_1())
-                            .child(self.button("git-create-pr-cancel", "Cancel").on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    if this.pending.is_none() {
-                                        this.creating_pr = false;
-                                        this.stop_writing(cx);
-                                    }
-                                }),
-                            ))
-                            .child(create),
-                    )
+                    .child(self.pull_request_sheet(snapshot, window, cx))
                     .when_some(note, |d, note| d.child(line(note, colors.muted)))
                     .when_some(failure, |d, error| d.child(line(error, colors.danger)));
             }
@@ -945,28 +718,33 @@ impl Render for GitControls {
                         .gap(px(6.))
                         .child(self.line_field(&self.branch, window, cx))
                         .child(
-                            self.button("git-branch-cancel", "Cancel")
+                            self.quiet_button("git-branch-cancel", tr(cx, msg::common::cancel))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.branch_form = None;
                                     cx.notify();
                                 })),
                         )
-                        .child(self.primary_button(id, label).on_click(cx.listener(
-                            move |this, _, _, cx| {
-                                let name = this.branch.read(cx).value().trim().to_owned();
-                                if name.is_empty() {
-                                    return;
-                                }
-                                this.branch_form = None;
-                                this.send(
-                                    Some(match form {
-                                        BranchForm::Create => GitOperation::CreateBranch { name },
-                                        BranchForm::Switch => GitOperation::SwitchBranch { name },
-                                    }),
-                                    cx,
-                                );
-                            },
-                        ))),
+                        .child(
+                            self.primary_button(id, label.to_owned())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let name = this.branch.read(cx).value().trim().to_owned();
+                                    if name.is_empty() {
+                                        return;
+                                    }
+                                    this.branch_form = None;
+                                    this.send(
+                                        Some(match form {
+                                            BranchForm::Create => {
+                                                GitOperation::CreateBranch { name }
+                                            }
+                                            BranchForm::Switch => {
+                                                GitOperation::SwitchBranch { name }
+                                            }
+                                        }),
+                                        cx,
+                                    );
+                                })),
+                        ),
                 );
             }
             view = view.when(!snapshot.complete, |d| {
@@ -975,85 +753,8 @@ impl Render for GitControls {
                     colors.danger,
                 ))
             });
-            if snapshot.files.is_empty() {
-                view = view.child(line("No local changes".to_owned(), colors.muted));
-            } else {
-                let total = snapshot.files.len();
-                let checked = if unstaged.is_empty() {
-                    Some(true)
-                } else if staged.is_empty() {
-                    Some(false)
-                } else {
-                    None
-                };
-                let staged_count = staged.len();
-                let message_empty = self.message.read(cx).value().trim().is_empty();
-                let commit = if staged_count > 0 && !message_empty {
-                    self.primary_button("git-commit", "Commit")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            let message = this.message.read(cx).value().to_string();
-                            this.send(Some(GitOperation::Commit { message }), cx);
-                        }))
-                } else {
-                    self.button("git-commit", "Commit").opacity(0.45)
-                };
-                let write = self.write_button(Field::Commit, staged_count > 0, cx);
-                let actions = write
-                    .into_iter()
-                    .chain([div().flex_1().into_any_element(), commit.into_any_element()])
-                    .collect();
-                view = view
-                    .child(
-                        div()
-                            .id("git-stage-all")
-                            .role(Role::CheckBox)
-                            .aria_label("Stage all changes")
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .h(px(ROW_HEIGHT))
-                            .px(px(4.))
-                            .cursor_pointer()
-                            .child(self.checkbox(checked))
-                            .child(div().text_size(px(12.)).child(format!(
-                                "{total} {}",
-                                if total == 1 { "change" } else { "changes" }
-                            )))
-                            .child(div().flex_1())
-                            .when(staged_count > 0, |d| {
-                                d.child(
-                                    div()
-                                        .text_size(px(11.))
-                                        .text_color(colors.muted)
-                                        .child(format!("{staged_count} staged")),
-                                )
-                            })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.send(
-                                    Some(if unstaged.is_empty() {
-                                        GitOperation::Unstage {
-                                            paths: staged.clone(),
-                                        }
-                                    } else {
-                                        GitOperation::Stage {
-                                            paths: unstaged.clone(),
-                                        }
-                                    }),
-                                    cx,
-                                );
-                            })),
-                    )
-                    .child(
-                        uniform_list("git-changed-files", total, cx.processor(Self::files))
-                            .h(px(total.min(6) as f32 * ROW_HEIGHT))
-                            .track_scroll(&self.scroll),
-                    )
-                    .child(self.text_box(
-                        self.message.focus_handle(cx).is_focused(window),
-                        vec![div().child(privacy::editor(&self.message))],
-                        actions,
-                    ))
-                    .children(self.writing_note(Field::Commit, cx));
+            if !snapshot.files.is_empty() {
+                view = view.child(self.commit_card(snapshot, window, cx));
             }
         } else if self.error.is_none() {
             view = view.child(line("Loading…".to_owned(), colors.muted));
@@ -1087,20 +788,6 @@ fn primary_action(snapshot: &GitWorkspace, created: Option<&str>) -> Option<Prim
         Some(PrimaryAction::Push)
     } else {
         created.map(|url| PrimaryAction::OpenPullRequest(url.to_owned()))
-    }
-}
-
-fn status_letter(state: GitFileState) -> &'static str {
-    match state {
-        GitFileState::Added => "A",
-        GitFileState::Modified => "M",
-        GitFileState::Deleted => "D",
-        GitFileState::Renamed => "R",
-        GitFileState::Copied => "C",
-        GitFileState::Unmerged => "!",
-        GitFileState::Untracked => "U",
-        GitFileState::TypeChanged => "T",
-        GitFileState::Unchanged => "",
     }
 }
 

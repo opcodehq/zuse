@@ -60,6 +60,7 @@ pub mod auth;
 pub mod automations;
 mod blocking_watch;
 pub mod boot_timing;
+mod branch_base;
 mod branch_graph;
 pub mod browser_access;
 mod change_request_store;

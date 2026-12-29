@@ -889,6 +889,12 @@ impl Repos {
         Ok(names)
     }
 
+    /// Where the checked-out branch left `base`; see [`crate::branch_base`].
+    pub(crate) async fn fork_point(&self, root: &Path, base: &str) -> Result<String, EngineError> {
+        let branch = self.current_branch(root).await.ok();
+        crate::branch_base::fork_point(root, base, "HEAD", branch.as_deref()).await
+    }
+
     /// [`Self::branches`] enriched with checkout state: which branch the MAIN
     /// folder has checked out (`current`) and which branches are materialized
     /// as linked worktrees (`worktree_path`). Feeds the composer's ref picker

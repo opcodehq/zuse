@@ -5,7 +5,8 @@ import { M } from "@/core/methods";
 import { state } from "@/core/store";
 import { Icon } from "@/ui/Icon";
 import { GlyphSpinner } from "@/ui/loaders";
-import { createSignal, onCleanup, Show } from "solid-js";
+import type { JSX } from "@solidjs/web";
+import { createSignal, For, onCleanup, Show } from "solid-js";
 import { errorText, type Target } from "./store";
 import type { GitText, GitTextKind } from "./types";
 
@@ -21,6 +22,8 @@ export interface Writer {
   start(): void;
   stop(): void;
   outcome(): Outcome | null;
+  /** Being written, with nothing typed yet. */
+  awaiting(): boolean;
   undo(): void;
 }
 
@@ -75,12 +78,27 @@ export function createWriter(options: { target: () => Target; kind: () => GitTex
       const now = outcome();
       return now?.kind === "replaced" && !same(options.read(), now.written) ? null : now;
     },
+    awaiting: () => outcome()?.kind === "running" && same(options.read(), { title: "", body: "" }),
     undo: () => {
       const now = outcome();
       if (now?.kind === "replaced") options.write(now.typed);
       setOutcome(null);
     },
   };
+}
+
+/** Text of a card that Zuse can write. Until it arrives, an empty field shows lines where it will be. */
+export function Prose(props: { writer: Writer; lines: number; ruled?: boolean; children: JSX.Element }) {
+  return (
+    <div class="ws-prose" data-ruled={props.ruled ? "" : undefined}>
+      {props.children}
+      <Show when={props.writer.awaiting()}>
+        <div class="ws-prose-lines" aria-hidden="true">
+          <For each={Array.from({ length: props.lines }, (_, line) => line)}>{() => <span />}</For>
+        </div>
+      </Show>
+    </div>
+  );
 }
 
 /** Writes the field, or stops while it is being written. */
@@ -90,13 +108,13 @@ export function WriteButton(props: { writer: Writer; label: string; disabled?: b
       <Show
         when={props.writer.outcome()?.kind === "running"}
         fallback={
-          <button type="button" class="btn ws-write" data-variant="ghost" data-size="sm" title={props.label} aria-label={props.label} disabled={props.disabled || state.connection.kind !== "connected"} onClick={() => props.writer.start()}>
-            <Icon name="magic-stick-3" size={14} />
+          <button type="button" class="btn ws-write" data-size="sm" title={props.label} aria-label={props.label} disabled={props.disabled || state.connection.kind !== "connected"} onClick={() => props.writer.start()}>
+            <Icon name="magic-stick-3" size={14} class="ws-wand" />
             Write
           </button>
         }
       >
-        <button type="button" class="btn ws-write" data-variant="ghost" data-size="sm" onClick={() => props.writer.stop()}>
+        <button type="button" class="btn ws-write" data-size="sm" onClick={() => props.writer.stop()}>
           <GlyphSpinner cell={1.75} decorative />
           Stop
         </button>
@@ -105,7 +123,7 @@ export function WriteButton(props: { writer: Writer; label: string; disabled?: b
   );
 }
 
-/** What became of the last request, under its field. */
+/** What became of the last request, between its field and the buttons. */
 export function WritingNote(props: { writer: Writer }) {
   const failed = () => {
     const now = props.writer.outcome();
@@ -114,10 +132,10 @@ export function WritingNote(props: { writer: Writer }) {
   return (
     <>
       <Show when={failed()}>
-        <div class="ws-small ws-danger" role="alert">{failed()}</div>
+        <div class="ws-prose-note ws-danger" role="alert">{failed()}</div>
       </Show>
       <Show when={props.writer.outcome()?.kind === "replaced"}>
-        <div class="ws-small ws-muted" role="status">
+        <div class="ws-prose-note ws-muted" role="status">
           Replaced what you typed. <button type="button" class="ws-link" onClick={() => props.writer.undo()}>Undo</button>
         </div>
       </Show>

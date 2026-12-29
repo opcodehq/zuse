@@ -64,6 +64,8 @@ use crate::theme::Theme;
 use zuse_syntax::LanguageId as Lang;
 use zuse_viewport::privacy::{self, SensitiveText};
 
+mod empty;
+
 // ---------------------------------------------------------------------------
 // Layout numbers (analytic — they drive the fold tween)
 // ---------------------------------------------------------------------------
@@ -893,10 +895,11 @@ pub fn uncommitted_label(count: usize) -> String {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DiffScope {
     /// Uncommitted changes vs HEAD — the live watch stream.
-    #[default]
     WorkingTree,
-    /// Everything this branch adds over `merge-base(base_ref, HEAD)`,
-    /// working tree included.
+    /// Everything this branch adds since it left `base_ref`, working tree
+    /// included. What a Diff tab opens on: work that is already committed
+    /// shows too.
+    #[default]
     Branch,
     /// Changes since the current chat's last turn started.
     LatestTurn,
@@ -982,20 +985,6 @@ pub fn default_base_ref(branches: &[String], current: Option<&str>) -> Option<St
         .find(|b| current != Some(b.as_str()))
         .or(Some(first))
         .cloned()
-}
-
-/// Empty-state copy per scope.
-pub fn clean_message(scope: DiffScope, base: Option<&str>) -> String {
-    match scope {
-        DiffScope::WorkingTree => "No uncommitted changes".to_string(),
-        DiffScope::Branch => match base {
-            Some(base) => format!("No changes vs {base}"),
-            None => "No branch changes".to_string(),
-        },
-        DiffScope::LatestTurn => "No changes this turn".to_string(),
-        DiffScope::History => "No commits found".to_string(),
-        DiffScope::Commit => "Empty commit".to_string(),
-    }
 }
 
 enum DecodedDiffFrame {
@@ -1745,6 +1734,8 @@ pub struct Changes {
     list: ListState,
     /// What the pane diffs against (toolbar dropdown).
     scope: DiffScope,
+    /// Whether the scope was chosen in the menu rather than opened on.
+    scope_picked: bool,
     /// Unified or side-by-side (toolbar toggle, persisted per user).
     mode: DiffMode,
     mode_preference: DiffMode,
@@ -1857,6 +1848,7 @@ impl Changes {
             // fast wheel flicks from outrunning measurement.
             list: ListState::new(0, ListAlignment::Top, px(1024.0)),
             scope: DiffScope::default(),
+            scope_picked: false,
             base_ref: None,
             branches: Vec::new(),
             branches_for: None,
@@ -1892,7 +1884,6 @@ impl Changes {
         let mut changes = Self::new(state, cx);
         changes.sidebar_review = true;
         changes.owner_chat_id = Some(owner_chat_id);
-        changes.show_git_controls = false;
         // A single code column is easier to scan in the sidebar. The layout
         // toggle still lets the reader switch to a split view.
         changes.mode = DiffMode::Unified;
@@ -1916,6 +1907,7 @@ impl Changes {
     pub(crate) fn for_file(state: Entity<AppState>, path: String, cx: &mut Context<Self>) -> Self {
         let mut changes = Self::new(state, cx);
         changes.file_path = Some(path);
+        changes.scope = DiffScope::WorkingTree;
         changes.mode = DiffMode::Split;
         changes
     }
@@ -2207,6 +2199,9 @@ impl Changes {
             return;
         };
         self.branches_for = Some(key.clone());
+        if !self.scope_picked {
+            self.scope = DiffScope::default();
+        }
         let chat_id = self.chat(self.state.read(cx)).map(|chat| chat.id.clone());
         self.branches_task = Some(cx.spawn(async move |this, cx| {
             let mut params = serde_json::Map::new();
@@ -2239,6 +2234,9 @@ impl Changes {
                                 .and_then(|chat| chat.branch.clone());
                             changes.base_ref =
                                 default_base_ref(&changes.branches, current.as_deref());
+                        }
+                        if changes.base_ref.is_none() {
+                            changes.fall_back_to_working_tree();
                         }
                         changes.sync(cx);
                     }
@@ -2345,6 +2343,7 @@ impl Changes {
                     return; // superseded
                 }
                 changes.scoped_inflight = None;
+                let mut lost = false;
                 match result.and_then(|value| {
                     serde_json::from_value::<CheckoutDiff>(value)
                         .map_err(|e| zuse_rpc::RpcError::Failed(e.to_string()))
@@ -2354,12 +2353,22 @@ impl Changes {
                         changes.scoped_error = None;
                     }
                     Err(err) => {
+                        lost = matches!(
+                            err,
+                            zuse_rpc::RpcError::Transport(_) | zuse_rpc::RpcError::Closed
+                        );
                         changes.scoped = None;
-                        changes.scoped_error = Some(err.to_string().into());
+                        if lost || !changes.fall_back_to_working_tree() {
+                            changes.scoped_error = Some(err.to_string().into());
+                        }
                     }
                 }
                 changes.scoped_for = Some(key);
                 changes.sync(cx);
+                if lost {
+                    // Asked again once the engine is back.
+                    changes.scoped_for = None;
+                }
                 cx.notify();
             })
             .ok();
@@ -2374,7 +2383,18 @@ impl Changes {
         }
     }
 
+    /// Without a base to compare with, the tab opens on uncommitted changes
+    /// instead, unless branch changes were asked for.
+    fn fall_back_to_working_tree(&mut self) -> bool {
+        let fall_back = self.scope == DiffScope::Branch && !self.scope_picked;
+        if fall_back {
+            self.scope = DiffScope::WorkingTree;
+        }
+        fall_back
+    }
+
     fn set_scope(&mut self, scope: DiffScope, cx: &mut Context<Self>) {
+        self.scope_picked = true;
         if self.scope != scope {
             self.scope = scope;
             self.reset_horizontal_scroll();
@@ -4194,7 +4214,7 @@ impl Changes {
         .into_any_element()
     }
 
-    /// The pane-header controls: scope dropdown, `{branch} → {base ⌄}` ref
+    /// The pane-header controls: scope dropdown, `→ {base ⌄}` ref
     /// selector (branch scope), fold-all. Rendered BY THE SHELL inside the
     /// session titlebar's trailing section (the band above the pane) — the
     /// titlebar overlay owns that strip's hit-testing, so controls mounted
@@ -4285,6 +4305,7 @@ impl Changes {
         let stats = self
             .parsed
             .as_ref()
+            .filter(|parsed| parsed.file_count > 0)
             .map(|parsed| (parsed.file_count, parsed.additions, parsed.deletions));
         // A plain toolbar button, the height and corners of its neighbors:
         // the full pill stood taller than the row and crowded the edge.
@@ -4493,9 +4514,10 @@ impl Changes {
             .items_center()
             .gap(px(crate::surface_chrome::CONTROL_GAP))
             .child(trigger)
+            .children(self.render_ref_selector(&theme, cx))
             .when(scope != DiffScope::History, |element| {
-                let Some(parsed) = self.parsed.as_ref() else {
-                    return element;
+                let Some(parsed) = self.parsed.as_ref().filter(|p| p.file_count > 0) else {
+                    return element.child(div().flex_1());
                 };
                 let reviewed = parsed
                     .files
@@ -4508,11 +4530,24 @@ impl Changes {
                         ))
                     })
                     .count();
-                element.child(div().text_size(px(11.)).child(review_progress(
-                    reviewed,
-                    parsed.file_count,
-                    &theme,
-                )))
+                // Wraps out of sight when there is no room: the controls
+                // beside it matter more.
+                element.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h(px(crate::surface_chrome::CONTROL_SIZE))
+                        .overflow_hidden()
+                        .flex()
+                        .flex_wrap()
+                        .text_size(px(11.))
+                        .child(div().w(px(1.0)).h_full())
+                        .child(div().h_full().flex().items_center().child(review_progress(
+                            reviewed,
+                            parsed.file_count,
+                            &theme,
+                        ))),
+                )
             })
             .when(
                 scope == DiffScope::History && history_search_open,
@@ -4529,10 +4564,6 @@ impl Changes {
                         .items_center()
                         .child(count),
                 )
-            })
-            .children(self.render_ref_selector(&theme, cx))
-            .when(scope != DiffScope::History, |element| {
-                element.child(div().flex_1())
             })
             .child(trailing)
             .into_any_element()
@@ -4579,36 +4610,20 @@ impl Changes {
             .into_any_element()
     }
 
-    /// `{branch} → {base ⌄}` — which ref the branch scope compares against
-    /// (the ref strip), inlined into the pane header. Branch scope only.
+    /// `→ {base ⌄}`: which ref the branch scope compares against. Branch scope
+    /// only; the Git panel below names the branch itself.
     fn render_ref_selector(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.scope != DiffScope::Branch {
             return None;
         }
-        let branch = self
-            .chat(self.state.read(cx))
-            .and_then(|chat| chat.branch.clone())
-            .unwrap_or_else(|| "HEAD".to_string());
         let base = self.base_ref.clone().unwrap_or_else(|| "…".to_string());
-        // Even truncation: taffy shrinks flex items ∝ factor × basis, and the
-        // default factor of 1 splits the deficit proportionally to content —
-        // a long branch stayed near-whole while a short base ("main") read as
-        // a bare ellipsis (user report). Weighting each side's factor by its
-        // own length SQUARED (mono font, so chars ∝ px) lands the deficit
-        // ~cubically on the longer name: the short side's loss stays
-        // sub-pixel even under a big deficit (a linear weight still cost it
-        // a char), while equal lengths still split evenly.
-        let branch_weight = (branch.chars().count().max(1) as f32).powi(2);
-        let base_weight = (base.chars().count().max(1) as f32).powi(2);
         let trigger = div()
             .id("changes-ref-trigger")
             .h(px(crate::surface_chrome::CONTROL_SIZE))
             .px(px(6.0))
-            // Shrinkable, like the branch label beside it — a flex_none
-            // trigger with a long base name plowed over the header buttons
-            // (user report); both sides truncate instead.
+            // Shrinkable: a long base name truncates instead of running over
+            // the buttons beside it.
             .min_w_0()
-            .flex_shrink(base_weight)
             .flex()
             .flex_row()
             .items_center()
@@ -4672,19 +4687,6 @@ impl Changes {
                 .flex_row()
                 .items_center()
                 .gap(px(6.0))
-                // Extra room off the scope dropdown (row gap alone read
-                // cramped — user report).
-                .ml(px(crate::surface_chrome::CONTROL_GAP))
-                .child(
-                    div()
-                        .min_w_0()
-                        .flex_shrink(branch_weight)
-                        .truncate()
-                        .font_family(theme.font_mono.clone())
-                        .text_size(px(11.5))
-                        .text_color(theme.text_dim)
-                        .child(SharedString::from(branch)),
-                )
                 .child(
                     crate::icons::icon(crate::icons::ARROW_RIGHT)
                         .size(px(12.0))
@@ -5686,7 +5688,6 @@ impl Render for Changes {
         let theme = Theme::of(cx).clone();
         let active = self.active_diff_ref(cx);
         let scope = self.scope;
-        let base = self.base_ref.clone();
         // With no session selected (new-chat canvas) there is nothing to
         // prepare — show the quiet empty state, not an endless spinner.
         let no_chat = self.chat(self.state.read(cx)).is_none();
@@ -5760,15 +5761,7 @@ impl Render for Changes {
                             .child(SharedString::from("Preparing diff…")),
                     )
                     .into_any_element(),
-                DiffPhase::Clean => div()
-                    .flex_1()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(px(12.0))
-                    .text_color(theme.text_faint)
-                    .child(SharedString::from(clean_message(scope, base.as_deref())))
-                    .into_any_element(),
+                DiffPhase::Clean => self.render_empty(no_chat, &theme, cx),
                 DiffPhase::List => {
                     if self.file_path.is_some()
                         && self.parsed.as_ref().is_some_and(|p| p.files.is_empty())

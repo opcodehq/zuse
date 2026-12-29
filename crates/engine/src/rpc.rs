@@ -6453,7 +6453,9 @@ impl EngineRpc {
                                 .base_ref
                                 .as_deref()
                                 .ok_or_else(|| RpcError::Failed("baseRef required".into()))?;
-                            let base = crate::diff_sync::merge_base(root, base_ref)
+                            let base = self
+                                .repos
+                                .fork_point(root, base_ref)
                                 .await
                                 .map_err(|e| RpcError::Failed(e.to_string()))?;
                             crate::diff_sync::capture_diff_against(&self.repos, root, Some(&base))
@@ -6627,7 +6629,7 @@ impl EngineRpc {
                                 .base_ref
                                 .as_deref()
                                 .ok_or_else(|| RpcError::Failed("baseRef required".into()))?;
-                            let base = Box::pin(crate::diff_sync::merge_base(root, base_ref))
+                            let base = Box::pin(self.repos.fork_point(root, base_ref))
                                 .await
                                 .map_err(|error| RpcError::Failed(error.to_string()))?;
                             let snapshot = Box::pin(crate::diff_sync::capture_diff_against(

@@ -312,6 +312,50 @@ native-git_write_failed = 无法读取文本。请重试。
 # Context: Git panel: no text came in time.
 native-git_write_timed_out = 撰写时间过长。请重试。
 
+# Context: Git panel, number of changed files. $count (number).
+native-git_changes_plural =
+    { $count ->
+        [one] 1 项更改
+       *[other] { $count } 项更改
+    }
+
+# Context: Git panel, how many of the changed files are staged. $count (string).
+native-git_staged = 已暂存 { $count } 项
+
+# Context: Git panel, button that commits the staged files. $count (number).
+native-git_commit_files_plural =
+    { $count ->
+        [one] 提交 1 个文件
+       *[other] 提交 { $count } 个文件
+    }
+
+# Context: Create pull request, the base branch field while it is empty.
+native-git_default_branch = 默认分支
+
+# Context: Create pull request, the button that opens it.
+native-git_create = 创建
+
+# Context: Create pull request, link that shows a field for another base repository.
+native-git_other_repository = 其他仓库…
+
+# Context: Diff tab, title when a branch has no changes. $base (string): branch it is compared with.
+native-diff_nothing_new = 与 { $base } 相比没有新更改
+
+# Context: Diff tab, title when the branch itself is the base and has no changes. $base (string).
+native-diff_nothing_new_on = { $base } 上没有新更改
+
+# Context: Diff tab, line under the title when there are no changes.
+native-diff_nothing_new_hint = 编辑和提交会显示在这里。
+
+# Context: Diff tab, title when the working tree is clean.
+native-diff_all_committed = 所有更改均已提交
+
+# Context: Diff tab, title when the latest turn changed no files.
+native-diff_nothing_this_turn = 本轮没有更改
+
+# Context: Diff tab, button under an empty view.
+native-diff_show_branch = 显示分支更改
+
 # Context: Settings, General: heading for the short text Zuse writes itself.
 native-writing = 撰写
 

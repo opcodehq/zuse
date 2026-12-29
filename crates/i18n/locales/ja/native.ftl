@@ -312,6 +312,50 @@ native-git_write_failed = テキストを読み取れませんでした。もう
 # Context: Git panel: no text came in time.
 native-git_write_timed_out = 時間がかかりすぎました。もう一度お試しください。
 
+# Context: Git panel, number of changed files. $count (number).
+native-git_changes_plural =
+    { $count ->
+        [one] 1 件の変更
+       *[other] { $count } 件の変更
+    }
+
+# Context: Git panel, how many of the changed files are staged. $count (string).
+native-git_staged = { $count } 件をステージ済み
+
+# Context: Git panel, button that commits the staged files. $count (number).
+native-git_commit_files_plural =
+    { $count ->
+        [one] 1 ファイルをコミット
+       *[other] { $count } ファイルをコミット
+    }
+
+# Context: Create pull request, the base branch field while it is empty.
+native-git_default_branch = 既定のブランチ
+
+# Context: Create pull request, the button that opens it.
+native-git_create = 作成
+
+# Context: Create pull request, link that shows a field for another base repository.
+native-git_other_repository = 別のリポジトリ…
+
+# Context: Diff tab, title when a branch has no changes. $base (string): branch it is compared with.
+native-diff_nothing_new = { $base } と比べて新しい変更はありません
+
+# Context: Diff tab, title when the branch itself is the base and has no changes. $base (string).
+native-diff_nothing_new_on = { $base } に新しい変更はありません
+
+# Context: Diff tab, line under the title when there are no changes.
+native-diff_nothing_new_hint = 編集とコミットがここに表示されます。
+
+# Context: Diff tab, title when the working tree is clean.
+native-diff_all_committed = すべてコミット済みです
+
+# Context: Diff tab, title when the latest turn changed no files.
+native-diff_nothing_this_turn = このターンでは変更がありません
+
+# Context: Diff tab, button under an empty view.
+native-diff_show_branch = ブランチの変更を表示
+
 # Context: Settings, General: heading for the short text Zuse writes itself.
 native-writing = 文章作成
 

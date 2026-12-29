@@ -192,6 +192,14 @@ impl GitControls {
         }
     }
 
+    pub(super) fn is_writing(&self, field: Field) -> bool {
+        matches!(&self.writing, Writing::Running { field: running, .. } if *running == field)
+    }
+
+    pub(super) fn is_blank(&self, field: Field, cx: &App) -> bool {
+        self.draft(field, cx) == Draft::default()
+    }
+
     /// Writes the field, or stops while it is being written.
     pub(super) fn write_button(
         &self,
@@ -215,17 +223,20 @@ impl GitControls {
             .id(id)
             .role(Role::Button)
             .flex_none()
-            .h(px(24.))
+            .h(px(26.))
             .flex()
             .items_center()
-            .gap(px(5.))
-            .px(px(6.))
-            .rounded(px(6.))
+            .gap(px(6.))
+            .pl(px(8.))
+            .pr(px(11.))
+            .rounded_full()
+            .bg(colors.text.opacity(0.07))
             .text_size(px(12.))
-            .text_color(colors.muted);
-        let hover = colors.border.opacity(0.6);
-        let hover = move |d: StyleRefinement| d.bg(hover).text_color(colors.text);
-        if matches!(&self.writing, Writing::Running { field: running, .. } if *running == field) {
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(colors.text);
+        let hover = colors.text.opacity(0.12);
+        let hover = move |d: StyleRefinement| d.bg(hover);
+        if self.is_writing(field) {
             let stop = tr(cx, msg::common::stop);
             return Some(
                 base.cursor_pointer()
@@ -243,7 +254,7 @@ impl GitControls {
                     svg()
                         .path("icons/magic-stick-3.svg")
                         .size(px(14.))
-                        .text_color(colors.muted),
+                        .text_color(crate::palette::rgb(0x89ca21)),
                 )
                 .child(tr(cx, msg::native::git_write))
                 .tip(label)
@@ -263,9 +274,9 @@ impl GitControls {
         )
     }
 
-    /// What became of the last request, under its field.
+    /// What became of the last request, between its field and the buttons.
     pub(super) fn writing_note(&self, field: Field, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let line = div().text_size(px(11.));
+        let line = div().px(INSET).pb(px(10.)).text_size(px(12.));
         match &self.writing {
             Writing::Failed(of, error) if *of == field => Some(
                 line.text_color(self.colors.danger)
