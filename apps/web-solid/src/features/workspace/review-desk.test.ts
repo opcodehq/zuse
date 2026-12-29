@@ -233,7 +233,10 @@ describe("posting", () => {
     desk.type(refused, "Round this");
     const saved = desk.commentOn({ ...LINES, startLine: 1, line: 1 });
     desk.type(saved, "And this");
-    answers.push(() => Promise.reject(new Error("The disk is full.")));
+    answers.push(
+      () => Promise.reject(new Error("The disk is full.")),
+      () => new Promise((resolve) => setTimeout(() => resolve({ revision: 0 }), 5)),
+    );
     await desk.post(null, "head");
     expect(desk.problem).toBe("The disk is full.");
     expect(methods()).toEqual(["EditPullRequestReview", "EditPullRequestReview"]);
