@@ -29,6 +29,7 @@ data class CloudAgentConnection(
     val state: String,
     val accountLabel: String? = null,
     val connectionScope: String? = null,
+    val method: String? = null,
 )
 
 /** A repository connected to the account. */
@@ -121,7 +122,13 @@ data class CloudAgentCatalog(val providers: List<Agent> = emptyList()) {
  */
 @Serializable
 data class CloudChatModels(val catalog: CloudAgentCatalog? = null, val offers: Offers? = null) {
-    @Serializable data class Payer(val kind: String = "")
+    @Serializable
+    data class Payer(
+        val kind: String = "",
+        val connectionId: String? = null,
+        val owner: String? = null,
+        val label: String? = null,
+    )
 
     @Serializable
     data class Offer(
@@ -425,8 +432,18 @@ class CloudLaunchOptions(val context: CloudContext, val capabilities: CloudCapab
      * The usable connection for an agent harness: the workspace's own first, then personal, each in
      * stable id order.
      */
-    fun connection(harness: String): CloudAgentConnection? {
-        val agent = CloudAgent.of(harness) ?: return null
+    fun connection(harness: String): CloudAgentConnection? = connections(harness).firstOrNull()
+
+    /**
+     * The connection to start on: the one [picked], else the first. One picked that is gone is
+     * never replaced by another.
+     */
+    fun connection(harness: String, picked: String?): CloudAgentConnection? =
+        connections(harness).let { usable -> if (picked == null) usable.firstOrNull() else usable.firstOrNull { it.connectionId == picked } }
+
+    /** Every usable connection for an agent harness, in that order. */
+    fun connections(harness: String): List<CloudAgentConnection> {
+        val agent = CloudAgent.of(harness) ?: return emptyList()
         val organization = context.ownerId?.startsWith("organization:") == true
         return context.agentConnections.orEmpty()
             .filter {
@@ -443,8 +460,8 @@ class CloudLaunchOptions(val context: CloudContext, val capabilities: CloudCapab
                     else -> null
                 }
             }
-            .minWithOrNull(compareBy({ it.first }, { it.second.connectionId }))
-            ?.second
+            .sortedWith(compareBy({ it.first }, { it.second.connectionId }))
+            .map { it.second }
     }
 
     companion object {

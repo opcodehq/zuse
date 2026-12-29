@@ -165,6 +165,12 @@ class CloudLaunchTests {
                 )
             )
         assertEquals("w", organization.connection("codex")?.connectionId)
+        // Any of them can be picked; one that is gone is never replaced by another.
+        assertEquals(listOf("w", "p"), organization.logins().map { it.id })
+        assertEquals(listOf("Workspace · API key", "API key"), organization.logins().map { it.name })
+        assertEquals("p", organization.connection("codex", "p")?.connectionId)
+        assertEquals("w", organization.connection("codex", null)?.connectionId)
+        assertNull(organization.connection("codex", "gone"))
     }
 
     @Test

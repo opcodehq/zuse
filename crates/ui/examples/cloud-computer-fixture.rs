@@ -372,6 +372,8 @@ fn main() -> anyhow::Result<()> {
                 settings.surface,
                 cx,
             );
+            // `FIXTURE_HIDE_TEXT=1` hides sensitive text.
+            sensitive_text::set_hidden(std::env::var_os("FIXTURE_HIDE_TEXT").is_some(), cx);
             history::init(settings.git_history_columns,settings.git_history_column_widths,settings.git_history_column_order,settings.git_history_author_display,cx);
             composer::init(cx,settings.composer_send_behavior);terminal::panel::init(cx);app_menus::init(cx);
             let window = if shared_mixed {

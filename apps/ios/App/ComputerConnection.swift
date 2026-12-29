@@ -17,6 +17,8 @@ import ZuseCore
   var addedSessions: [SessionRow] = []
   /// Models offered by this computer, warmed once connected so New Chat opens ready.
   var modelCatalog: [ModelProvider] = []
+  /// The Claude Code and Codex accounts saved on the computer; nil until it said.
+  private(set) var agentLogins: [AgentLogin]?
   /// Other computers/environments this computer is connected to.
   var connectedComputers: [ConnectedComputer] = []
   var listProblem: String?
@@ -47,6 +49,7 @@ import ZuseCore
   @ObservationIgnored private var attemptTask: Task<Void, Never>?
   @ObservationIgnored private var listsTask: Task<Void, Never>?
   @ObservationIgnored private var catalogTask: Task<Void, Never>?
+  @ObservationIgnored private var loginsTask: Task<Void, Never>?
   @ObservationIgnored private var peersTask: Task<Void, Never>?
   @ObservationIgnored private var saveTask: Task<Void, Never>?
   @ObservationIgnored private var noticeTask: Task<Void, Never>?
@@ -239,6 +242,7 @@ import ZuseCore
     archivedSessions = []
     addedSessions = []
     modelCatalog = []
+    agentLogins = nil
     connectedComputers = []
     listProblem = nil
     if let archive { Task { await archive.releaseMemory() } }
@@ -259,6 +263,7 @@ import ZuseCore
     checkTask?.cancel()
     listsTask?.cancel()
     catalogTask?.cancel()
+    loginsTask?.cancel()
     peersTask?.cancel()
     pullRequests.disconnected()
     if let rpc { Task { await rpc.close() } }
@@ -603,6 +608,17 @@ import ZuseCore
       guard let loaded = try? await ModelProvider.load(client), !loaded.isEmpty else { return }
       guard !Task.isCancelled, let self, self.rpc === client else { return }
       self.modelCatalog = loaded
+    }
+    refreshLogins()
+  }
+  /// Reads the accounts again: one may have been added since.
+  func refreshLogins() {
+    guard let client = rpc else { return }
+    loginsTask?.cancel()
+    loginsTask = Task { [weak self] in
+      guard let logins = await AgentLogin.load(client) else { return }
+      guard !Task.isCancelled, let self, self.rpc === client else { return }
+      if self.agentLogins != logins { self.agentLogins = logins }
     }
   }
   private func refreshConnectedComputers(of client: RPCClient) {

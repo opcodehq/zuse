@@ -129,6 +129,7 @@ mod tests {
         ("files/git_status.rs", "GitStatusSource"),
         ("files/mod.rs", "FilesSurface"),
         ("git_controls.rs", "GitPanel"),
+        ("mcp_app/mod.rs", "McpApp"),
         ("pr_watch.rs", "PrWatchControl"),
         ("pull_request_flows.rs", "MergeQueue"),
         ("pull_request_flows.rs", "PullRequestFlowControl"),

@@ -379,7 +379,7 @@ function DetailBody(props: { detail: Detail; text: () => string; live: boolean }
 }
 
 /** `wrap` fixes the wrapping (the invocation); `toggle` lets the reader switch it, since output can hold aligned columns. */
-function OutputLines(props: { detail: OutputDetail; wrap?: boolean; toggle?: boolean }) {
+export function OutputLines(props: { detail: OutputDetail; wrap?: boolean; toggle?: boolean }) {
   const [wrapped, setWrapped] = createSignal(false);
   const wrap = () => props.wrap || wrapped();
   return (

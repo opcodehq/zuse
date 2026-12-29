@@ -80,6 +80,7 @@ pub mod execution;
 pub mod execution_progress;
 pub mod local_mcp;
 pub mod machine_resources;
+mod mcp_apps;
 mod memory_watchdog;
 pub mod model_prefs;
 mod picker_labels;

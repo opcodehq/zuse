@@ -1,5 +1,4 @@
 import SwiftUI
-import Textual
 import ZuseCore
 
 /// Opens a pull request link in the app (posted by link handlers, handled by `WorkspaceView`).
@@ -236,32 +235,6 @@ struct PullRequestFlow: Layout {
       rows[rows.count - 1] = row
     }
     return rows.filter { !$0.indices.isEmpty }
-  }
-}
-
-/// A comment or description body: GitHub Markdown, with its HTML turned into Markdown.
-struct PullRequestMarkdownText: View {
-  let markdown: String
-  var size: CGFloat = 16
-  var body: some View {
-    StructuredText(markdown: PullRequestMarkdown.clean(markdown))
-      .font(.system(size: size))
-      .textual.headingStyle(CompactHeading())
-      .textual.structuredTextStyle(.gitHub)
-      .textual.listItemSpacing(.fontScaled(top: 0.15, bottom: 0.15))
-      .textual.textSelection(.enabled)
-      .frame(maxWidth: .infinity, alignment: .leading)
-  }
-}
-
-/// GitHub's headings, scaled for a phone: a little larger than body text, no rules.
-private struct CompactHeading: StructuredText.HeadingStyle {
-  private static let scales: [CGFloat] = [1.25, 1.15, 1.06, 1, 0.94, 0.9]
-  func makeBody(configuration: Configuration) -> some View {
-    configuration.label
-      .textual.fontScale(Self.scales[min(max(configuration.headingLevel, 1), 6) - 1])
-      .textual.blockSpacing(.fontScaled(top: 0.9, bottom: 0.35))
-      .fontWeight(.semibold)
   }
 }
 

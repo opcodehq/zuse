@@ -461,6 +461,7 @@ impl Events {
                 self.mask_text(title);
                 self.mask_text(path);
             }
+            AgentEvent::McpToolReply { reply, .. } => self.mask_json(reply),
             AgentEvent::AvailableCommands { commands } => {
                 for command in commands {
                     self.mask_text(&mut command.description);
