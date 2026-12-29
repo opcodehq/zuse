@@ -75,7 +75,7 @@ pub fn save_channel(data_dir: &Path, channel: ReleaseChannel) -> anyhow::Result<
 
 /// Packagers can reuse compiled binaries across preview tags. This small file
 /// travels beside executables, or in Resources inside a signed macOS app bundle.
-pub(super) fn packaged_version(exe: &Path, compiled: &str) -> Option<String> {
+pub(super) fn release_identity(exe: &Path) -> Option<String> {
     #[derive(Deserialize)]
     struct Identity {
         version: String,
@@ -92,13 +92,16 @@ pub(super) fn packaged_version(exe: &Path, compiled: &str) -> Option<String> {
     }
     let identity: Identity = serde_json::from_slice(&bytes).ok()?;
     let version = parse_version(&identity.version)?;
-    if identity.version != version.to_string() {
-        return None;
-    }
-    let compiled = parse_version(compiled)?;
+    (identity.version == version.to_string()).then_some(identity.version)
+}
+
+/// The packaged identity, unless it belongs to another build.
+pub(super) fn packaged_version(exe: &Path, compiled: &str) -> Option<String> {
+    let identity = release_identity(exe)?;
+    let (version, compiled) = (parse_version(&identity)?, parse_version(compiled)?);
     ((version.major, version.minor, version.patch)
         == (compiled.major, compiled.minor, compiled.patch))
-        .then_some(identity.version)
+        .then_some(identity)
 }
 
 #[derive(Debug, Deserialize)]

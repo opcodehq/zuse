@@ -53,14 +53,9 @@ pub async fn update(edge_url: &str, check_only: bool) -> anyhow::Result<()> {
         bail!("{blocker}");
     }
     match install {
-        install @ InstallKind::LinuxPackage { .. } => {
-            let staged = install
-                .stage_desktop(edge_url, &manifest, &crate::paths::data_dir())
-                .await?;
-            install.apply_desktop(&staged, false)?;
-            println!("updated to {} — relaunch Zuse to finish.", manifest.version);
-            Ok(())
-        }
+        install @ InstallKind::LinuxPackage { .. } => in_place(&install, edge_url, &manifest).await,
+        #[cfg(target_os = "linux")]
+        install @ InstallKind::LinuxSystem(_) => in_place(&install, edge_url, &manifest).await,
         InstallKind::Managed { app_root } => {
             println!(
                 "downloading {}…",
@@ -113,11 +108,25 @@ pub async fn update(edge_url: &str, check_only: bool) -> anyhow::Result<()> {
         InstallKind::Unmanaged => {
             bail!(
                 "this binary is not update-managed (source build or hand-copied).\n\
-                 Linux: curl -fsSL https://zuse.sh/install.sh | sh, or run install.sh from the release tarball\n\
+                 Linux: with the .deb or .rpm, run `zuse update` without sudo; otherwise curl -fsSL https://zuse.sh/install.sh | sh, or run install.sh from the release tarball\n\
                  macOS: download the new Zuse.app dmg, or rebuild from source.\n\
                  Windows: install with the Zuse setup .exe from {}, or rebuild from source.",
                 zuse_update::release_page(&manifest.version)
             )
         }
     }
+}
+
+async fn in_place(
+    install: &InstallKind,
+    edge_url: &str,
+    manifest: &zuse_update::Manifest,
+) -> anyhow::Result<()> {
+    println!("downloading {}…", manifest.version);
+    let staged = install
+        .stage_desktop(edge_url, manifest, &crate::paths::data_dir())
+        .await?;
+    install.apply_desktop(&staged, false)?;
+    println!("updated to {} — relaunch Zuse to finish.", manifest.version);
+    Ok(())
 }

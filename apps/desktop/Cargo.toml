@@ -14,6 +14,7 @@ zuse-commands.workspace = true
 zuse-remote.workspace = true
 zuse-engine.workspace = true
 zuse-ui.workspace = true
+zuse-update.workspace = true
 clap.workspace = true
 anyhow.workspace = true
 
@@ -23,7 +24,6 @@ anyhow.workspace = true
 mimalloc.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-zuse-update.workspace = true
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console"] }
 
 [build-dependencies]
