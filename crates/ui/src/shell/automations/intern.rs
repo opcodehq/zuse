@@ -59,7 +59,7 @@ fn name(theme: &Theme, text: String) -> gpui::Div {
         .text_size(crate::typography::ui_rems(12.5))
         .text_color(theme.text)
         .truncate()
-        .child(text)
+        .child(SensitiveText::new(text))
 }
 
 impl Shell {
@@ -234,7 +234,7 @@ impl Shell {
                 .text_size(crate::typography::ui_rems(12.0))
                 .line_height(crate::typography::ui_rems(17.0))
                 .text_color(theme.text_muted)
-                .child(text)
+                .child(SensitiveText::new(text))
         };
         let mut section = div()
             .debug_selector(|| "intern-automations".into())
@@ -339,7 +339,7 @@ impl Shell {
                 .text_size(crate::typography::ui_rems(12.0))
                 .line_height(crate::typography::ui_rems(17.0))
                 .text_color(color)
-                .child(text)
+                .child(SensitiveText::new(text))
         };
         let set = |enabled: bool| {
             let target = intern.clone();

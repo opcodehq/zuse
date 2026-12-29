@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use gpui::{App, Context, Entity, SharedString, Task, Window, div, prelude::*, px};
 use zuse_i18n::messages as msg;
 use zuse_protocol::keep_awake::{KeepAwakeWhen, SetKeepAwakeRequest};
+use zuse_viewport::privacy::SensitiveText;
 
 use super::widgets;
 use crate::computers::LOCAL;
@@ -93,7 +94,7 @@ impl KeepAwakeCard {
                 vec![
                     div()
                         .debug_selector(|| "keep-awake-now".into())
-                        .child(now)
+                        .child(SensitiveText::new(now))
                         .into_any_element(),
                 ],
             ))

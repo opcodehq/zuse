@@ -28,6 +28,7 @@ use zuse_protocol::{
     GitHistoryCommit, GitHistoryComparison, GitHistoryPage, GitHistoryRef, GitHistoryRefKind,
 };
 use zuse_rpc::methods;
+use zuse_viewport::privacy::SensitiveText;
 
 use crate::composer::{ComposerInput, ComposerInputEvent};
 use crate::motion::AnimationExt;
@@ -3609,7 +3610,7 @@ impl GitHistory {
                     .pr(px(8.0))
                     .truncate()
                     .text_color(theme.text_muted)
-                    .child(name)
+                    .child(SensitiveText::new(name))
             })
             .into_any_element()
     }
@@ -3865,7 +3866,7 @@ impl GitHistory {
                                 .truncate()
                                 .text_size(px(12.0))
                                 .text_color(commit_theme.text)
-                                .child(SharedString::from(commit_subject.clone())),
+                                .child(SensitiveText::new(commit_subject.clone())),
                         )
                         .when(!commit_refs.is_empty(), |element| {
                             element.child(Self::render_ref_area(
@@ -4077,7 +4078,7 @@ impl Render for GitHistory {
                 } else {
                     theme.text_faint
                 })
-                .child(message)
+                .child(SensitiveText::new(message))
                 .into_any_element()
         } else {
             div()
@@ -4269,5 +4270,10 @@ fn history_error(theme: &Theme, message: impl Into<SharedString>) -> gpui::Div {
                 .flex_none()
                 .text_color(theme.danger),
         )
-        .child(div().min_w_0().truncate().child(message.into()))
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .child(SensitiveText::new(message)),
+        )
 }

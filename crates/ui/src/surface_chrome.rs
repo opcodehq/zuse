@@ -4,6 +4,7 @@ use crate::localization::message as tr;
 use crate::tooltip::TooltipExt as _;
 use gpui::{Div, div, prelude::*, px};
 use zuse_i18n::messages as msg;
+use zuse_viewport::privacy::SensitiveText;
 
 use crate::theme::Theme;
 
@@ -278,9 +279,9 @@ pub(crate) fn fitted_tab_chip_width(
 /// ending in an ellipsis. Titles that fit are left untouched.
 pub(crate) fn faded_tab_title(
     id: impl Into<gpui::SharedString>,
-    title: impl IntoElement,
+    title: impl Into<gpui::SharedString>,
 ) -> impl IntoElement {
-    crate::shell::sidebar_faded_label(id.into(), true, title)
+    crate::shell::sidebar_faded_label(id.into(), true, SensitiveText::new(title))
 }
 
 /// One pane tab chip, as drawn in the titlebar band above a side pane.

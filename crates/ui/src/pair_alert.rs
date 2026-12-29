@@ -138,6 +138,7 @@ fn update(requests: Vec<Value>, cx: &mut App) {
                     &request_title(request),
                     &request_detail(request),
                     Some(crate::notify::PAIR_REQUESTS_TARGET),
+                    cx,
                 );
             }
         }

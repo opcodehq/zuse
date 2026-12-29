@@ -79,7 +79,16 @@ fn kind_badge(secret: bool) -> Div {
     }
 }
 
-fn value_pill(text: String, revealed: bool) -> Div {
+/// The value of a variable, once it is revealed or was just pasted. Without
+/// one, dots stand for it.
+fn value_text(value: Option<&str>) -> SensitiveText {
+    match value {
+        Some(value) => SensitiveText::value(value.to_owned()),
+        None => SensitiveText::new("••••••••"),
+    }
+}
+
+fn value_pill(text: SensitiveText, revealed: bool) -> Div {
     div()
         .flex_none()
         .h(px(28.))
@@ -283,7 +292,7 @@ impl RepositoryPanel {
         value: Option<&str>,
         actions: Div,
     ) -> Div {
-        let revealed = value.is_some() && self.secrets.revealed.contains(name);
+        let revealed = value.filter(|_| self.secrets.revealed.contains(name));
         row()
             .items_center()
             .gap(px(12.))
@@ -313,14 +322,7 @@ impl RepositoryPanel {
                     )
                     .child(s::description_text(detail)),
             )
-            .child(value_pill(
-                if revealed {
-                    value.unwrap_or_default().to_owned()
-                } else {
-                    "••••••••".into()
-                },
-                revealed,
-            ))
+            .child(value_pill(value_text(revealed), revealed.is_some()))
             .child(actions)
     }
 

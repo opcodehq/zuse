@@ -26,6 +26,7 @@ use gpui::{
 };
 
 use crate::motion::{CubicBezier, EASE_OUT_QUINT, RESIZE, lerp, speed_scale};
+use zuse_viewport::privacy::{self, SensitiveText};
 
 /// Scritto's default roll duration.
 const DURATION: Duration = Duration::from_millis(550);
@@ -82,8 +83,13 @@ pub fn roll_text(
     text: SharedString,
     reduced: bool,
 ) -> gpui::AnyElement {
-    rolling(key, text.clone(), reduced)
-        .unwrap_or_else(|| div().min_w_0().truncate().child(text).into_any_element())
+    rolling(key, text.clone(), reduced).unwrap_or_else(|| {
+        div()
+            .min_w_0()
+            .truncate()
+            .child(SensitiveText::new(text))
+            .into_any_element()
+    })
 }
 
 /// The rolling element while `key`'s label is mid-roll, else `None` — for
@@ -292,8 +298,10 @@ impl Element for RollText {
             shaped.from.x_for_index(from_len - suffix) - shaped.to.x_for_index(to_len - suffix),
         ) * (1.0 - slide);
 
-        // Glyphs of one line with their x extents and role.
+        // Glyphs of one line with their x extents and role. What is hidden
+        // stays away until the label at rest covers it.
         let glyphs = |line: &ShapedLine| {
+            let hidden = privacy::hidden_in(&line.text, cx);
             let mut out = Vec::new();
             for run in line.runs.iter() {
                 for glyph in &run.glyphs {
@@ -325,6 +333,7 @@ impl Element for RollText {
                     advance: (end - x).max(0.0),
                     emoji,
                 })
+                .filter(|glyph| !hidden.iter().any(|part| part.contains(&glyph.index)))
                 .collect::<Vec<_>>()
         };
         let from_glyphs = glyphs(&shaped.from);

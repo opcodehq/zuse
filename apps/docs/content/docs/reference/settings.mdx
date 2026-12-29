@@ -24,7 +24,7 @@ The sidebar groups sections under four headings. Some sections appear only when 
 
 | Section | What it covers |
 | --- | --- |
-| **General** | Language, composer and conversation behavior (such as **Direct steer**), writing (thread names, commit messages, and pull requests), links, worktree location, the Stable or Preview update channel, **Import from Electron**, and [**Import from T3 Code**](/concepts/project-chat-session) |
+| **General** | Language, composer and conversation behavior (such as **Direct steer**), writing (thread names, commit messages, and pull requests), links, worktree location, [**Hide sensitive text**](#hide-sensitive-text), the Stable or Preview update channel, **Import from Electron**, and [**Import from T3 Code**](/concepts/project-chat-session) |
 | **Appearance** | Themes, light or dark scheme, accent color, wallpapers, and motion |
 | **Notifications** | When Zuse alerts you about agent activity, and session sounds |
 | **Voice** | Dictation and microphone |
@@ -60,6 +60,29 @@ Shown to Cloud subscribers: **Overview**, **Environments**, **Machine**, and **Y
 | **General & members** | The workspace and the people in it |
 | **Agent accounts** | The subscriptions and API keys cloud chats run on. See [Connect Claude Code](/how-to/connect-claude-code/) and [Connect Codex](/how-to/connect-codex/) |
 | **GitHub & repositories** | GitHub, and the repositories cloud computers can check out |
+
+## Hide sensitive text
+
+Turn on **Settings → General → Hide sensitive text** before you share your screen or record a demo. You can also press `⌘⇧H` (`Ctrl+Shift+H` on Windows and Linux) or choose **Hide sensitive text** in the palette (`⌘K`).
+
+While it is on, Zuse covers these with a block:
+
+- API keys, tokens, passwords and private keys
+- Email addresses
+- IP addresses
+- Amounts of money, such as usage and billing costs, with `$`, `€`, `£`, `¥`, `₹`, USD, EUR or GBP
+- Pairing links and QR codes under **Remote access**
+
+This applies to chats, terminals, files, documents, spreadsheets, diffs, text you type and settings. Notifications and the tray menu show dots instead. Only the screen changes: copying, sending and saving use the real text.
+
+While it is on, a closed eye stays in the top right corner of the window. Click it to show the text again. The setting belongs to this computer and stays on after a restart.
+
+Zuse recognizes known formats and names such as `password=`. Check the screen before you share it, because these stay readable:
+
+- Web pages in the Browser tab, and images
+- A secret in a format Zuse does not know
+- A password of only letters after `password=` or `password:`, where code often has a variable or a type. After a name in capitals, such as `DB_PASSWORD=`, it is covered
+- A password or an amount in a table or spreadsheet when only another cell says what it is, or in which currency
 
 ## Keep this computer awake
 

@@ -1464,7 +1464,7 @@ impl CloudConversation {
                 .gap(px(6.))
                 .text_color(theme.text_muted)
         };
-        let text = |value: String| div().min_w_0().truncate().child(value);
+        let text = |value: String| div().min_w_0().truncate().child(SensitiveText::new(value));
         let dot = |tone: Tone| {
             div()
                 .flex_none()
@@ -1495,7 +1495,7 @@ impl CloudConversation {
                             .truncate()
                             .text_size(crate::typography::text_sm())
                             .font_weight(gpui::FontWeight::MEDIUM)
-                            .child(self.title.clone()),
+                            .child(SensitiveText::new(self.title.clone())),
                     )
                     .child(
                         div()
@@ -1842,7 +1842,7 @@ impl CloudConversation {
                     .px(px(8.))
                     .pb(px(4.))
                     .text_color(theme.danger)
-                    .child(error),
+                    .child(SensitiveText::new(error)),
             );
         }
 
@@ -2005,7 +2005,7 @@ impl CloudConversation {
                     .px(px(8.))
                     .py(px(4.))
                     .text_color(theme.danger)
-                    .child(error.clone()),
+                    .child(SensitiveText::new(error.clone())),
             );
         }
         if self.computer.logs.is_object() {
@@ -2028,7 +2028,7 @@ impl CloudConversation {
                         .font_family("Geist Mono")
                         .text_size(px(11.))
                         .text_color(theme.text_muted)
-                        .child(output),
+                        .child(SensitiveText::new(output)),
                 );
             }
         }

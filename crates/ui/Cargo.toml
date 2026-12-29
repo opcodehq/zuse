@@ -113,6 +113,10 @@ name = "subagent-pane-fixture"
 required-features = ["appshots-fixture", "browser-fixture"]
 
 [[example]]
+name = "sensitive-text-fixture"
+required-features = ["appshots-fixture", "browser-fixture"]
+
+[[example]]
 name = "intern-turn-fixture"
 required-features = ["appshots-fixture"]
 
@@ -186,6 +190,7 @@ zuse-orb.workspace = true
 zuse-veil.workspace = true
 zuse-voice = { path = "../voice" }
 url = "2"
+zeroize = "1"
 percent-encoding = "2"
 zip.workspace = true
 zuse-protocol.workspace = true
@@ -198,6 +203,7 @@ zuse-doc.workspace = true
 zuse-engine.workspace = true
 zuse-providers.workspace = true
 zuse-rpc.workspace = true
+zuse-sensitive.workspace = true
 zuse-preview.workspace = true
 zuse-sync.workspace = true
 zuse-update.workspace = true

@@ -1,6 +1,7 @@
 //! Shared native/browser Git panel. The host supplies transport; actions never replay.
 use crate::localization::message as tr;
 use crate::plugin_setup::SetupColors;
+use crate::privacy;
 use gpui::{prelude::*, *};
 use gpui_base::input::{InputEditorStyle, InputState, TextareaState};
 use serde_json::{Value, json};
@@ -858,19 +859,12 @@ impl Render for GitControls {
                         self.text_box(
                             self.pr_title.focus_handle(cx).is_focused(window)
                                 || self.pr_body.focus_handle(cx).is_focused(window),
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(6.))
-                                .child(
-                                    div()
-                                        .pb(px(6.))
-                                        .border_b_1()
-                                        .border_color(colors.border)
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .child(self.pr_title.clone()),
-                                )
-                                .child(self.pr_body.clone()),
+                            vec![
+                                div()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(privacy::editor(&self.pr_title)),
+                                div().child(privacy::editor(&self.pr_body)),
+                            ],
                             self.write_button(Field::PullRequest, true, cx)
                                 .into_iter()
                                 .collect(),
@@ -1052,7 +1046,7 @@ impl Render for GitControls {
                     )
                     .child(self.text_box(
                         self.message.focus_handle(cx).is_focused(window),
-                        div().child(self.message.clone()),
+                        vec![div().child(privacy::editor(&self.message))],
                         actions,
                     ))
                     .children(self.writing_note(Field::Commit, cx));

@@ -780,7 +780,7 @@ impl Shell {
             };
         };
         let mono = crate::typography::code_effective_family_name(cx);
-        let readonly = |value: String| {
+        let readonly = |value: SensitiveText| {
             div()
                 .h(px(28.0))
                 .flex_1()
@@ -794,7 +794,7 @@ impl Shell {
                 .items_center()
                 .font_family(mono.clone())
                 .text_size(c::xs())
-                .child(div().min_w_0().truncate().child(SharedString::from(value)))
+                .child(div().min_w_0().truncate().child(value))
         };
         let copy = |id: &'static str, label: &'static str, value: String| {
             c::icon_btn(theme, id, icons::COPY, label).on_click(move |_, _, cx| {
@@ -802,9 +802,9 @@ impl Shell {
             })
         };
         let shown_token = if reveal {
-            token.clone()
+            SensitiveText::value(token.clone())
         } else {
-            "•".repeat(token.chars().count().clamp(12, 32))
+            SensitiveText::new("•".repeat(token.chars().count().clamp(12, 32)))
         };
         div()
             .flex()
@@ -815,7 +815,7 @@ impl Shell {
                     .flex()
                     .items_center()
                     .gap(px(6.0))
-                    .child(readonly(url.clone()))
+                    .child(readonly(SensitiveText::new(url.clone())))
                     .child(copy("automation-copy-url", "Copy endpoint URL", url)),
             )
             .child(
