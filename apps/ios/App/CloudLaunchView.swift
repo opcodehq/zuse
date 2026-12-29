@@ -65,10 +65,22 @@ struct CloudLaunchView: View {
   private var agentTitle: String {
     catalog.first { $0.id == agent }?.name ?? selectedAgent?.title ?? "an agent"
   }
-  private var connection: CloudAgentConnection? { options?.connection(forHarness: agent) }
+  /// The account to start on. One picked before that is gone is never replaced by another.
+  private var connection: CloudAgentConnection? {
+    let usable = options?.connections(forHarness: agent) ?? []
+    return account.map { id in usable.first { $0.connectionId == id } } ?? usable.first
+  }
+  /// The account last picked for this agent, here in this workspace.
+  private var account: String? { memory.choices.account(for: agent, place: accountPlace) }
+  private var accountPlace: String {
+    NewChatChoices.cloudPlace + "|" + (accountIdentity ?? "")
+  }
   /// Agent sign-in for cloud chats lives in the desktop app; the phone only points there.
   private var connectHint: String {
-    "Connect \(agentTitle) for cloud chats in Zuse on your computer, under Settings → Cloud → Agent accounts."
+    if options?.connection(forHarness: agent) != nil {
+      return "The \(agentTitle) account you picked isn’t connected any more. Choose another one under the model."
+    }
+    return "Connect \(agentTitle) for cloud chats in Zuse on your computer, under Settings → Cloud → Agent accounts."
   }
   private var needsConnection: Bool {
     options?.requiresConnection == true && !agent.isEmpty && connection == nil
@@ -125,7 +137,7 @@ struct CloudLaunchView: View {
       ) {
         HStack(spacing: 0) {
           models.button { draft.sheet = .model }
-          models.reasoningMenu
+          models.reasoningMenu()
         }.disabled(locked || catalog.isEmpty)
       } submit: {
         Task { await launch() }
@@ -214,7 +226,8 @@ struct CloudLaunchView: View {
   private var models: ModelPicker {
     ModelPicker(
       catalog: catalog, providerID: agent, modelID: model, newChat: true,
-      modelOptions: $modelOptions
+      modelOptions: $modelOptions, logins: options?.logins ?? [], account: account,
+      selectAccount: { memory.choices.pick(account: $0.id, for: $0.agent, place: accountPlace) }
     ) { providerID, modelID in
       agent = providerID
       model = modelID

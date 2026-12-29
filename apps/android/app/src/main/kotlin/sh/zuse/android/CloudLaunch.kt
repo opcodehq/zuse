@@ -58,8 +58,11 @@ fun CloudLaunchPane(
     val runtimeMode = if (access in AccessLevel.choices(agent)) access else AccessLevel.ASK
     val selectedProject = cloud.projects.firstOrNull { it.projectId == project }
     val options = cloud.options
+    // The account last picked for this agent, here in this workspace.
+    val account = NewChatMemory.choices.account(agent, cloud.accountPlace)
+    val logins = remember(options) { options?.logins().orEmpty() }
     val needsConnection =
-        options?.requiresConnection == true && agent.isNotEmpty() && options.connection(agent) == null
+        options?.requiresConnection == true && agent.isNotEmpty() && options.connection(agent, account) == null
     val blocker = cloud.providerProblem ?: options?.allocationProblem
     LaunchedEffect(Unit) {
         cloud.load()
@@ -140,6 +143,7 @@ fun CloudLaunchPane(
                 branch,
                 prompt,
                 files,
+                account,
             ),
             accepted = { workspace.newChatSent(prompt, files.map { it.id }) },
         ) { launched ->
@@ -197,7 +201,7 @@ fun CloudLaunchPane(
         }
         Column(Modifier.padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             cloud.failure?.let { LaunchNotice(it, failed = true) }
-            if (needsConnection) LaunchNotice(cloud.connectHint(agent), ZuseIcons.Monitor)
+            if (needsConnection) LaunchNotice(cloud.connectHint(agent, account), ZuseIcons.Monitor)
             blocker?.let { LaunchNotice(it, ZuseIcons.DangerTriangle) }
             // Saved before it is sent, a message only failed once nothing is sending it.
             if (pending && !cloud.busy)
@@ -266,6 +270,7 @@ fun CloudLaunchPane(
                             .joinToString(" · "),
                         !locked && cloud.catalog.isNotEmpty(),
                         provider = agent,
+                        login = loginInUse(logins, agent, model, account),
                     ) {
                         sheet = "model"
                     }
@@ -293,6 +298,9 @@ fun CloudLaunchPane(
                 remembers = true,
                 options = reasoning,
                 onOptions = { reasoning = it },
+                logins = logins,
+                account = account,
+                onAccount = { login -> NewChatMemory.update { it.pick(login, cloud.accountPlace) } },
             ) { pickedAgent, pickedModel ->
                 agent = pickedAgent
                 model = pickedModel

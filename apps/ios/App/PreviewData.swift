@@ -8,6 +8,9 @@
         #"{"providers":{"Preview":{"displayName":"OpenAI · sample","defaultModelId":"sample-balanced","models":[{"id":"sample-balanced","label":"GPT-6.1 Sol","optionDescriptors":[{"id":"reasoning","kind":"select","defaultId":"medium","options":[{"id":"low","label":"Low"},{"id":"medium","label":"Medium"},{"id":"high","label":"High"},{"id":"max","label":"Max"}]}]},{"id":"sample-fast","label":"GPT-6.1 mini"},{"id":"sample-reasoning","label":"o3"},{"id":"sample-code","label":"o4-mini"}]},"sample-anthropic":{"displayName":"Anthropic · sample","models":[{"id":"sample-sonnet","label":"Claude Sonnet 4"},{"id":"sample-opus","label":"Claude Opus 4"}]},"sample-google":{"displayName":"Google · sample","models":[{"id":"sample-pro","label":"Gemini 2.5 Pro"},{"id":"sample-flash","label":"Gemini 2.5 Flash"}]}}}"#
       return try ModelProvider.parse(JSONDecoder().decode(JSONValue.self, from: Data(json.utf8)))
     }
+    static let previewLogins = ["Personal", "Work"].enumerated().map { index, name in
+      AgentLogin(id: "sample-\(index)", agent: "Preview", name: name, active: index == 0)
+    }
     func choosePreviewModel(_ model: String) {
       guard ProcessInfo.processInfo.arguments.contains("--native-preview"),
         let current = selectedSession,

@@ -156,6 +156,7 @@ fun Composer(workspace: WorkspaceViewModel) {
                             session?.model.orEmpty(),
                         ),
                         provider = session?.providerId.orEmpty(),
+                        login = session?.let { loginInUse(workspace.logins.orEmpty(), it.providerId, it.model, it.account) },
                         blocked = workspace.modelsBlocked,
                     ) {
                         val blocked = workspace.modelsBlocked
@@ -187,6 +188,9 @@ fun Composer(workspace: WorkspaceViewModel) {
             { modelMenu = false },
             options = workspace.selectedModelOptions,
             onOptions = { workspace.selectedModelOptions = it },
+            logins = workspace.logins.orEmpty(),
+            account = session.account,
+            onAccount = workspace::changeAccount,
             problem = workspace.modelsProblem,
             onRetry = workspace::refreshModels,
         ) { agent, model ->
@@ -341,6 +345,8 @@ fun ModelTrigger(
     name: String,
     enabled: Boolean = true,
     provider: String = "",
+    /** Which of the agent's accounts is in use, where it has several. */
+    login: AgentLogin? = null,
     /** Why the model can't be changed now: the button is dimmed, and a tap still says so. */
     blocked: String? = null,
     onClick: () -> Unit,
@@ -364,6 +370,18 @@ fun ModelTrigger(
                 Modifier.padding(end = 5.dp),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 model = name,
+            )
+        if (login != null)
+            Text(
+                login.initials,
+                Modifier.padding(end = 5.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .18f))
+                    .padding(horizontal = 5.dp, vertical = 1.dp)
+                    .semantics { contentDescription = "Account ${login.name}" },
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
             )
         Text(
             name.ifEmpty { "Choose model" },

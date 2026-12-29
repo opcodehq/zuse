@@ -342,6 +342,8 @@ private struct CloudLaunch {
     let chat: String
     var access: String
     var reasoning: String?
+    /// The account the chat names; nil runs it on its agent's active one.
+    var account: String?
   }
   /// What was read last; it may still be another chat's.
   var chatSettings: ChatSettings?
@@ -2817,7 +2819,7 @@ private struct CloudLaunch {
       source?.isCloud == true ? cloudChoices.applied(to: saved, chat: session.id) : saved
     let settings = ChatSettings(
       chat: session.id, access: AccessLevel.sandbox(config["sandbox"].string ?? AccessLevel.ask),
-      reasoning: config["reasoning"].string)
+      reasoning: config["reasoning"].string, account: config.account)
     if settings != chatSettings { chatSettings = settings }
   }
   func loadChatSettings() async {
@@ -2849,6 +2851,44 @@ private struct CloudLaunch {
       else { return await workspace.loadChatSettings() }
       do {
         try await CanonicalWorkspace(rpc).setReasoning(chatID: session.id, level: level)
+      } catch { workspace.error = error.localizedDescription }
+      await workspace.loadChatSettings()
+    }
+  }
+  /// The accounts the open chat's agents can run on.
+  var chatLogins: [AgentLogin] {
+    #if DEBUG
+      if ProcessInfo.processInfo.arguments.contains("--native-preview") {
+        return Self.previewLogins
+      }
+    #endif
+    return isCloudChat ? chatModelLogins : focused?.agentLogins ?? []
+  }
+  /// The account picked in the open chat.
+  var chatAccount: String? {
+    openChatSettings?.account
+      ?? (isCloudChat ? selectedSession.flatMap { cloudChoices.account(chat: $0.id) } : nil)
+  }
+  /// Moves the open chat to another account; the next message runs on it.
+  func setAccount(_ login: AgentLogin) {
+    guard let session = selectedSession else { return }
+    if openChatSettings != nil { chatSettings?.account = login.id }
+    if isCloudChat {
+      changeSettings { workspace in
+        guard workspace.selectedSession?.id == session.id else { return }
+        workspace.cloudChoices.pick(
+          account: login.id, of: login.agent, chat: session.id,
+          config: workspace.conversation.settings?.settings)
+        await workspace.loadChatSettings()
+      }
+      return
+    }
+    guard let rpc else { return }
+    changeSettings { workspace in
+      guard workspace.rpc === rpc, await rpc.canonical, workspace.connectionState == "Connected"
+      else { return await workspace.loadChatSettings() }
+      do {
+        try await CanonicalWorkspace(rpc).setAccount(chatID: session.id, account: login.id)
       } catch { workspace.error = error.localizedDescription }
       await workspace.loadChatSettings()
     }
@@ -2900,12 +2940,15 @@ private struct CloudLaunch {
   }
   /// The models the open cloud chat can run, as the cloud lists them, awake or asleep.
   private(set) var chatModels: [ModelProvider] = []
+  /// The connected accounts that pay for them.
+  private var chatModelLogins: [AgentLogin] = []
   /// Why they can't be listed right now, when they can't.
   private(set) var chatModelsProblem: String?
   @ObservationIgnored private var chatModelsOf: String?
   @ObservationIgnored private var chatModelsTask: Task<Void, Never>?
-  /// Reads them again: an agent may have been connected since.
+  /// Reads them again: an agent or an account may have been connected since.
   func refreshChatModels() {
+    if !isCloudChat { focused?.refreshLogins() }
     guard case .cloud(let workspaceID) = source, chatModelsTask == nil else { return }
     let client = cloud
     chatModelsTask = Task {
@@ -2916,7 +2959,8 @@ private struct CloudLaunch {
       if let listed {
         chatModelsOf = workspaceID
         chatModelsProblem = nil
-        if chatModels != listed { chatModels = listed }
+        if chatModels != listed.agents { chatModels = listed.agents }
+        if chatModelLogins != listed.logins { chatModelLogins = listed.logins }
       } else if chatModelsOf != workspaceID {
         chatModelsProblem = "Couldn’t load this chat’s models."
       }
@@ -3393,6 +3437,7 @@ private struct CloudLaunch {
         chatModelsTask = nil
         chatModelsOf = nil
         chatModels = []
+        chatModelLogins = []
         chatModelsProblem = nil
       }
       // The cloud answers for the chat while its computer sleeps.

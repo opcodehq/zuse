@@ -9,7 +9,11 @@ import kotlinx.serialization.json.*
  * as the chat's until the chat's saved setting changes, here or on another device.
  */
 @Serializable
-data class CloudChatChoices(private val picks: Map<String, Map<String, Pick>> = emptyMap()) {
+data class CloudChatChoices(
+    private val picks: Map<String, Map<String, Pick>> = emptyMap(),
+    /** Account picks, each for the agent it signs in: with another agent's model it waits. */
+    private val accounts: Map<String, AccountPick> = emptyMap(),
+) {
     enum class Field(val key: String) {
         Model("model"),
         Sandbox("sandbox"),
@@ -18,6 +22,9 @@ data class CloudChatChoices(private val picks: Map<String, Map<String, Pick>> = 
 
     /** [over] is the chat's saved setting when the pick was made; null while that wasn't known yet. */
     @Serializable data class Pick(val over: String? = null, val value: String)
+
+    /** [over] is the chat's account when this was picked; null while that wasn't known. The server says it, a computer's own list may not. */
+    @Serializable data class AccountPick(val over: String? = null, val value: String, val agent: String)
 
     /** What the next message uses, given the chat's saved setting. */
     fun value(field: Field, chat: String, saved: String): String {
@@ -28,8 +35,22 @@ data class CloudChatChoices(private val picks: Map<String, Map<String, Pick>> = 
     fun pick(field: Field, value: String, chat: String, saved: String?): CloudChatChoices {
         val chosen = picks[chat].orEmpty().toMutableMap()
         if (value == saved) chosen.remove(field.key) else chosen[field.key] = Pick(saved, value)
-        return CloudChatChoices(if (chosen.isEmpty()) picks - chat else picks + (chat to chosen))
+        return copy(picks = if (chosen.isEmpty()) picks - chat else picks + (chat to chosen))
     }
+
+    /**
+     * Picks the account the next message runs on. [config] is the chat's saved one, when it is
+     * known, and [agent] the one the account signs in.
+     */
+    fun pick(account: String, agent: String, chat: String, config: JsonElement?): CloudChatChoices =
+        copy(
+            accounts =
+                if (config != null && config.account == account && payer(config) == agent) accounts - chat
+                else accounts + (chat to AccountPick(config?.account, account, agent))
+        )
+
+    /** The account picked in a chat. */
+    fun account(chat: String): String? = accounts[chat]?.value
 
     /**
      * The agent and model the next message uses. They go together: when the chat's saved ones
@@ -44,10 +65,14 @@ data class CloudChatChoices(private val picks: Map<String, Map<String, Pick>> = 
     }
 
     /** What is picked in a chat, for a message sent before the chat's saved config is known; null when nothing is. */
-    fun picked(chat: String): JsonObject? = picks[chat]?.let { chosen -> JsonObject(chosen.mapValues { it.value.value.json() }) }
+    fun picked(chat: String): JsonObject? {
+        val chosen = picks[chat].orEmpty().mapValues { it.value.value.json() }
+        val account = accounts[chat]?.let { mapOf("account" to it.value.json(), "accountAgent" to it.agent.json()) }.orEmpty()
+        return (chosen + account).takeIf { it.isNotEmpty() }?.let(::JsonObject)
+    }
 
     /** Takes back everything picked in a chat. */
-    fun forget(chat: String): CloudChatChoices = CloudChatChoices(picks - chat)
+    fun forget(chat: String): CloudChatChoices = CloudChatChoices(picks - chat, accounts - chat)
 
     /**
      * The chat kept its own settings when a message named [sent]: what was picked for that message
@@ -61,7 +86,10 @@ data class CloudChatChoices(private val picks: Map<String, Map<String, Pick>> = 
 
     /** A session added to a chat starts with what is picked there. */
     fun inherit(from: String, to: String): CloudChatChoices =
-        picks[from]?.let { CloudChatChoices(picks + (to to it)) } ?: this
+        copy(
+            picks = picks[from]?.let { picks + (to to it) } ?: picks,
+            accounts = accounts[from]?.let { accounts + (to to it) } ?: accounts,
+        )
 
     /** A chat's saved config with its picks. */
     fun applied(config: JsonElement, chat: String): JsonElement {
@@ -72,16 +100,29 @@ data class CloudChatChoices(private val picks: Map<String, Map<String, Pick>> = 
         val pickedSandbox = value(Field.Sandbox, chat, sandbox)
         if (pickedSandbox != sandbox) next = next.setting("sandbox", pickedSandbox.json())
         val agent = agent(chat, harness, model)
-        if (agent == harness to model) return next
-        // The cloud refuses settings the model doesn't have.
-        return next
-            .setting("harness", agent.first.json())
-            .setting("model", agent.second.json())
-            .setting("reasoning", JsonNull)
-            .setting("modelOptions", obj())
+        if (agent != harness to model) next = moved(next, agent.first, agent.second)
+        val picked = accounts[chat] ?: return next
+        val stands = picked.over == null || config.account == null || picked.over == config.account
+        return if (stands && picked.agent == payer(next)) next.settingAccount(picked.value) else next
     }
 
     companion object {
+        private fun payer(config: JsonElement): String? =
+            AgentLogin.payer(config.text("harness").orEmpty(), config.text("model").orEmpty())
+
+        /**
+         * [config] on another agent or model. The cloud refuses settings the model doesn't have; the
+         * account stays while the same agent's pays.
+         */
+        private fun moved(config: JsonElement, harness: String?, model: String?): JsonElement {
+            val next =
+                config.setting("harness", harness?.json() ?: JsonNull)
+                    .setting("model", model?.json() ?: JsonNull)
+                    .setting("reasoning", JsonNull)
+                    .setting("modelOptions", obj())
+            return config.account?.takeIf { payer(next) == payer(config) }?.let { next.settingAccount(it) } ?: next
+        }
+
         /** The chat's saved [config] with what was [picked] for one message, whatever the chat runs with by now. */
         fun with(picked: JsonObject, config: JsonElement): JsonElement {
             var next = config
@@ -89,12 +130,8 @@ data class CloudChatChoices(private val picks: Map<String, Map<String, Pick>> = 
             val harness = picked.text("harness") ?: config.text("harness")
             val model = picked.text("model") ?: config.text("model")
             if (harness != config.text("harness") || model != config.text("model"))
-                // The cloud refuses settings the model doesn't have.
-                next =
-                    next.setting("harness", harness?.json() ?: JsonNull)
-                        .setting("model", model?.json() ?: JsonNull)
-                        .setting("reasoning", JsonNull)
-                        .setting("modelOptions", obj())
+                next = moved(next, harness, model)
+            picked.text("account")?.takeIf { picked.text("accountAgent") == payer(next) }?.let { next = next.settingAccount(it) }
             picked.text("reasoning")?.let { next = next.setting("reasoning", it.json()) }
             return next
         }
@@ -103,6 +140,19 @@ data class CloudChatChoices(private val picks: Map<String, Map<String, Pick>> = 
     /** Forgets picks made over a setting the chat no longer has. */
     fun settle(chat: String, config: JsonElement): CloudChatChoices {
         if (config !is JsonObject) return this
+        return settleAccount(chat, config).settlePicks(chat, config)
+    }
+
+    private fun settleAccount(chat: String, config: JsonObject): CloudChatChoices {
+        val picked = accounts[chat] ?: return this
+        return when (picked.over) {
+            config.account ?: return this -> this
+            null -> pick(picked.value, picked.agent, chat, config)
+            else -> copy(accounts = accounts - chat)
+        }
+    }
+
+    private fun settlePicks(chat: String, config: JsonObject): CloudChatChoices {
         val before = picks[chat] ?: return this
         // Picked before the saved setting was known, it stands over what that turns out to be.
         val chosen =
@@ -114,7 +164,7 @@ data class CloudChatChoices(private val picks: Map<String, Map<String, Pick>> = 
         val agent = listOf(Field.Harness.key, Field.Model.key)
         if (agent.any { chosen[it] != null && kept[it] == null }) agent.forEach { kept.remove(it) }
         if (kept == before) return this
-        return CloudChatChoices(if (kept.isEmpty()) picks - chat else picks + (chat to kept))
+        return copy(picks = if (kept.isEmpty()) picks - chat else picks + (chat to kept))
     }
 }
 

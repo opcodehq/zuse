@@ -130,6 +130,9 @@ private fun ComputerNewChat(
         }
     }
     val runtimeMode = if (access in AccessLevel.choices(agent)) access else AccessLevel.ASK
+    // The account last picked here for this agent, unless it was removed from the computer since.
+    val account =
+        memory.account(agent, place.orEmpty())?.takeIf { picked -> workspace.logins?.any { it.id == picked } != false }
     val files =
         rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
             if (uris.isNotEmpty()) workspace.addNewChatFiles(uris)
@@ -326,8 +329,10 @@ private fun ComputerNewChat(
                             .joinToString(" · "),
                         !creating && workspace.catalog.isNotEmpty(),
                         provider = agent,
+                        login = loginInUse(workspace.logins.orEmpty(), agent, model, account),
                     ) {
                         sheet = "model"
+                        workspace.refreshModels()
                     }
                     DictationButton(
                         dictation,
@@ -338,7 +343,7 @@ private fun ComputerNewChat(
                     ComposerSend(canSend, label = "Create chat") {
                         dictation.end()
                         workspace.createChat(
-                            WorkspaceViewModel.NewChatSetup(agent, model, options, runtimeMode, plan),
+                            WorkspaceViewModel.NewChatSetup(agent, model, options, runtimeMode, plan, account),
                             if (mode == CheckoutMode.Branch) branch else null,
                             mode == CheckoutMode.Worktree,
                             prompt,
@@ -360,6 +365,9 @@ private fun ComputerNewChat(
                 remembers = true,
                 options = options,
                 onOptions = { options = it },
+                logins = workspace.logins.orEmpty(),
+                account = account,
+                onAccount = { login -> NewChatMemory.update { it.pick(login, place.orEmpty()) } },
             ) { pickedAgent, pickedModel ->
                 agent = pickedAgent
                 model = pickedModel
