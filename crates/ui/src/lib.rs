@@ -220,6 +220,34 @@ pub fn run_app(config: UiConfig) {
     // Retain ownership for the whole application lifetime. The bridge's
     // default runtime has only two workers, insufficient for a desktop engine.
     // The embedded engine runs here too, so it needs the engine's stacks.
+    // SCRATCH, never merged: signs this window in to staging the way the
+    // release check does, from a command that prints a fresh token.
+    if let Ok(command) = std::env::var("ZUSE_WALK_TOKEN_COMMAND") {
+        let token = move || {
+            let out = std::process::Command::new("sh")
+                .arg("-c")
+                .arg(&command)
+                .output()
+                .ok()?;
+            let token = String::from_utf8(out.stdout).ok()?.trim().to_owned();
+            (out.status.success() && !token.is_empty()).then_some(token)
+        };
+        let account = zuse_engine::account::Account::release_gate_sign_in(
+            &config.data_dir,
+            token().expect("walk token"),
+        )
+        .expect("walk sign-in");
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(60));
+                if let Some(token) = token()
+                    && account.release_gate_install(token).is_err()
+                {
+                    eprintln!("walk: token refresh refused");
+                }
+            }
+        });
+    }
     let runtime = zuse_engine::runtime().expect("desktop Tokio runtime");
     let runtime_handle = runtime.handle().clone();
     let shutdown = zuse_engine::desktop_shutdown::DesktopShutdown::default();
