@@ -100,6 +100,15 @@ struct PendingInput {
     questions: Vec<UserInputQuestion>,
 }
 
+/// Which waiting approvals [`SessionsEngine::answer_covered_prompts`] looks at.
+#[derive(Clone, Copy)]
+pub(crate) enum Covered<'a> {
+    /// All of a project, where a rule was just saved.
+    In(&'a str),
+    /// One that just started to wait.
+    Request(&'a str),
+}
+
 impl PendingInput {
     fn new(
         resolver: oneshot::Sender<Vec<UserInputAnswer>>,
@@ -684,6 +693,18 @@ fn redact_permission_display(
                 *summary = filter.mask(summary);
             }
         }
+        // An answer has to match its option word for word, so a choice that
+        // names a secret is dropped, not masked.
+        let options = &mut question.options;
+        prompt.choices.retain(|choice| {
+            let shown = filter.mask(&choice.label) == choice.label;
+            if !shown {
+                options.retain(|option| {
+                    option != &choice.chat_label && option != &choice.project_label
+                });
+            }
+            shown
+        });
     }
 }
 
@@ -773,6 +794,20 @@ impl SessionsEngine {
     pub(crate) fn permission_rules_path(&self) -> std::path::PathBuf {
         self.inner.journal.permission_rules_path()
     }
+    /// The access of the turn `chat` runs, which its saved setting need not
+    /// match: an automation brings its own. Plan mode counts as asking. None
+    /// when nothing runs.
+    pub(crate) fn running_access(&self, chat: &str) -> Option<zuse_protocol::SandboxLevel> {
+        lock(&self.inner.runs).get(chat).map(|run| {
+            let request = &run.runtime_config.request;
+            if request.plan {
+                zuse_protocol::SandboxLevel::WorkspaceWrite
+            } else {
+                request.sandbox
+            }
+        })
+    }
+
     pub(crate) fn permission_context(
         &self,
         chat: &str,
@@ -2296,6 +2331,10 @@ impl SessionsEngine {
                 )
                 .map_err(|error| EngineError::Other(error.to_string()))?;
         }
+        // Full access is one setting. Whoever built this request (a queue, an
+        // automation, another chat) may not have carried the flag along, and
+        // the agent would then ask for everything.
+        request.auto_approve = request.sandbox == zuse_protocol::SandboxLevel::DangerFullAccess;
         if let Some(stamp) = self.inner.request_stamp.get() {
             stamp(chat_id, harness_id, &mut request);
         }
@@ -2655,6 +2694,9 @@ impl SessionsEngine {
                     request_id: request_id.clone(),
                     questions: questions.clone(),
                 });
+                // A rule saved since this was decided looked only at what was
+                // waiting then.
+                permission_engine.answer_covered_prompts(Covered::Request(&request_id));
                 let pending = pending.clone();
                 let engine_tx = engine_tx.clone();
                 // Weak: a question carried across a shutdown is never
@@ -3659,6 +3701,51 @@ impl SessionsEngine {
         Ok(true)
     }
 
+    /// Answer the approvals that wait on something a saved rule covers.
+    pub(crate) fn answer_covered_prompts(&self, which: Covered<'_>) {
+        let waiting: Vec<_> = lock(&self.inner.runs)
+            .iter()
+            .flat_map(|(chat, run)| {
+                lock(&run.pending_inputs)
+                    .iter()
+                    .filter(|(id, input)| {
+                        !input.questions.is_empty()
+                            && input.questions.iter().all(|q| q.approval.is_some())
+                            && !matches!(which, Covered::Request(only) if only != id.as_str())
+                    })
+                    .map(|(id, input)| (chat.clone(), id.clone(), input.questions.clone()))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let rules = self.permission_rules();
+        for (chat, request_id, questions) in waiting {
+            let Some((owner, _, mode)) = self.permission_context(&chat, None) else {
+                continue;
+            };
+            let covered = !matches!(which, Covered::In(project) if project != owner)
+                && questions
+                    .iter()
+                    .filter_map(|q| q.approval.as_ref())
+                    .all(|approval| rules.covers(&owner, &chat, mode, approval).unwrap_or(false));
+            if !covered {
+                continue;
+            }
+            let answers = questions
+                .iter()
+                .filter_map(|question| {
+                    Some(UserInputAnswer {
+                        question_id: question.id.clone(),
+                        labels: vec![question.approval.as_ref()?.allow_label.clone()],
+                        attachments: Vec::new(),
+                    })
+                })
+                .collect();
+            if let Err(err) = self.respond_input(&chat, &request_id, answers) {
+                tracing::warn!(%chat, error = %err, "covered approval could not be answered");
+            }
+        }
+    }
+
     /// Close the questions a run waits on, for a message a person sent into it
     /// instead of an answer. The agent reads a message only at its next step,
     /// which an open question holds back. One that opens before the message is
@@ -3844,7 +3931,7 @@ impl SessionsEngine {
                 let request = checkpoint
                     .map(|checkpoint| checkpoint.request)
                     .or_else(|| sessions.last_request(&chat_id))
-                    .or_else(|| host.continuation_request_from_chat_row(&chat_id, &prompt_text))
+                    .or_else(|| host.request_from_chat_row(&chat_id, &prompt_text))
                     // Last resort: the journal's own cwd (zuse's draft config)
                     // — a crash can predate the debounced workspace-row write.
                     .or_else(|| {
@@ -9883,6 +9970,7 @@ mod permission_display_secret_merge_tests {
                     action,
                     allow_label: "Allow".into(),
                     deny_label: "Deny".into(),
+                    choices: Vec::new(),
                 }),
                 takes_files: false,
             }];

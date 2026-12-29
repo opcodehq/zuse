@@ -20469,14 +20469,11 @@ impl Shell {
 }
 
 #[cfg(feature = "appshots-fixture")]
-impl ChatSurface {
-    pub fn fixture_appshots_composer(&self) -> Entity<Composer> {
-        self.chat.composer().clone()
-    }
-}
-
-#[cfg(feature = "appshots-fixture")]
 impl Shell {
+    pub fn fixture_appshots_composer(&self, cx: &App) -> Entity<Composer> {
+        self.chat(cx).composer().clone()
+    }
+
     pub fn fixture_appshots_sidebar(&mut self, collapsed: bool, cx: &mut Context<Self>) {
         self.settings.sidebar_collapsed = collapsed;
         cx.notify();

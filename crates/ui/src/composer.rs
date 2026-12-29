@@ -6983,6 +6983,12 @@ pub struct Composer {
     permission_rules_task: Option<Task<()>>,
     permission_active: usize,
     permission_focus: FocusHandle,
+    /// What a lasting answer covers: the question it was picked for, and which
+    /// of its choices.
+    permission_choice: Option<(String, usize)>,
+    /// The open list of those choices: its question, and the row the keyboard
+    /// is on.
+    permission_menu: crate::popover::Popup<(String, usize)>,
     configuration_notice_seen: Option<(String, String)>,
     /// Every chat's unsent draft (see [`draft_store`]).
     pub(crate) drafts: DraftStore,
@@ -8010,6 +8016,8 @@ impl Composer {
             permission_rules_task: None,
             permission_active: 0,
             permission_focus: cx.focus_handle(),
+            permission_choice: None,
+            permission_menu: Default::default(),
             configuration_notice_seen: None,
             drafts: DraftStore::default(),
             document_thumbnails: HashMap::new(),
