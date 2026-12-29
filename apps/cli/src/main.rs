@@ -19,6 +19,8 @@ fn main() -> anyhow::Result<()> {
         zuse_engine::command_host::run_blocking()?;
         return Ok(());
     }
+    #[cfg(target_os = "linux")]
+    zuse_update::continue_in_update();
     let arguments = std::env::args_os().collect::<Vec<_>>();
     let l10n = zuse_commands::localizer(&arguments);
     if let Some(arguments) = zuse_commands::legacy::invoked(&arguments) {

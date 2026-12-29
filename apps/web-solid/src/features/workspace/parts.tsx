@@ -1,4 +1,5 @@
 // Small presentational pieces shared by workspace surfaces.
+import { createAvatar } from "@/core/avatar";
 import { Icon } from "@/ui/Icon";
 import { type JSX } from "@solidjs/web";
 import { For, Show } from "solid-js";
@@ -134,5 +135,17 @@ export function Banner(props: { tone?: "danger" | "warning" | "info"; children: 
         <div class="ws-banner-actions">{props.actions}</div>
       </Show>
     </div>
+  );
+}
+
+/** The login's avatar over its initial, which stays when there is no image. */
+export function Avatar(props: { login: string }) {
+  const owner = () => props.login.replace(/\[bot\]$/, "");
+  const src = createAvatar(() => (owner() ? { host: "github.com", login: props.login } : null));
+  return (
+    <span class="ws-avatar" aria-hidden="true">
+      {(owner()[0] ?? "?").toUpperCase()}
+      <Show when={src()}>{(url) => <img src={url()} alt="" />}</Show>
+    </span>
   );
 }

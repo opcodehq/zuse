@@ -203,7 +203,7 @@ impl ChatSurface {
     /// into their space mid-close. The window follows the sidebar's column
     /// (`Shell::track_sidebar_fit`); this follows the right pane and Files.
     pub(super) fn track_horizontal_fit(&mut self, cx: &App) {
-        self.chat.active_panel_key = self.panel_key(cx);
+        self.sync_panel_key(cx);
         if !matches!(self.chrome.route, Route::Chat) {
             self.painted_columns = None;
             return;

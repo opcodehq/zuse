@@ -2550,6 +2550,8 @@ pub(super) struct ChatArea {
     /// The conversation currently shown ("" = new-chat canvas).
     active_chat: String,
     active_panel_key: String,
+    /// See [`ChatSurface::sync_panel_key`].
+    panel_key_changes: u64,
     files_tween: Option<WidthTween>,
     /// The session card's reveal (0 closed → 1 open).
     session_info_tween: Option<WidthTween>,
@@ -3328,6 +3330,7 @@ impl ChatArea {
             panel_open_sequence: 0,
             active_chat: String::new(),
             active_panel_key: String::new(),
+            panel_key_changes: 0,
             files_tween: None,
             session_info_tween: None,
             session_info_shown: false,
@@ -4720,7 +4723,7 @@ impl ChatSurface {
     /// An open pane the window fit hides is brought forward instead, so the
     /// requested content is reachable.
     fn set_surfaces_open(&mut self, open: bool, cx: &mut Context<Self>) {
-        self.chat.active_panel_key = self.panel_key(cx);
+        self.sync_panel_key(cx);
         if self.chat.active_chat.is_empty() {
             return;
         }
