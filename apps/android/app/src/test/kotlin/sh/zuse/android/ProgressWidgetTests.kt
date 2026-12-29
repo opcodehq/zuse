@@ -11,6 +11,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import sh.zuse.android.ProgressWidget.Companion.Fit
 import sh.zuse.core.ProgressChat
 import sh.zuse.core.ProgressPicture
 import sh.zuse.core.ProgressState
@@ -31,8 +32,8 @@ class ProgressWidgetTests {
             waiting = 1,
         )
 
-    private fun draw(shown: Shown, rows: Int = 3): View =
-        ProgressWidget.views(app, shown, rows, now).apply(app, FrameLayout(app))
+    private fun draw(shown: Shown, fit: Fit = Fit.Three): View =
+        ProgressWidget.views(app, shown, fit, now).apply(app, FrameLayout(app))
 
     /** Every text a person can see, in order. A running clock is "clock". */
     private fun View.texts(): List<String> =
@@ -45,23 +46,30 @@ class ProgressWidgetTests {
         }
 
     @Test
-    fun aTallWidgetListsTheChats() =
+    fun aTallWidgetHasTheChatThatMattersMostOverTheOthers() =
         assertEquals(
-            listOf("1 needs you, 2 working", "+1 more", "Fix the login page", "Needs you", "Update the docs", "clock"),
+            listOf("Needs you", "+1 more", "Fix the login page", "Update the docs", "clock"),
             draw(Shown.Chats(picture, null)).texts(),
         )
 
     @Test
-    fun aLowWidgetShowsTheChatThatMattersMost() =
+    fun aLowWidgetShowsItOnOneLine() =
         assertEquals(
             listOf("Fix the login page", "Needs you"),
-            draw(Shown.Chats(picture, null), rows = 1).texts(),
+            draw(Shown.Chats(picture, null), fit = Fit.Line).texts(),
         )
+
+    @Test
+    fun aChatOnItsOwnHasTheWholeWidget() {
+        val alone = ProgressPicture(listOf(ProgressChat("b", ProgressState.Working, now, "Update the docs")), 1, 0)
+        assertEquals(listOf("Working", "clock", "Update the docs"), draw(Shown.Chats(alone, null)).texts())
+        assertEquals(listOf("Update the docs", "clock"), draw(Shown.Chats(alone, null), fit = Fit.Line).texts())
+    }
 
     @Test
     fun chatsWithoutRoomAreCounted() {
         val third = ProgressChat("c", ProgressState.Working, now, "Speed up search")
-        val texts = draw(Shown.Chats(picture.copy(chats = picture.chats + third), null), rows = 2).texts()
+        val texts = draw(Shown.Chats(picture.copy(chats = picture.chats + third), null), fit = Fit.Two).texts()
         assertTrue("+1 more" in texts)
         assertFalse("Speed up search" in texts)
     }
@@ -75,9 +83,9 @@ class ProgressWidgetTests {
 
     @Test
     fun withNothingToShowItSaysWhy() {
-        for (rows in 1..3) {
-            assertEquals(listOf("Nothing running"), draw(Shown.Nothing, rows).texts())
-            assertEquals(listOf("Open Zuse for the latest"), draw(Shown.Outdated, rows).texts())
+        for (fit in Fit.entries) {
+            assertEquals(listOf("Nothing running"), draw(Shown.Nothing, fit).texts())
+            assertEquals(listOf("Open Zuse for the latest"), draw(Shown.Outdated, fit).texts())
         }
     }
 }

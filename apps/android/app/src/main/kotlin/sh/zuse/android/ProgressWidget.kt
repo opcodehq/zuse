@@ -44,8 +44,15 @@ class ProgressWidget : AppWidgetProvider() {
     ) = onUpdate(context, manager, intArrayOf(id))
 
     companion object {
-        /** How many chats fit in a height. One has no room for the line that sums them up. */
-        private val ROWS = mapOf(48f to 1, 118f to 2, 151f to 3)
+        /** What fits in a height, in dp. */
+        internal enum class Fit(val height: Float, val chats: Int) {
+            /** One chat on one line. */
+            Line(48f, 1),
+            /** One chat, large, and then the others below it. */
+            Lead(74f, 1),
+            Two(116f, 2),
+            Three(154f, 3),
+        }
 
         suspend fun redraw(context: Context) {
             val manager = AppWidgetManager.getInstance(context) ?: return
@@ -58,10 +65,10 @@ class ProgressWidget : AppWidgetProvider() {
             ids.forEach { id ->
                 val views =
                     if (Build.VERSION.SDK_INT >= 31)
-                        RemoteViews(ROWS.entries.associate { (high, rows) -> SizeF(110f, high) to views(context, shown, rows, now) })
+                        RemoteViews(Fit.entries.associate { SizeF(110f, it.height) to views(context, shown, it, now) })
                     else {
                         val height = manager.getAppWidgetOptions(id).getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT)
-                        views(context, shown, ROWS.entries.lastOrNull { height >= it.key }?.value ?: 1, now)
+                        views(context, shown, Fit.entries.lastOrNull { height >= it.height } ?: Fit.Line, now)
                     }
                 manager.updateAppWidget(id, views)
             }
@@ -83,37 +90,80 @@ class ProgressWidget : AppWidgetProvider() {
             if (at == null) alarms.cancel(redraw) else alarms.set(AlarmManager.RTC, at, redraw)
         }
 
-        internal fun views(context: Context, shown: Shown, rows: Int, now: Long): RemoteViews {
+        internal fun views(context: Context, shown: Shown, fit: Fit, now: Long): RemoteViews {
             val views = RemoteViews(context.packageName, R.layout.widget_progress)
+            views.removeAllViews(R.id.lead)
             views.removeAllViews(R.id.chats)
-            val picture = (shown as? Shown.Chats)?.picture
-            val chats = picture?.chats?.take(rows).orEmpty()
+            val news = shown as? Shown.Chats
+            val chats = news?.picture?.chats?.take(fit.chats).orEmpty()
             val first = chats.firstOrNull()
-            val header = rows > 1 || first == null
-            views.setInt(R.id.widget, "setGravity", if (rows > 1 && first != null) Gravity.TOP else Gravity.CENTER_VERTICAL)
-            views.setTextViewText(
-                R.id.summary,
-                when (shown) {
-                    is Shown.Chats -> shown.picture.summary
-                    Shown.Nothing -> "Nothing running"
-                    Shown.Outdated -> "Open Zuse for the latest"
+            val others = chats.drop(1)
+            views.addView(
+                R.id.lead,
+                when {
+                    news == null || first == null ->
+                        message(context, if (shown == Shown.Outdated) "Open Zuse for the latest" else "Nothing running")
+                    fit == Fit.Line -> row(context, first, news.asOf, now)
+                    else -> lead(context, first, news, others.size, fit, now)
                 },
             )
-            views.setViewVisibility(R.id.header, if (header) View.VISIBLE else View.GONE)
-            val more = (picture?.running ?: 0) - chats.count { it.state.live }
-            views.setViewVisibility(R.id.more, if (more > 0) View.VISIBLE else View.GONE)
-            views.setTextViewText(R.id.more, "+$more more")
-            chats.forEach { chat ->
-                views.addView(R.id.chats, row(context, chat, (shown as Shown.Chats).asOf, now))
+            views.setViewVisibility(R.id.chats, if (others.isEmpty()) View.GONE else View.VISIBLE)
+            others.forEach { chat ->
+                val row = row(context, chat, news?.asOf, now)
+                row.setViewVisibility(R.id.state, View.GONE)
+                row.setInt(R.id.row, "setBackgroundResource", R.drawable.widget_ruled)
+                views.addView(R.id.chats, row)
             }
             views.setOnClickPendingIntent(R.id.widget, openChatIntent(context, first))
             return views
         }
 
+        private fun message(context: Context, text: String): RemoteViews {
+            val row = RemoteViews(context.packageName, R.layout.widget_progress_row)
+            row.setImageViewResource(R.id.state, R.drawable.provider_zuse)
+            row.color(context, R.id.state, "setColorFilter", R.color.widget_text)
+            row.setTextViewText(R.id.title, text)
+            row.setViewVisibility(R.id.time, View.GONE)
+            row.setViewVisibility(R.id.detail, View.GONE)
+            return row
+        }
+
+        /** The chat that matters most: its state above its title. */
+        private fun lead(
+            context: Context,
+            chat: ProgressChat,
+            news: Shown.Chats,
+            others: Int,
+            fit: Fit,
+            now: Long,
+        ): RemoteViews {
+            val lead = RemoteViews(context.packageName, R.layout.widget_progress_lead)
+            lead.chat(context, chat, news.asOf, now)
+            lead.setTextViewText(R.id.status, chat.state.word)
+            lead.color(context, R.id.status, "setTextColor", chat.state.color)
+            if (chat.state != ProgressState.Working) lead.setViewVisibility(R.id.detail, View.GONE)
+            val more = news.picture.running - news.picture.chats.take(others + 1).count { it.state.live }
+            lead.setViewVisibility(R.id.more, if (more > 0) View.VISIBLE else View.GONE)
+            lead.setTextViewText(R.id.more, "+$more more")
+            // On its own it has the whole widget: the title sits at the foot, with room for a second line.
+            val alone = others == 0
+            lead.setInt(R.id.place, "setGravity", if (alone) Gravity.BOTTOM else Gravity.TOP)
+            lead.setInt(R.id.title, "setMaxLines", if (alone && fit > Fit.Lead) 2 else 1)
+            return lead
+        }
+
         private fun row(context: Context, chat: ProgressChat, asOf: Long?, now: Long): RemoteViews {
             val row = RemoteViews(context.packageName, R.layout.widget_progress_row)
-            row.setTextViewText(R.id.title, chat.name)
-            row.setImageViewResource(
+            row.chat(context, chat, asOf, now)
+            row.setContentDescription(R.id.state, chat.state.text)
+            row.color(context, R.id.detail, "setTextColor", chat.state.color)
+            return row
+        }
+
+        /** What the first chat and the others have in common. */
+        private fun RemoteViews.chat(context: Context, chat: ProgressChat, asOf: Long?, now: Long) {
+            setTextViewText(R.id.title, chat.name)
+            setImageViewResource(
                 R.id.state,
                 when (chat.state) {
                     ProgressState.Waiting -> R.drawable.progress_waiting
@@ -122,25 +172,31 @@ class ProgressWidget : AppWidgetProvider() {
                     ProgressState.Done -> R.drawable.progress_done
                 },
             )
-            row.setContentDescription(R.id.state, chat.state.text)
             val counts = chat.state == ProgressState.Working && asOf == null
-            row.setViewVisibility(R.id.time, if (counts) View.VISIBLE else View.GONE)
-            row.setViewVisibility(R.id.detail, if (counts) View.GONE else View.VISIBLE)
-            if (counts) row.setChronometer(R.id.time, SystemClock.elapsedRealtime() - (now - chat.since), null, true)
+            setViewVisibility(R.id.time, if (counts) View.VISIBLE else View.GONE)
+            setViewVisibility(R.id.detail, if (counts) View.GONE else View.VISIBLE)
+            if (counts) setChronometer(R.id.time, SystemClock.elapsedRealtime() - (now - chat.since), null, true)
             else
-                row.setTextViewText(
+                setTextViewText(
                     R.id.detail,
-                    when (chat.state) {
-                        ProgressState.Waiting -> "Needs you"
-                        ProgressState.Failed -> "Failed"
-                        ProgressState.Done -> "Finished"
-                        ProgressState.Working -> "at " + DateFormat.getTimeFormat(context).format(Date(asOf ?: now))
-                    },
+                    if (chat.state == ProgressState.Working)
+                        "at " + DateFormat.getTimeFormat(context).format(Date(asOf ?: now))
+                    else chat.state.word,
                 )
-            val waits = chat.state == ProgressState.Waiting
-            row.color(context, R.id.detail, "setTextColor", if (waits) R.color.widget_waiting else R.color.widget_quiet)
-            row.setOnClickPendingIntent(R.id.row, openChatIntent(context, chat))
-            return row
+            setOnClickPendingIntent(R.id.row, openChatIntent(context, chat))
         }
+
+        /** What a person has to know, in a word or two. */
+        private val ProgressState.word: String
+            get() =
+                when (this) {
+                    ProgressState.Waiting -> "Needs you"
+                    ProgressState.Failed -> "Failed"
+                    ProgressState.Working -> "Working"
+                    ProgressState.Done -> "Finished"
+                }
+
+        private val ProgressState.color: Int
+            get() = if (this == ProgressState.Waiting) R.color.widget_waiting else R.color.widget_quiet
     }
 }

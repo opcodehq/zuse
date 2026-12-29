@@ -23,7 +23,7 @@
             android:ellipsize="end"
             android:fontFamily="sans-serif-medium"
             android:maxLines="1"
-            android:textColor="@color/widget_quiet"
+            android:textColor="@color/widget_text"
             android:textSize="14sp" />
 
         <TextView
@@ -51,6 +51,6 @@
         android:clipToPadding="false"
         android:divider="@null"
         android:listSelector="@android:color/transparent"
-        android:paddingBottom="12dp"
+        android:paddingBottom="4dp"
         android:scrollbars="none" />
 </LinearLayout>

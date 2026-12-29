@@ -17,7 +17,7 @@ struct ProgressActivity: Widget {
       let first = picture.chats.first
       return DynamicIsland {
         DynamicIslandExpandedRegion(.bottom) {
-          ProgressCard(picture, asOf: context.asOf, key: .saved(), spacing: 8)
+          ProgressCard(picture, asOf: context.asOf, key: .saved(), rowHeight: 27)
             .padding(.horizontal, 4)
         }
       } compactLeading: {

@@ -34,8 +34,7 @@ internal object WidgetSamples {
                         {
                           "type": "number",
                           "value": "2",
-                          "label": "To review",
-                          "tone": "warn"
+                          "label": "To review"
                         }
                       ]
                     },

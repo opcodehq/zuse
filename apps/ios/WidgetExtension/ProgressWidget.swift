@@ -92,21 +92,19 @@ struct ProgressWidgetView: View {
       case .systemSmall:
         if let first = picture.chats.first {
           VStack(alignment: .leading, spacing: 4) {
-            HStack {
-              ProgressMark(first.state, size: 20)
-                .accessibilityHidden(true)
-              Spacer()
-              Image("brand-mark").resizable().scaledToFit().frame(width: 18, height: 18)
-                .accessibilityHidden(true)
-            }
+            ProgressStatus(first)
             Spacer(minLength: 4)
-            Text(first.name(key)).font(.subheadline.weight(.semibold)).lineLimit(2)
-              .privacySensitive()
-            ProgressDetail(first, asOf: asOf).font(.footnote).foregroundStyle(.secondary)
-            if picture.working + picture.waiting > 1 {
-              Text(picture.summary).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-                .minimumScaleFactor(0.8)
+            Text(first.name(key)).font(.title3.weight(.semibold)).lineLimit(3)
+              .minimumScaleFactor(0.85).privacySensitive()
+            Group {
+              let others = picture.working + picture.waiting - 1
+              if first.state.live, others > 0 {
+                Text("\(others) more running")
+              } else if first.state == .working {
+                ProgressDetail(first, asOf: asOf)
+              }
             }
+            .font(.footnote).foregroundStyle(.secondary).lineLimit(1)
           }
           .frame(maxWidth: .infinity, alignment: .leading)
         }

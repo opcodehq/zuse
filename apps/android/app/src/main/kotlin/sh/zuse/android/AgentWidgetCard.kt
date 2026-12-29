@@ -27,6 +27,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import sh.zuse.core.AgentWidget
@@ -87,20 +88,42 @@ internal fun AgentWidgetTile(
     openLink: ((String) -> Unit)? = LocalUriHandler.current::openUri,
     actions: (@Composable RowScope.() -> Unit)? = null,
 ) =
-    Column(modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(groupFill)) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+    Column(
+        modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(22.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainer)
+    ) {
+        val last = widget.items.lastOrNull()
+        Column(
+            // A line has room of its own below it.
+            Modifier.padding(start = 18.dp, top = 16.dp, end = 18.dp, bottom = if (last.ruled) 4.dp else 18.dp)
+        ) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 val quiet = MaterialTheme.colorScheme.onSurfaceVariant
-                Line(widget.title, MaterialTheme.typography.labelLarge, quiet, Modifier.weight(1f))
+                Line(
+                    widget.title,
+                    MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    MaterialTheme.colorScheme.onSurface,
+                    Modifier.weight(1f),
+                )
                 if (saved != null) Line(saved, MaterialTheme.typography.bodySmall, quiet)
             }
-            widget.items.forEach { ItemView(it, openLink) }
+            widget.items.forEachIndexed { index, item ->
+                // The lines of a list go on into a button below it.
+                val joins = item is Item.Button && widget.items.getOrNull(index - 1).ruled
+                Box(Modifier.padding(top = if (joins) 0.dp else 14.dp)) { ItemView(item, openLink) }
+            }
         }
         if (actions != null) {
             HorizontalDivider(color = chromeFill)
             Row(verticalAlignment = Alignment.CenterVertically, content = actions)
         }
     }
+
+/** Whether it is drawn as rows with a thin line above each. */
+private val Item?.ruled: Boolean
+    get() = this is Item.Entries || this is Item.Button
 
 @Composable
 private fun ItemView(item: Item, openLink: ((String) -> Unit)?) {
@@ -113,7 +136,7 @@ private fun ItemView(item: Item, openLink: ((String) -> Unit)?) {
                 item.text,
                 style =
                     when (item.style) {
-                        Style.Title -> type.titleMedium
+                        Style.Title -> type.titleLarge.copy(fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
                         Style.Body -> type.bodyMedium
                         Style.Caption -> type.bodySmall
                     },
@@ -123,7 +146,7 @@ private fun ItemView(item: Item, openLink: ((String) -> Unit)?) {
             Column(Modifier.semantics(mergeDescendants = true) {}) {
                 Line(
                     item.value,
-                    type.headlineMedium.copy(fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"),
+                    type.headlineLarge.copy(fontSize = 34.sp, fontWeight = FontWeight.SemiBold),
                     item.tone.color(text),
                 )
                 Line(item.label, type.bodySmall, quiet)
@@ -131,7 +154,7 @@ private fun ItemView(item: Item, openLink: ((String) -> Unit)?) {
         is Item.Gauge ->
             Column(
                 Modifier.clearAndSetSemantics { contentDescription = "${item.label}, ${item.text}" },
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Line(item.label, type.bodySmall, text, Modifier.weight(1f))
@@ -142,22 +165,17 @@ private fun ItemView(item: Item, openLink: ((String) -> Unit)?) {
                         Modifier.fillMaxWidth(item.value.toFloat())
                             .fillMaxHeight()
                             .clip(CircleShape)
-                            .background(item.tone.color(sendFill))
+                            .background(item.tone.alert.color(text))
                     )
                 }
             }
         is Item.Entries ->
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) { item.entries.forEach { EntryView(it, openLink) } }
+            Column { item.entries.forEach { EntryView(it, openLink) } }
         is Item.Button ->
-            Box(
-                Modifier.fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(chromeFill)
-                    .opens(item.link, openLink)
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Line(item.label, type.labelLarge, text)
+            Ruled(Modifier.opens(item.link, openLink)) {
+                Line(item.label, type.labelLarge, quiet, Modifier.weight(1f))
+                // The arrow ends where the text above it ends.
+                Icon(ZuseIcons.AltArrowRight, null, Modifier.size(16.dp).offset(x = 5.dp), tint = quiet)
             }
         is Item.Row ->
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -167,31 +185,46 @@ private fun ItemView(item: Item, openLink: ((String) -> Unit)?) {
 }
 
 @Composable
+private fun Ruled(modifier: Modifier, content: @Composable RowScope.() -> Unit) =
+    Column(modifier.fillMaxWidth()) {
+        HorizontalDivider(color = chromeFill)
+        Row(
+            Modifier.heightIn(min = 48.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            content = content,
+        )
+    }
+
+@Composable
 private fun EntryView(entry: Entry, openLink: ((String) -> Unit)?) {
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
     val done = entry.done
-    Row(
-        Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}.opens(entry.link, openLink),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
+    // Only what needs a person stands out, and only once.
+    val alert = entry.tone.alert
+    Ruled(Modifier.semantics(mergeDescendants = true) {}.opens(entry.link, openLink)) {
         when (done) {
-            null -> Box(Modifier.padding(horizontal = 4.dp).size(8.dp).clip(CircleShape).background(entry.tone.color(quiet)))
-            true -> Icon(ZuseIcons.CheckCircle, "Done", Modifier.size(16.dp), tint = quiet)
+            null -> Unit
+            true -> Icon(ZuseIcons.CheckCircle, "Done", Modifier.size(18.dp), tint = quiet)
             false ->
-                Box(Modifier.size(16.dp).border(1.5.dp, quiet, CircleShape).semantics { contentDescription = "Not done" })
+                Box(Modifier.size(18.dp).border(1.5.dp, quiet, CircleShape).semantics { contentDescription = "Not done" })
         }
         Text(
             entry.text,
             Modifier.weight(1f),
             style = MaterialTheme.typography.bodyMedium,
-            color = if (done == true) quiet else MaterialTheme.colorScheme.onSurface,
+            color =
+                when {
+                    done == true -> quiet
+                    entry.detail == null -> alert.color(MaterialTheme.colorScheme.onSurface)
+                    else -> MaterialTheme.colorScheme.onSurface
+                },
             textDecoration = if (done == true) TextDecoration.LineThrough else null,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
         entry.detail?.let {
-            Line(it, MaterialTheme.typography.bodySmall, quiet, Modifier.widthIn(max = 140.dp))
+            Line(it, MaterialTheme.typography.bodySmall, alert.color(quiet), Modifier.widthIn(max = 140.dp))
         }
     }
 }
@@ -202,6 +235,10 @@ private fun Line(text: String, style: TextStyle, color: Color, modifier: Modifie
 
 private fun Modifier.opens(link: String?, openLink: ((String) -> Unit)?) =
     if (link == null || openLink == null) this else clickable(role = Role.Button) { openLink(link) }
+
+/** Good news and no news look alike where only what needs a person has a color. */
+internal val Tone.alert: Tone
+    get() = if (this == Tone.Good) Tone.Neutral else this
 
 @Composable
 private fun Tone.color(plain: Color): Color =

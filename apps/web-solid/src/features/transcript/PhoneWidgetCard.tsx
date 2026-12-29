@@ -20,6 +20,7 @@ type Of<Type extends WidgetItem["type"]> = Extract<WidgetItem, { type: Type }>;
 
 function Item(props: { item: WidgetItem }) {
   const of = <Type extends WidgetItem["type"]>(type: Type) => props.item.type === type ? props.item as Of<Type> : undefined;
+  const button = (label: string) => <><span>{label}</span><Icon name="alt-arrow-right" size={14} /></>;
   return (
     <Switch>
       <Match when={of("text")}>{item => <p class={[`t-widget-${item().style ?? "body"}`]} data-tone={item().tone}>{item().text}</p>}</Match>
@@ -33,8 +34,8 @@ function Item(props: { item: WidgetItem }) {
       <Match when={of("list")}>{item => <ul class="t-widget-list"><For each={item().items}>{entry => <li><Entry entry={entry} /></li>}</For></ul>}</Match>
       <Match when={of("button")}>{item => (
         // Without a link the phone opens the chat, which is this one.
-        <Show when={item().link} fallback={<span class="t-widget-button">{item().label}</span>}>
-          {link => <a class="t-widget-button" href={link()} target="_blank" rel="noopener noreferrer">{item().label}</a>}
+        <Show when={item().link} fallback={<span class="t-widget-button">{button(item().label)}</span>}>
+          {link => <a class="t-widget-button" href={link()} target="_blank" rel="noopener noreferrer">{button(item().label)}</a>}
         </Show>
       )}</Match>
       <Match when={of("row")}>{item => <div class="t-widget-row"><For each={item().items}>{part => <div><Item item={part} /></div>}</For></div>}</Match>
@@ -44,8 +45,8 @@ function Item(props: { item: WidgetItem }) {
 
 function Entry(props: { entry: ListItem }) {
   const content = () => <>
-    <Show when={props.entry.done !== undefined} fallback={<i class="t-widget-dot" />}>
-      <Show when={props.entry.done} fallback={<i class="t-widget-box" role="img" aria-label="Open" />}><Icon name="check-circle" size={15} label="Done" /></Show>
+    <Show when={props.entry.done !== undefined}>
+      <Show when={props.entry.done} fallback={<i class="t-widget-box" role="img" aria-label="Open" />}><Icon name="check-circle" size={16} label="Done" /></Show>
     </Show>
     <span>{props.entry.text}</span>
     <Show when={props.entry.detail}><small>{props.entry.detail}</small></Show>

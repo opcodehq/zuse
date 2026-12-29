@@ -143,7 +143,7 @@ extension AgentWidget {
     items: [
       .row([
         .number(value: "4", label: "Open", .neutral), .number(value: "1", label: "Failed", .bad),
-        .number(value: "2", label: "To review", .warn),
+        .number(value: "2", label: "To review", .neutral),
       ]),
       .list([
         Entry(

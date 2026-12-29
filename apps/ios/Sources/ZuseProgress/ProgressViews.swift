@@ -53,10 +53,42 @@
     }
   }
 
+  extension ProgressState {
+    /// What a person has to know, in a word or two.
+    var word: String {
+      switch self {
+      case .waiting: "Needs you"
+      case .failed: "Failed"
+      case .working: "Working"
+      case .done: "Finished"
+      }
+    }
+  }
+
+  /// How long a chat has been running, or since when that isn't known anymore.
+  struct ProgressClock: View {
+    let chat: ProgressChat
+    /// Set when the news is too old for a running clock.
+    let asOf: Date?
+
+    var body: some View {
+      Group {
+        if let asOf {
+          Text("at \(asOf, style: .time)")
+        } else {
+          // A clock asks for all the width there is; this gives it that of its digits.
+          Text("0:00:00").hidden().overlay(alignment: .trailing) {
+            Text(chat.began, style: .timer).multilineTextAlignment(.trailing)
+          }
+        }
+      }
+      .monospacedDigit().lineLimit(1).fixedSize()
+    }
+  }
+
   /// How long a chat has been running, or the word for its state.
   public struct ProgressDetail: View {
     let chat: ProgressChat
-    /// Set when the news is too old for a running clock.
     let asOf: Date?
 
     public init(_ chat: ProgressChat, asOf: Date?) {
@@ -66,44 +98,13 @@
     public var body: some View {
       Group {
         if chat.state == .working {
-          if let asOf {
-            Text("at \(asOf, style: .time)")
-          } else {
-            // A clock asks for all the width there is; this gives it that of its digits.
-            Text("0:00:00").hidden().overlay(alignment: .trailing) {
-              Text(chat.began, style: .timer).multilineTextAlignment(.trailing)
-            }
-          }
+          ProgressClock(chat: chat, asOf: asOf)
         } else {
-          Text(chat.state == .waiting ? "Needs you" : chat.state == .failed ? "Failed" : "Finished")
+          Text(chat.state.word).lineLimit(1).fixedSize()
             .foregroundStyle(chat.state == .waiting ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
         }
       }
-      .monospacedDigit().lineLimit(1).fixedSize()
       .accessibilityLabel(chat.state.text)
-    }
-  }
-
-  /// One chat: its state, its title and how long it has been running.
-  public struct ProgressRow: View {
-    let chat: ProgressChat
-    let asOf: Date?
-    let key: ProgressKey?
-
-    public init(_ chat: ProgressChat, asOf: Date?, key: ProgressKey?) {
-      self.chat = chat
-      self.asOf = asOf
-      self.key = key
-    }
-    public var body: some View {
-      HStack(spacing: 8) {
-        ProgressMark(chat.state).frame(width: 18).accessibilityHidden(true)
-        Text(chat.name(key)).lineLimit(1).privacySensitive()
-        Spacer(minLength: 8)
-        ProgressDetail(chat, asOf: asOf).foregroundStyle(.secondary)
-      }
-      .font(.subheadline)
-      .accessibilityElement(children: .combine)
     }
   }
 
@@ -112,37 +113,81 @@
     public func name(_ key: ProgressKey?) -> String { title ?? key?.title(of: self) ?? "Chat" }
   }
 
-  /// The chats with a line that sums them up: on the lock screen, in the Dynamic Island, in the
-  /// medium widget and in Settings.
+  /// The state of the chat that matters most, above its title.
+  public struct ProgressStatus: View {
+    let chat: ProgressChat
+
+    public init(_ chat: ProgressChat) { self.chat = chat }
+    public var body: some View {
+      HStack(spacing: 6) {
+        ProgressMark(chat.state, size: 13).accessibilityHidden(true)
+        Text(chat.state.word)
+          .foregroundStyle(chat.state == .waiting ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
+      }
+      .font(.footnote.weight(.semibold)).lineLimit(1)
+    }
+  }
+
+  /// The chat that matters most, large, over the others: on the lock screen, in the Dynamic Island,
+  /// in the medium widget and in Settings.
   public struct ProgressCard: View {
     let picture: ProgressPicture
     let asOf: Date?
     let key: ProgressKey?
-    /// The Dynamic Island has less room than the lock screen.
-    let spacing: CGFloat
+    /// Of each of the other chats. The Dynamic Island has less room than the lock screen.
+    let rowHeight: CGFloat
 
-    public init(_ picture: ProgressPicture, asOf: Date?, key: ProgressKey?, spacing: CGFloat = 11) {
+    public init(_ picture: ProgressPicture, asOf: Date?, key: ProgressKey?, rowHeight: CGFloat = 34) {
       self.picture = picture
       self.asOf = asOf
       self.key = key
-      self.spacing = spacing
+      self.rowHeight = rowHeight
     }
     public var body: some View {
-      VStack(alignment: .leading, spacing: spacing) {
+      VStack(alignment: .leading, spacing: 0) {
+        if let first = picture.chats.first {
+          Link(destination: first.link) { lead(first) }.buttonStyle(.plain)
+          // The widget is taller than its text: the others sit at its foot.
+          if picture.chats.count > 1 { Spacer(minLength: 8) }
+        }
+        ForEach(picture.chats.dropFirst()) { chat in
+          Link(destination: chat.link) { row(chat) }.buttonStyle(.plain)
+        }
+      }
+    }
+
+    private func lead(_ chat: ProgressChat) -> some View {
+      VStack(alignment: .leading, spacing: 3) {
         HStack(spacing: 8) {
-          Image("brand-mark").resizable().scaledToFit().frame(width: 18, height: 18)
-            .accessibilityLabel("Zuse")
-          Text(picture.summary).font(.subheadline.weight(.semibold))
+          ProgressStatus(chat)
           Spacer(minLength: 0)
           if picture.more > 0 {
             Text("+\(picture.more) more").font(.footnote).foregroundStyle(.secondary)
           }
+          if chat.state == .working {
+            ProgressClock(chat: chat, asOf: asOf).font(.footnote).foregroundStyle(.secondary)
+          }
+          Image("brand-mark").resizable().scaledToFit().frame(width: 16, height: 16)
+            .accessibilityLabel("Zuse")
         }
-        ForEach(picture.chats) { chat in
-          Link(destination: chat.link) { ProgressRow(chat, asOf: asOf, key: key) }
-            .buttonStyle(.plain)
-        }
+        // On its own it has the whole widget: its title sits at the foot, with room for a second line.
+        let alone = picture.chats.count == 1
+        if alone { Spacer(minLength: 0) }
+        Text(chat.name(key)).font(.title3.weight(.semibold)).lineLimit(alone ? 2 : 1).privacySensitive()
       }
+      .accessibilityElement(children: .combine)
+    }
+
+    private func row(_ chat: ProgressChat) -> some View {
+      HStack(spacing: 8) {
+        Text(chat.name(key)).lineLimit(1).privacySensitive()
+        Spacer(minLength: 8)
+        ProgressDetail(chat, asOf: asOf).font(.footnote).foregroundStyle(.secondary)
+      }
+      .font(.subheadline)
+      .frame(height: rowHeight)
+      .overlay(alignment: .top) { Color.primary.opacity(0.12).frame(height: 0.5) }
+      .accessibilityElement(children: .combine)
     }
   }
 #endif

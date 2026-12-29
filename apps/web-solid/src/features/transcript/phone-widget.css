@@ -1,32 +1,39 @@
 .t-widget { margin: 0; max-width: 340px; display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 10px; }
-.t-widget-card { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; min-width: 0; padding: 16px; border: 1px solid var(--border); border-radius: 20px; background: var(--card); }
-.t-widget-card h4 { margin: 0; color: var(--text-muted); font-size: 13px; font-weight: 500; line-height: 18px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.t-widget-card { display: flex; flex-direction: column; gap: 14px; min-width: 0; padding: 16px 18px 18px; border: 1px solid var(--border); border-radius: 20px; background: var(--card); }
+/* The lines of a list go on into a button below it, and have room of their own below them. */
+.t-widget-card > :is(.t-widget-list, .t-widget-button) + .t-widget-button { margin-top: -14px; }
+.t-widget-card > :is(.t-widget-list, .t-widget-button):last-child { margin-bottom: -14px; }
+.t-widget-card h4 { margin: 0; color: var(--text-strong); font-size: 13px; font-weight: 600; line-height: 18px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .t-widget figcaption { display: flex; align-items: center; gap: 6px; padding: 0 4px; color: var(--text-muted); font-size: 12px; line-height: 16px; }
 .t-widget [data-tone="good"] { --tone: var(--success); }
 .t-widget [data-tone="warn"] { --tone: var(--warning); }
 .t-widget [data-tone="bad"] { --tone: var(--danger); }
 .t-widget p { margin: 0; color: var(--tone, var(--text-strong)); overflow-wrap: anywhere; }
-.t-widget-title { font-size: 17px; font-weight: 600; line-height: 23px; }
+.t-widget-title { font-size: 19px; font-weight: 600; line-height: 25px; }
 .t-widget-body { font-size: 14px; line-height: 19px; }
 .t-widget-card .t-widget-caption { color: var(--tone, var(--text-muted)); font-size: 12px; line-height: 16px; }
 .t-widget-row { display: flex; gap: 12px; min-width: 0; }
 .t-widget-row > div { flex: 1; min-width: 0; }
 .t-widget-number { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; }
-.t-widget-number strong { color: var(--tone, var(--text-strong)); font-size: 26px; font-weight: 600; line-height: 35px; font-variant-numeric: tabular-nums; }
+.t-widget-number strong { color: var(--tone, var(--text-strong)); font-size: 34px; font-weight: 600; line-height: 42px; }
 .t-widget-number span { color: var(--text-muted); font-size: 12px; line-height: 16px; }
 .t-widget-number > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.t-widget-gauge { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 5px 8px; font-size: 12px; line-height: 16px; }
+.t-widget-gauge { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; font-size: 12px; line-height: 16px; }
 .t-widget-gauge > span { overflow: hidden; color: var(--text-strong); text-overflow: ellipsis; white-space: nowrap; }
 .t-widget-gauge > span + span { color: var(--text-muted); font-variant-numeric: tabular-nums; }
 .t-widget-gauge > div { grid-column: 1 / -1; height: 6px; overflow: hidden; border-radius: 3px; background: var(--input); }
-.t-widget-gauge i { display: block; height: 100%; border-radius: 3px; background: var(--tone, var(--accent)); }
-.t-widget-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; margin: 0; padding: 0; list-style: none; }
-.t-widget-entry { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--text-strong); font-size: 13px; line-height: 18px; text-decoration: none; }
-.t-widget-entry > span:not([data-icon]) { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.t-widget-gauge i { display: block; height: 100%; border-radius: 3px; background: var(--text-strong); }
+.t-widget-gauge:is([data-tone="warn"], [data-tone="bad"]) i { background: var(--tone); }
+.t-widget-list { margin: 0; padding: 0; list-style: none; }
+.t-widget-entry, .t-widget-button { display: flex; align-items: center; gap: 10px; min-width: 0; height: 42px; border-top: 1px solid var(--border); color: var(--text-strong); font-size: 14px; line-height: 19px; text-decoration: none; }
+.t-widget-entry > span:not([data-icon]), .t-widget-button > span:not([data-icon]) { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .t-widget-entry small { flex: none; max-width: 45%; overflow: hidden; color: var(--text-muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+/* Only what needs a person stands out, and only once: the detail, or the text without one. */
+.t-widget-entry:is([data-tone="warn"], [data-tone="bad"]) small, .t-widget-entry:is([data-tone="warn"], [data-tone="bad"]):not([data-done]) > span:only-child { color: var(--tone); }
 .t-widget-entry[data-done] { color: var(--text-muted); text-decoration: line-through; }
 .t-widget-entry[data-done] small { text-decoration: none; }
-.t-widget-dot { flex: none; width: 8px; height: 8px; border-radius: 4px; background: var(--tone, var(--text-muted)); }
-.t-widget-box { flex: none; width: 14px; height: 14px; border: 1px solid var(--text-muted); border-radius: 7px; }
-.t-widget-button { display: block; padding: 7px 12px; overflow: hidden; border-radius: 10px; background: var(--input); color: var(--text-strong); font-size: 13px; font-weight: 500; line-height: 18px; text-align: center; text-decoration: none; text-overflow: ellipsis; white-space: nowrap; }
+.t-widget-box { flex: none; width: 15px; height: 15px; border: 1px solid var(--text-muted); border-radius: 50%; }
+.t-widget-button { color: var(--text-muted); font-size: 13px; font-weight: 500; }
+/* The arrow ends where the text above it ends. */
+.t-widget-button > [data-icon] { margin-right: -4px; }
 a.t-widget-button:hover, a.t-widget-entry:hover { opacity: 0.8; }

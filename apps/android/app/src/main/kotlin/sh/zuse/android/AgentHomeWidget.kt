@@ -163,18 +163,28 @@ class AgentHomeWidget : AppWidgetProvider() {
         private fun line(context: Context, widget: AgentWidget, entry: Entry): RemoteViews =
             RemoteViews(context.packageName, R.layout.widget_agent_entry).apply {
                 val done = entry.done
-                setViewVisibility(R.id.dot, if (done == null) View.VISIBLE else View.GONE)
                 setViewVisibility(R.id.check, if (done == null) View.GONE else View.VISIBLE)
-                if (done == null) color(context, R.id.dot, "setColorFilter", entry.tone.color(R.color.widget_quiet))
-                else {
+                if (done != null) {
                     setImageViewResource(R.id.check, if (done) R.drawable.widget_checked else R.drawable.widget_unchecked)
                     setContentDescription(R.id.check, if (done) "Done" else "Not done")
                 }
+                // Only what needs a person stands out, and only once.
+                val alert = entry.tone.alert
                 setTextViewText(R.id.text, if (done == true) entry.text.spanned(StrikethroughSpan()) else entry.text)
-                color(context, R.id.text, "setTextColor", if (done == true) R.color.widget_quiet else R.color.widget_text)
+                color(
+                    context,
+                    R.id.text,
+                    "setTextColor",
+                    when {
+                        done == true -> R.color.widget_quiet
+                        entry.detail == null -> alert.color(R.color.widget_text)
+                        else -> R.color.widget_text
+                    },
+                )
                 setViewVisibility(R.id.detail, if (entry.detail == null) View.GONE else View.VISIBLE)
                 setTextViewText(R.id.detail, entry.detail)
-                                setOnClickFillInIntent(R.id.item, target(widget, entry.link))
+                color(context, R.id.detail, "setTextColor", alert.color(R.color.widget_quiet))
+                setOnClickFillInIntent(R.id.item, target(widget, entry.link))
             }
 
         private fun draw(context: Context, item: Item): RemoteViews {
@@ -188,9 +198,9 @@ class AgentHomeWidget : AppWidgetProvider() {
                             R.id.item,
                             TypedValue.COMPLEX_UNIT_SP,
                             when (item.style) {
-                                Style.Title -> 18f
-                                Style.Body -> 14f
-                                Style.Caption -> 12f
+                                Style.Title -> 19f
+                                Style.Body -> 15f
+                                Style.Caption -> 13f
                             },
                         )
                         val plain = if (item.style == Style.Caption) R.color.widget_quiet else R.color.widget_text
@@ -208,7 +218,7 @@ class AgentHomeWidget : AppWidgetProvider() {
                         setTextViewText(R.id.detail, item.text)
                         // A drawable's level goes to 10,000.
                         setInt(R.id.bar, "setImageLevel", (item.value * 10_000).toInt())
-                        color(context, R.id.bar, "setColorFilter", item.tone.color(R.color.widget_accent))
+                        color(context, R.id.bar, "setColorFilter", item.tone.alert.color(R.color.widget_text))
                     }
                 is Item.Button -> views(R.layout.widget_agent_button).apply { setTextViewText(R.id.text, item.label) }
                 // The format has neither inside a row, and a list outside one is lines.

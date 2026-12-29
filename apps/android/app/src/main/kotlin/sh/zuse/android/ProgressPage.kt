@@ -13,9 +13,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -31,6 +33,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 
 /** Asks Android once whether Zuse may notify, when there is first something to say. */
 @Composable
@@ -84,40 +87,36 @@ internal fun ProgressPage(progress: LiveProgress, signedIn: Boolean) {
 @Composable
 private fun ProgressExample(names: Boolean, modifier: Modifier) {
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
+    val type = MaterialTheme.typography
     Column(
         modifier
             .fillMaxWidth()
             .clearAndSetSemantics {}
             .clip(RoundedCornerShape(22.dp))
-            .background(groupFill)
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+            .background(MaterialTheme.colorScheme.surfaceContainer)
+            .padding(start = 18.dp, top = 16.dp, end = 18.dp, bottom = 4.dp)
     ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(painterResource(R.drawable.provider_zuse), null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurface)
-            Text("1 needs you, 2 working", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold))
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(painterResource(R.drawable.progress_waiting), null, Modifier.size(14.dp), tint = Color.Unspecified)
+            Text("Needs you", Modifier.weight(1f), style = type.labelLarge, color = PullRequestTint.attention)
+            Icon(painterResource(R.drawable.provider_zuse), null, Modifier.size(16.dp))
         }
-        for ((icon, title, detail) in EXAMPLES) {
-            val waits = icon == R.drawable.progress_waiting
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(painterResource(icon), null, Modifier.size(18.dp), tint = Color.Unspecified)
-                Text(if (names) title else "Chat", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                Text(
-                    detail,
-                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
-                    color = if (waits) PullRequestTint.attention else quiet,
-                )
+        Text(
+            if (names) "Move the settings page" else "Chat",
+            Modifier.padding(top = 2.dp, bottom = 14.dp),
+            style = type.titleLarge.copy(fontSize = 19.sp, fontWeight = FontWeight.SemiBold),
+        )
+        for ((title, time) in EXAMPLES) {
+            HorizontalDivider(color = chromeFill)
+            Row(Modifier.height(44.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(if (names) title else "Chat", Modifier.weight(1f), style = type.bodyMedium)
+                Text(time, style = type.bodySmall.copy(fontFeatureSettings = "tnum"), color = quiet)
             }
         }
     }
 }
 
-private val EXAMPLES =
-    listOf(
-        Triple(R.drawable.progress_waiting, "Move the settings page", "Needs you"),
-        Triple(R.drawable.progress_working, "Fix the login test", "4:12"),
-        Triple(R.drawable.progress_working, "Update the release notes", "12:40"),
-    )
+private val EXAMPLES = listOf("Fix the login test" to "4:12", "Update the release notes" to "12:40")
 
 @Composable
 private fun About(text: String) =

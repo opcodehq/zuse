@@ -47,15 +47,24 @@ struct AgentWidgetTile<Actions: View>: View {
   @ViewBuilder let actions: Actions
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
-      AgentWidgetView(widget, saved: saved, spacing: 14) { $0 }.padding(16)
+      AgentWidgetView(widget, saved: saved, size: .card) { $0 }
+        .fixedSize(horizontal: false, vertical: true)
+        .padding([.horizontal, .top], 18).padding(.bottom, endsInLine ? 2 : 18)
       if Actions.self != EmptyView.self {
         Divider()
-        HStack(spacing: 0) { actions }.padding(.horizontal, 16)
+        HStack(spacing: 0) { actions }.padding(.horizontal, 18)
       }
     }
     .background(AppTheme.card, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("agent-widget")
+  }
+  /// A list or a button has its own room below it.
+  private var endsInLine: Bool {
+    switch widget.items.last {
+    case .list, .button: true
+    default: false
+    }
   }
 }
 
@@ -250,7 +259,7 @@ struct AgentWidgetTile<Actions: View>: View {
     /// What `--widget-preview` shows in its chat and in the settings.
     static let previews: [Data] = {
       let now = Int64(Date.now.timeIntervalSince1970 * 1000)
-      let json = #"[{"id":"widget-1","title":"Open pull requests","chatId":"preview-session","updatedAt":\#(now - 4 * 60_000),"items":[{"type":"row","items":[{"type":"number","value":"4","label":"Open"},{"type":"number","value":"1","label":"Failed","tone":"bad"},{"type":"number","value":"2","label":"To review","tone":"warn"}]},{"type":"list","items":[{"text":"Fix the login page","detail":"Checks failed","tone":"bad","link":"https://example.com/pulls/41"},{"text":"Add dark mode to the charts","detail":"Approved","tone":"good","link":"https://example.com/pulls/38"},{"text":"Update the setup guide","detail":"In review","link":"https://example.com/pulls/35"}]},{"type":"button","label":"Open all","link":"https://example.com/pulls"}]},{"id":"widget-2","title":"Release 2.4","chatId":"preview-session","updatedAt":\#(now - 50 * 60_000),"items":[{"type":"text","text":"Ships on Friday","style":"title"},{"type":"gauge","label":"Tests","value":0.92,"text":"184 of 200","tone":"good"},{"type":"gauge","label":"Translations","value":0.6},{"type":"list","items":[{"text":"Write the release notes","done":true},{"text":"Ask design for the pictures","done":false}]},{"type":"button","label":"Ask about it"}]}]"#
+      let json = #"[{"id":"widget-1","title":"Open pull requests","chatId":"preview-session","updatedAt":\#(now - 4 * 60_000),"items":[{"type":"row","items":[{"type":"number","value":"4","label":"Open"},{"type":"number","value":"1","label":"Failed","tone":"bad"},{"type":"number","value":"2","label":"To review"}]},{"type":"list","items":[{"text":"Fix the login page","detail":"Checks failed","tone":"bad","link":"https://example.com/pulls/41"},{"text":"Add dark mode to the charts","detail":"Approved","tone":"good","link":"https://example.com/pulls/38"},{"text":"Update the setup guide","detail":"In review","link":"https://example.com/pulls/35"}]},{"type":"button","label":"Open all","link":"https://example.com/pulls"}]},{"id":"widget-2","title":"Release 2.4","chatId":"preview-session","updatedAt":\#(now - 50 * 60_000),"items":[{"type":"text","text":"Ships on Friday","style":"title"},{"type":"gauge","label":"Tests","value":0.92,"text":"184 of 200","tone":"good"},{"type":"gauge","label":"Translations","value":0.6},{"type":"list","items":[{"text":"Write the release notes","done":true},{"text":"Ask design for the pictures","done":false}]},{"type":"button","label":"Ask about it"}]}]"#
       let widgets = try? JSONDecoder().decode([JSONValue].self, from: Data(json.utf8))
       return (widgets ?? []).compactMap { try? JSONEncoder().encode($0) }
     }()

@@ -4,19 +4,18 @@
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:orientation="vertical"
-    android:paddingTop="4dp"
-    android:paddingBottom="8dp">
+    android:paddingTop="6dp"
+    android:paddingBottom="14dp">
 
     <TextView
         android:id="@+id/value"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:fontFamily="sans-serif-medium"
-        android:fontFeatureSettings="tnum"
         android:ellipsize="end"
         android:maxLines="1"
         android:textColor="@color/widget_text"
-        android:textSize="28sp" />
+        android:textSize="32sp" />
 
     <TextView
         android:id="@+id/text"
@@ -25,5 +24,5 @@
         android:ellipsize="end"
         android:maxLines="1"
         android:textColor="@color/widget_quiet"
-        android:textSize="12sp" />
+        android:textSize="13sp" />
 </LinearLayout>

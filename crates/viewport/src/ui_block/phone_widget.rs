@@ -19,6 +19,34 @@ fn tint(p: &UiBlockPalette, tone: Tone, plain: Hsla) -> Hsla {
     }
 }
 
+/// Only what needs a person stands out in a list.
+fn alert(tone: Tone) -> Tone {
+    match tone {
+        Tone::Warn | Tone::Bad => tone,
+        Tone::Neutral | Tone::Good => Tone::Neutral,
+    }
+}
+
+/// Whether an item is drawn as rows with a thin line above each.
+fn ruled(item: Option<&WidgetItem>) -> bool {
+    matches!(
+        item,
+        Some(WidgetItem::List { .. } | WidgetItem::Button { .. })
+    )
+}
+
+fn row(p: &UiBlockPalette, id: ElementId) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .min_w_0()
+        .h(px(42.))
+        .border_t_1()
+        .border_color(p.border)
+}
+
 fn line(size: f32, color: Hsla) -> Div {
     div()
         .min_w_0()
@@ -38,7 +66,20 @@ pub(super) fn card(p: &UiBlockPalette, json: &str, path: &str) -> AnyElement {
         .items
         .iter()
         .enumerate()
-        .filter_map(|(index, shown)| item(p, shown, &format!("{path}-{index}")));
+        .filter_map(|(index, shown)| {
+            let drawn = item(p, shown, &format!("{path}-{index}"))?;
+            // The lines of a list go on into a button below it.
+            let above = index
+                .checked_sub(1)
+                .and_then(|above| widget.items.get(above));
+            let joins = matches!(shown, WidgetItem::Button { .. }) && ruled(above);
+            Some(
+                div()
+                    .min_w_0()
+                    .when(!joins, |space| space.pt(px(14.)))
+                    .child(drawn),
+            )
+        });
     div()
         .flex()
         .flex_col()
@@ -52,16 +93,18 @@ pub(super) fn card(p: &UiBlockPalette, json: &str, path: &str) -> AnyElement {
                 .aria_label(SharedString::from(widget.title.clone()))
                 .flex()
                 .flex_col()
-                .gap(px(14.))
                 .min_w_0()
-                .p(px(16.))
+                .px(px(18.))
+                .pt(px(16.))
+                // A line has room of its own below it.
+                .pb(px(if ruled(widget.items.last()) { 4. } else { 18. }))
                 .rounded(px(20.))
                 .border_1()
                 .border_color(p.border)
                 .bg(p.card)
                 .child(
-                    line(13., p.muted_foreground)
-                        .font_weight(FontWeight::MEDIUM)
+                    line(13., p.foreground)
+                        .font_weight(FontWeight::SEMIBOLD)
                         .truncate()
                         .child(widget.title.clone()),
                 )
@@ -86,7 +129,7 @@ fn item(p: &UiBlockPalette, shown: &WidgetItem, path: &str) -> Option<AnyElement
     Some(match shown {
         WidgetItem::Text { text, style, tone } => {
             let (size, weight, plain) = match style {
-                TextStyle::Title => (17., FontWeight::SEMIBOLD, p.foreground),
+                TextStyle::Title => (19., FontWeight::SEMIBOLD, p.foreground),
                 TextStyle::Body => (14., FontWeight::NORMAL, p.foreground),
                 TextStyle::Caption => (12., FontWeight::NORMAL, p.muted_foreground),
             };
@@ -100,9 +143,8 @@ fn item(p: &UiBlockPalette, shown: &WidgetItem, path: &str) -> Option<AnyElement
             .flex_col()
             .min_w_0()
             .child(
-                line(26., tint(p, *tone, p.foreground))
+                line(34., tint(p, *tone, p.foreground))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .font_features(tabular())
                     .truncate()
                     .child(value.clone()),
             )
@@ -125,7 +167,7 @@ fn item(p: &UiBlockPalette, shown: &WidgetItem, path: &str) -> Option<AnyElement
             div()
                 .flex()
                 .flex_col()
-                .gap(px(5.))
+                .gap(px(8.))
                 .min_w_0()
                 .child(
                     div()
@@ -152,7 +194,7 @@ fn item(p: &UiBlockPalette, shown: &WidgetItem, path: &str) -> Option<AnyElement
                                 .h_full()
                                 .w(relative(share as f32))
                                 .rounded_full()
-                                .bg(tint(p, *tone, p.primary)),
+                                .bg(tint(p, alert(*tone), p.foreground)),
                         ),
                 )
                 .into_any_element()
@@ -160,7 +202,6 @@ fn item(p: &UiBlockPalette, shown: &WidgetItem, path: &str) -> Option<AnyElement
         WidgetItem::List { items } => div()
             .flex()
             .flex_col()
-            .gap(px(10.))
             .min_w_0()
             .children(
                 items
@@ -170,22 +211,16 @@ fn item(p: &UiBlockPalette, shown: &WidgetItem, path: &str) -> Option<AnyElement
             )
             .into_any_element(),
         WidgetItem::Button { label, link } => link_to(
-            div()
-                .id(eid(path, "button"))
-                .flex()
-                .items_center()
-                .justify_center()
-                .h(px(32.))
-                .px(px(12.))
-                .rounded(px(10.))
-                .bg(p.muted)
-                .min_w_0()
+            row(p, eid(path, "button"))
                 .child(
-                    line(13., p.foreground)
+                    line(13., p.muted_foreground)
+                        .flex_1()
                         .font_weight(FontWeight::MEDIUM)
                         .truncate()
                         .child(label.clone()),
-                ),
+                )
+                // The arrow ends where the text above it ends.
+                .child(icon("alt-arrow-right", 14., p.muted_foreground).mr(px(-4.))),
             link.as_deref(),
             label,
         )
@@ -205,45 +240,37 @@ fn item(p: &UiBlockPalette, shown: &WidgetItem, path: &str) -> Option<AnyElement
 
 fn list_item(p: &UiBlockPalette, item: &ListItem, path: &str) -> AnyElement {
     let done = item.done == Some(true);
-    let mark = match item.done {
-        Some(true) => icon("check-circle", 15., p.muted_foreground).into_any_element(),
-        Some(false) => div()
-            .flex_none()
-            .size(px(14.))
-            .rounded_full()
-            .border_1()
-            .border_color(p.muted_foreground)
-            .into_any_element(),
-        None => div()
-            .flex_none()
-            .size(px(8.))
-            .rounded_full()
-            .bg(tint(p, item.tone, p.muted_foreground))
-            .into_any_element(),
-    };
+    let alert = alert(item.tone);
     let text = line(
-        13.,
-        if done {
-            p.muted_foreground
-        } else {
-            p.foreground
+        14.,
+        match (done, &item.detail) {
+            (true, _) => p.muted_foreground,
+            (false, None) => tint(p, alert, p.foreground),
+            (false, Some(_)) => p.foreground,
         },
     )
     .flex_1()
     .truncate()
     .when(done, |text| text.line_through())
     .child(item.text.clone());
-    let row = div()
-        .id(eid(path, "item"))
-        .flex()
-        .items_center()
-        .gap(px(8.))
-        .min_w_0()
-        .child(mark)
+    let row = row(p, eid(path, "item"))
+        .when_some(item.done, |row, done| {
+            row.child(if done {
+                icon("check-circle", 16., p.muted_foreground).into_any_element()
+            } else {
+                div()
+                    .flex_none()
+                    .size(px(15.))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(p.muted_foreground)
+                    .into_any_element()
+            })
+        })
         .child(text)
         .when_some(item.detail.clone(), |row, detail| {
             row.child(
-                line(12., p.muted_foreground)
+                line(12., tint(p, alert, p.muted_foreground))
                     .flex_none()
                     .max_w(relative(0.45))
                     .truncate()

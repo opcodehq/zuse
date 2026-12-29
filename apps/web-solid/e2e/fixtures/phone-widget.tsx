@@ -7,7 +7,7 @@ import "@/features/transcript/transcript.css";
 
 const widgets = [
   { title: "Open pull requests", items: [
-    { type: "row", items: [{ type: "number", value: "4", label: "Open" }, { type: "number", value: "1", label: "Checks failed", tone: "bad" }, { type: "number", value: "2", label: "To review", tone: "warn" }] },
+    { type: "row", items: [{ type: "number", value: "4", label: "Open" }, { type: "number", value: "1", label: "Failed", tone: "bad" }, { type: "number", value: "2", label: "To review" }] },
     { type: "list", items: [
       { text: "Fix the login page", detail: "Checks failed", tone: "bad", link: "https://example.com/pulls/41" },
       { text: "Add dark mode to the charts on every page", detail: "Approved", tone: "good", link: "https://example.com/pulls/38" },
