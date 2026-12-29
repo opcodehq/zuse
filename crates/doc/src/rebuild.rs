@@ -56,6 +56,7 @@ pub fn rebuild_thin_doc(source: &SessionDoc) -> Result<ThinRebuild, DocError> {
     thin.set_thread_goal(source.thread_goal().as_ref())?;
     if let Some(usage) = source.context_usage() {
         thin.update_context_usage(usage.tokens, usage.window)?;
+        thin.set_cached_until(usage.cached_until)?;
     }
     for (message, result) in source.slack_turn_results() {
         thin.record_slack_turn_result(&message, &result)?;

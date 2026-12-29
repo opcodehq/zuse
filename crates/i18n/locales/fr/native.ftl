@@ -1476,6 +1476,28 @@ native-show_sensitive_text = Afficher le texte sensible
 # Context: in the middle of a window that is covered as a whole while that switch is on, above the button that turns the switch off.
 native-window_covered = Cette fenêtre est recouverte tant que le texte sensible est masqué.
 
+native-compact_idle_group = Longues discussions
+
+native-compact_idle = Compacter les longues discussions Claude
+
+native-compact_idle_detail = Après une pause, Claude doit relire une longue discussion, ce qui est lent et consomme davantage de votre forfait. La compacter la remplace par un résumé, ce qui consomme aussi une partie de votre forfait.
+
+native-compact_idle_on_return = À mon retour
+
+native-compact_idle_before_expiry = Avant l'expiration du cache
+
+native-compact_idle_never = Jamais
+
+native-compact_idle_on_return_detail = Un bouton Compacter apparaît dans la zone de message dès que Claude n'a plus la discussion en cache.
+
+native-compact_idle_before_expiry_detail = Zuse compacte une discussion inactive peu avant l'expiration du cache. C'est environ une heure après son dernier tour avec un abonnement, et cinq minutes avec une clé API.
+
+native-compact_offer = Compacter
+
+native-compact_confirm = Compacter cette discussion ?
+
+native-compact_confirm_detail = Claude ne l'a plus en cache et devrait la relire entièrement à votre prochain message. La compacter n'en garde qu'un résumé et consomme un peu de votre forfait. Vos messages restent ici.
+
 native-keep_awake_group = Veille
 
 native-keep_awake = Garder cet ordinateur éveillé

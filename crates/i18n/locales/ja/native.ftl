@@ -1475,6 +1475,28 @@ native-show_sensitive_text = 機密テキストを表示
 # Context: in the middle of a window that is covered as a whole while that switch is on, above the button that turns the switch off.
 native-window_covered = 機密テキストを隠している間、このウィンドウは覆われます。
 
+native-compact_idle_group = 長いチャット
+
+native-compact_idle = Claude の長いチャットを圧縮
+
+native-compact_idle_detail = しばらく間が空くと、Claude は長いチャットを読み直す必要があり、時間がかかってプランの使用量も増えます。圧縮するとチャットが要約に置き換わります。圧縮にもプランの使用量が少しかかります。
+
+native-compact_idle_on_return = 戻ったとき
+
+native-compact_idle_before_expiry = キャッシュの期限が切れる前
+
+native-compact_idle_never = しない
+
+native-compact_idle_on_return_detail = Claude のキャッシュからチャットが消えると、入力欄に「圧縮」が表示されます。
+
+native-compact_idle_before_expiry_detail = キャッシュの期限が切れる少し前に、使われていないチャットを Zuse が圧縮します。最後のターンから、サブスクリプションでは約 1 時間、API キーでは 5 分です。
+
+native-compact_offer = 圧縮
+
+native-compact_confirm = このチャットを圧縮しますか？
+
+native-compact_confirm_detail = Claude のキャッシュに残っていないため、次のメッセージで全体を読み直すことになります。圧縮すると Claude は要約だけを保持し、プランの使用量を少し消費します。メッセージはここに残ります。
+
 native-keep_awake_group = スリープ
 
 native-keep_awake = このコンピューターをスリープさせない

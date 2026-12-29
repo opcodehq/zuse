@@ -301,6 +301,14 @@ button.cmp-pill-body { cursor: pointer; }
 /* Hover only washes the key; the ring keeps its reading colour. */
 .cmp-ring, .cmp-ring:hover:not(:disabled), .cmp-ring[data-expanded] { color: var(--text-muted); }
 .cmp-ring[data-high="true"], .cmp-ring[data-high="true"]:hover:not(:disabled), .cmp-ring[data-high="true"][data-expanded] { color: var(--warning); }
+/* The ring of a chat worth compacting: a pill like the model beside it. */
+.cmp-compact { flex-shrink: 0; margin-right: 6px; padding: 0 12px 0 8px; }
+.cmp-compact-label { color: var(--text); }
+.cmp-compact:hover .cmp-compact-label { color: var(--text-strong); }
+.cmp-usage-card[data-compact] { width: 272px; }
+.cmp-compact-ask { display: flex; flex-direction: column; gap: 6px; margin: 2px -12px 0; padding: 10px 12px 2px; border-top: 1px solid var(--hairline); }
+.cmp-compact-ask p { margin: 0; line-height: 17px; color: var(--text-muted); text-wrap: pretty; }
+.cmp-compact-ask .btn { height: 28px; margin-top: 4px; width: 100%; justify-content: center; }
 .cmp-ring-track { stroke: color-mix(in srgb, currentColor 30%, transparent); }
 .cmp-usage-card { width: 240px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; font-size: var(--text-xs); }
 .cmp-usage-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }

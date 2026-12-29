@@ -37,6 +37,10 @@ pub const DELETE_CUSTOM_ACP_AGENT: &str = "DeleteCustomAcpAgent";
 pub const GET_USAGE_RESUME: &str = "GetUsageResume";
 pub const SET_USAGE_RESUME: &str = "SetUsageResume";
 pub const RESUME_USAGE_LIMIT: &str = "ResumeUsageLimit";
+/// Whether a long, idle chat is compacted ([`crate::compact_idle`]).
+pub const WATCH_COMPACT_IDLE: &str = "WatchCompactIdle";
+pub const SET_COMPACT_IDLE: &str = "SetCompactIdle";
+pub const WATCH_COMPACT_IDLE_OFFER: &str = "WatchCompactIdleOffer";
 pub const GET_TITLE_SETTINGS: &str = "GetTitleSettings";
 pub const RECORD_DESKTOP_EVENT: &str = "RecordDesktopEvent";
 pub const RECORD_CHAT_OPENED: &str = "RecordChatOpened";

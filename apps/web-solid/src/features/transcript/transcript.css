@@ -126,6 +126,10 @@ button.t-report:hover { color: var(--text); }
 .t-agent-switch-line { flex: 1; min-width: 16px; height: 1px; background: color-mix(in srgb, var(--text-muted) 18%, transparent); }
 .t-agent-switch-agent { display: inline-flex; flex: none; align-items: center; gap: 6px; white-space: nowrap; }
 .t-agent-switch-arrow { flex: none; opacity: 0.6; }
+.t-compaction { display: flex; align-items: center; gap: 6px; padding: 10px 0; min-width: 0; font-size: var(--text-xs); line-height: 18px; color: var(--text-muted); }
+.t-compaction-tokens { color: color-mix(in srgb, var(--text-muted) 60%, transparent); }
+.t-compaction .t-agent-switch-line:first-child { margin-right: 4px; }
+.t-compaction .t-agent-switch-line:last-child { margin-left: 4px; }
 .t-agent-switch-caption { font-size: var(--text-xs); line-height: 16px; color: color-mix(in srgb, var(--text-muted) 60%, transparent); }
 
 /* Hover metadata strip: a reserved lane so revealing it never shifts the list */

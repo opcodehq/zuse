@@ -306,6 +306,7 @@ mod cloud_computer_changes;
 mod cloud_connection;
 mod cloud_plan;
 mod cloud_sidebar;
+mod compact_idle;
 pub(crate) mod connection_health;
 mod controller;
 mod foreground;
@@ -1490,6 +1491,7 @@ pub struct AppState {
     pub(crate) draft_home: Option<crate::composer::draft_disk::Home>,
     pub sessions: Vec<Session>,
     keep_awake: Option<zuse_protocol::keep_awake::KeepAwakeStatus>,
+    compact_idle: compact_idle::CompactIdle,
     /// Chats whose background work finished while they were not open: they
     /// read as done until opened, like a turn that finished out of sight.
     background_settled: HashSet<String>,
@@ -1815,6 +1817,7 @@ impl AppState {
             draft_home: None,
             sessions: Vec::new(),
             keep_awake: None,
+            compact_idle: Default::default(),
             background_settled: HashSet::new(),
             sidebar_preferences: SidebarPreferencesState::default(),
             attention_overlay: std::collections::HashMap::new(),
@@ -5853,6 +5856,7 @@ impl AppState {
         self.unsaved_side_chat = false;
         self.sessions.clear();
         self.keep_awake = None;
+        self.compact_idle = Default::default();
         self.background_settled.clear();
         self.clear_sidebar_preferences();
         self.session_presentation = None;
@@ -6764,6 +6768,12 @@ impl AppState {
                     handle.clone(),
                     methods::WATCH_KEEP_AWAKE,
                     AppState::apply_keep_awake,
+                ),
+                spawn_watch(
+                    cx,
+                    handle.clone(),
+                    methods::WATCH_COMPACT_IDLE,
+                    AppState::apply_compact_idle,
                 ),
             ]);
         }
@@ -10473,6 +10483,7 @@ mod tests {
                     context_usage: Some(zuse_protocol::ContextUsage {
                         tokens: Some(1200),
                         window: Some(100_000),
+                        ..Default::default()
                     }),
                     replay_baseline: None,
                     rejected_sends: Vec::new(),

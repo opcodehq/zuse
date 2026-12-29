@@ -47,6 +47,7 @@ mod discovery;
 mod login;
 mod mcp;
 mod normalize;
+mod prompt_cache;
 mod shell;
 mod wire;
 mod workflow;

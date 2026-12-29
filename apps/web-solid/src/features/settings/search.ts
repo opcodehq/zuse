@@ -75,6 +75,13 @@ export const SETTING_SEARCH_ENTRIES: readonly SettingSearchEntry[] = [
   },
   {
     section: "general",
+    group: "Long chats",
+    title: "Compact long Claude chats",
+    description: "Compact a long chat around the time its prompt cache expires.",
+    keywords: ["compact", "context", "summary", "cache", "idle", "tokens"],
+  },
+  {
+    section: "general",
     group: "Usage limits",
     title: "Auto-resume after usage limits",
     description: "Automatically resume interrupted chats when a provider's usage limit resets.",

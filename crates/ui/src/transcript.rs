@@ -1406,9 +1406,6 @@ pub enum Compaction {
     Failed,
 }
 
-/// The call harnesses report a context compaction as.
-const COMPACTION_TOOL: &str = "Compact context";
-
 /// A compaction call's state. A turn that ended before the compaction
 /// settled reads as failed rather than running forever.
 fn compaction(
@@ -1418,28 +1415,16 @@ fn compaction(
     streaming: bool,
     output: Option<&str>,
 ) -> Option<Compaction> {
-    if !is_compaction_call(call) {
+    if !zuse_model::is_compaction(call) {
         return None;
     }
     Some(match (resolved, is_error) {
         (false, _) if streaming => Compaction::Running,
         (false, _) | (true, true) => Compaction::Failed,
         (true, false) => Compaction::Done {
-            tokens: output.and_then(compaction_tokens),
+            tokens: output.and_then(zuse_model::compaction_tokens),
         },
     })
-}
-
-fn is_compaction_call(call: &ToolCall) -> bool {
-    matches!(call, ToolCall::Unknown { name, input: None } if name == COMPACTION_TOOL)
-}
-
-/// "Context reduced from 182000 to 24000 tokens." → `(182000, 24000)`.
-fn compaction_tokens(output: &str) -> Option<(u64, u64)> {
-    let mut numbers = output
-        .split(|c: char| !c.is_ascii_digit())
-        .filter_map(|run| run.parse().ok());
-    Some((numbers.next()?, numbers.next()?))
 }
 
 fn generated_image_devices(owner: &str, fallback: &[String]) -> Vec<String> {
@@ -2697,7 +2682,7 @@ fn is_compact_work_part(ix: usize, part: &MessagePart, reply_start: Option<usize
         MessagePart::Tool { call, .. } => {
             !call.is_workflow_run()
                 && !image_generation::is_generation_call(call)
-                && !is_compaction_call(call)
+                && !zuse_model::is_compaction(call)
         }
         MessagePart::Reasoning { text, .. } => !text.trim().is_empty(),
         MessagePart::Text { text, .. } => {
@@ -17142,7 +17127,7 @@ mod tests {
         MessagePart::Tool {
             id,
             call: ToolCall::Unknown {
-                name: COMPACTION_TOOL.into(),
+                name: "Compact context".into(),
                 input: None,
             },
             is_error,
@@ -17207,7 +17192,7 @@ mod tests {
                     _ => None,
                 })
                 .flatten()
-                .any(|tool| is_compaction_call(&tool.call));
+                .any(|tool| zuse_model::is_compaction(&tool.call));
             assert!(!folded, "{status:?} compact={compact}");
         }
     }
@@ -17327,7 +17312,6 @@ mod tests {
             compactions(&compaction_rows(&stopped, true)),
             [Compaction::Failed]
         );
-        assert_eq!(compaction_tokens("Context compacted."), None);
     }
 
     #[test]

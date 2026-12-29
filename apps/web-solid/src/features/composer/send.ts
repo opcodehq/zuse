@@ -289,6 +289,59 @@ async function queueMessage(key: string, draft: Draft, steer: boolean) {
   }
 }
 
+interface Turn {
+  chatId: string;
+  device: string | null;
+  cwd: string;
+  messageId: string;
+  prompt: string;
+  attachments?: string[];
+  transfers?: { uploadId?: string; fileName: string }[];
+}
+
+/** Gives the chat's computer a turn to run. */
+const queueRun = ({ chatId, device, messageId, prompt, cwd, attachments = [], transfers = [] }: Turn, config: NonNullable<ReturnType<typeof chatConfig>>) =>
+  rpc.call(M.QUEUE_COMMAND, {
+    chatId,
+    targetDeviceId: device,
+    command: {
+      kind: "run",
+      messageId,
+      request: {
+        prompt,
+        harness: config.harness,
+        model: config.model,
+        reasoning: config.reasoning,
+        modelOptions: pref("promptSuggestions")
+          ? { ...config.modelOptions, zusePromptSuggestions: true }
+          : config.modelOptions,
+        cwd,
+        sandbox: config.sandbox,
+        plan: config.plan,
+        autoApprove: config.sandbox === "danger-full-access",
+        resume: null,
+        attachments,
+      },
+    },
+    ...(transfers.length ? { transfers } : {}),
+  });
+
+/** Compacts the open chat. What is written in the composer stays there. */
+export async function compactChat() {
+  const chat = selectedChat();
+  const config = chatConfig(resolve());
+  if (!chat || !config || sendBlocked()) return;
+  clearFailure();
+  setComposer(draft => { draft["sending"] = true; });
+  try {
+    await queueRun({ chatId: chat.id, device: chat.deviceId, cwd: chat.cwd ?? ".", messageId: uuid(), prompt: "/compact" }, config);
+  } catch (error) {
+    fail(chat.id, error instanceof RpcError && error.outcomeUnknown ? error.message : `Send failed: ${errorText(error)}`);
+  } finally {
+    setComposer(draft => { draft["sending"] = false; });
+  }
+}
+
 async function run(key: string, draft: Draft) {
   const existing = selectedChat();
   // Never turn a send meant for a vanished chat into a new project-less chat.
@@ -325,30 +378,7 @@ async function run(key: string, draft: Draft) {
       setRevealChatId(chatId);
     }
     const prompt = withAttachments(canonicalText(draft), paths);
-    await rpc.call(M.QUEUE_COMMAND, {
-      chatId,
-      targetDeviceId: device,
-      command: {
-        kind: "run",
-        messageId,
-        request: {
-          prompt,
-          harness: config.harness,
-          model: config.model,
-          reasoning: config.reasoning,
-          modelOptions: pref("promptSuggestions")
-            ? { ...config.modelOptions, zusePromptSuggestions: true }
-            : config.modelOptions,
-          cwd,
-          sandbox: config.sandbox,
-          plan: config.plan,
-          autoApprove: config.sandbox === "danger-full-access",
-          resume: null,
-          attachments: paths,
-        },
-      },
-      ...(transfers.length ? { transfers } : {}),
-    });
+    await queueRun({ chatId, device, cwd, messageId, prompt, attachments: paths, transfers }, config);
   } catch (error) {
     const unknown = error instanceof RpcError && error.outcomeUnknown;
     if (created && !unknown) {

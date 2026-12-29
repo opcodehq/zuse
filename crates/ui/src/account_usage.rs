@@ -16,6 +16,9 @@ use zuse_protocol::{AgentAccount, AgentAccountsSnapshot, HarnessId};
 use zuse_rpc::methods;
 use zuse_viewport::privacy::SensitiveText;
 
+mod compact;
+pub(crate) use compact::{CompactChat, CompactOffer};
+
 use crate::popover;
 use crate::settings::accounts::{
     self, AccountsKey, AccountsSnapshotCache, UsageLevel, reports_usage, signs_in, usage_level,
@@ -145,6 +148,8 @@ pub struct AccountUsage {
     hover_close: Option<Task<()>>,
     /// Whether the toolbar shows the ring at all (not in side chats).
     visible: bool,
+    /// Whether the open chat is worth compacting now.
+    compact: Option<CompactOffer>,
     _poll: Task<()>,
     _cache: Subscription,
     _state: Subscription,
@@ -207,6 +212,7 @@ impl AccountUsage {
             card_hovered: false,
             hover_close: None,
             visible: true,
+            compact: None,
             _poll: poll,
             // Settings → Accounts writes the same cache.
             _cache: cx.observe_global::<AccountsSnapshotCache>(|_, cx| cx.notify()),
@@ -659,9 +665,15 @@ impl AccountUsage {
             crate::context_usage::context_section(self.state.read(cx).context_usage, theme, cx);
         let has_context = context.is_some();
         let plan = self.plan_section(theme, cx);
+        let has_usage = has_context || plan.is_some();
+        let compact = self.compact_section(theme, cx);
         popover::popover_card_flush(theme)
             .id("composer-usage-card")
-            .w(px(crate::context_usage::CARD_WIDTH))
+            .w(px(if compact.is_some() {
+                crate::context_usage::WIDE_CARD_WIDTH
+            } else {
+                crate::context_usage::CARD_WIDTH
+            }))
             .flex()
             .flex_col()
             .gap(px(0.0))
@@ -679,6 +691,11 @@ impl AccountUsage {
                     plan.border_t_1().border_color(theme.border.opacity(0.6))
                 })
             }))
+            .children(compact.map(|compact| {
+                compact.when(has_usage, |compact| {
+                    compact.border_t_1().border_color(theme.border.opacity(0.6))
+                })
+            }))
     }
 }
 
@@ -692,7 +709,10 @@ impl Render for AccountUsage {
         let account = self.fraction(cx);
         let mounted = self.popup.get().is_some();
         if !self.visible
-            || (!crate::context_usage::has_window(context) && account.is_none() && !mounted)
+            || (!crate::context_usage::has_window(context)
+                && account.is_none()
+                && self.compact.is_none()
+                && !mounted)
         {
             return div().into_any_element();
         }
@@ -702,7 +722,12 @@ impl Render for AccountUsage {
         };
         let high = crate::context_usage::is_high(context)
             || account.is_some_and(|used| usage_level(used) != UsageLevel::Normal);
-        let ring = crate::context_usage::ring_button(fraction, high, mounted, &theme)
+        let ring = if self.compact.is_some() {
+            self.compact_pill(fraction, high, mounted, &theme, cx)
+        } else {
+            crate::context_usage::ring_button(fraction, high, mounted, &theme)
+        };
+        let ring = ring
             .relative()
             // Its own gap to the send key, so an absent ring leaves none.
             .mr(px(crate::composer::ACTION_PRIMARY_GAP))

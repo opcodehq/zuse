@@ -243,7 +243,9 @@ impl AppState {
         self.chat_configuration.target = target.clone();
         self.chat_configuration.generation = uuid::Uuid::new_v4();
         let generation = self.chat_configuration.generation;
-        let (Some(target), Some(engine)) = (target, self.engine().cloned()) else {
+        let open = target.zip(self.engine().cloned());
+        self.follow_compact_offer(open.clone(), cx);
+        let Some((target, engine)) = open else {
             return;
         };
         // A new cloud conversation is on its computer only from its first

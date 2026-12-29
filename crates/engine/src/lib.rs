@@ -889,6 +889,10 @@ impl EngineCore {
         sessions.set_analytics(analytics.clone());
         analytics.capture("app opened", serde_json::json!({}));
         boot.mark("analytics");
+        // Nothing wakes or bills a cloud computer for this.
+        if !profile.durable_command_commits() {
+            sessions.start_compacting_idle_chats();
+        }
         let keep_awake = (!profile.durable_command_commits())
             .then(|| keep_awake::KeepAwake::start(data_dir, sessions.watch_chats_at_work()));
         let telemetry = telemetry::Telemetry::open(data_dir);

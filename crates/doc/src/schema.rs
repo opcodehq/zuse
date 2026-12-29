@@ -558,11 +558,24 @@ impl SessionDoc {
         window: Option<u64>,
     ) -> Result<(), DocError> {
         let previous = self.context_usage().unwrap_or_default();
-        let next = zuse_protocol::ContextUsage {
+        self.replace_context_usage(zuse_protocol::ContextUsage {
             tokens: tokens.or(previous.tokens),
             window: window.filter(|n| *n > 0).or(previous.window),
-        };
-        if next != previous {
+            ..previous
+        })
+    }
+
+    /// The provider keeps the conversation cached until `at`, in Unix
+    /// milliseconds.
+    pub fn set_cached_until(&self, at: Option<i64>) -> Result<(), DocError> {
+        self.replace_context_usage(zuse_protocol::ContextUsage {
+            cached_until: at,
+            ..self.context_usage().unwrap_or_default()
+        })
+    }
+
+    fn replace_context_usage(&self, next: zuse_protocol::ContextUsage) -> Result<(), DocError> {
+        if next != self.context_usage().unwrap_or_default() {
             self.doc
                 .get_map("meta")
                 .insert("contextUsage", serde_json::to_string(&next)?)?;

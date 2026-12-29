@@ -13,6 +13,7 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint src",
     "test": "bun test src",
+    "e2e:compact-idle": "node e2e/compact-idle.mjs",
     "e2e:keep-awake": "node e2e/keep-awake.mjs",
     "e2e:mcp-app": "node e2e/mcp-app.mjs",
     "e2e:sidebar-region": "node e2e/sidebar-region.mjs",

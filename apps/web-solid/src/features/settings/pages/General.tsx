@@ -18,6 +18,7 @@ import { createEffect, createSignal, For, onSettled, Show } from "solid-js";
 import { data, message } from "../data";
 import { browseFolders, closeFolders, general, joinPath, loadNaming, loadWorktrees, parentPath, saveNaming, saveWorktrees, setGeneral } from "../general";
 import { activeLocale, languageLoadError, LOCALES, t } from "../i18n";
+import { chooseCompactIdle, compactIdle, compactIdleNow, compactIdleOptions, type CompactIdleWhen } from "../compactIdle";
 import { chooseKeepAwake, keepAwake, keepAwakeNow, type KeepAwakeWhen } from "../keepAwake";
 import { ModelPicker } from "../ModelPicker";
 import { pref, PRESET_LABELS, PRESETS, setPref, type CompletionPreset } from "../prefs";
@@ -41,6 +42,7 @@ export function General() {
         {/* These are kept on a computer, which the hosted app doesn't have. */}
         <Show when={!hostedBrowser()}>
           <KeepAwake />
+          <CompactIdle />
           <UsageResume />
           <ThreadNaming />
           <Worktrees />
@@ -744,6 +746,37 @@ function KeepAwake() {
               }
             >
               <Select value={status().when} options={options()} label={title()} width={160} disabled={!!status().unavailable} onChange={choose} />
+            </Row>
+          </Card>
+          <Show when={error()}>{(value) => <ErrorStrip>{value()}</ErrorStrip>}</Show>
+        </Group>
+      )}
+    </Show>
+  );
+}
+
+function CompactIdle() {
+  const [error, setError] = createSignal<string | null>(null);
+  const title = () => t("native-compact_idle", "Compact long Claude chats");
+  const choose = (when: CompactIdleWhen) => {
+    setError(null);
+    chooseCompactIdle(when).catch((cause) => setError(message(cause)));
+  };
+  return (
+    <Show when={compactIdle()}>
+      {(saved) => (
+        <Group title={t("native-compact_idle_group", "Long chats")}>
+          <Card>
+            <Row
+              title={title()}
+              description={
+                <>
+                  {t("native-compact_idle_detail", "After a break, Claude has to read a long chat again, which is slow and uses more of your plan. Compacting replaces it with a summary, which uses some of your plan too.")}
+                  <Show when={compactIdleNow(saved().when)}>{(now) => <div role="status">{now()}</div>}</Show>
+                </>
+              }
+            >
+              <Select value={saved().when} options={compactIdleOptions()} label={title()} width={210} onChange={choose} />
             </Row>
           </Card>
           <Show when={error()}>{(value) => <ErrorStrip>{value()}</ErrorStrip>}</Show>

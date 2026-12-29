@@ -7569,6 +7569,7 @@ impl Composer {
             state.context_usage = Some(zuse_protocol::ContextUsage {
                 tokens: Some(241_400),
                 window: Some(1_000_000),
+                ..Default::default()
             });
             cx.notify();
         });
@@ -7833,6 +7834,13 @@ impl Composer {
                 this.pickers.update(cx, |pickers, cx| {
                     pickers.select_account(event.harness, event.account_id.clone(), cx);
                 });
+            },
+        )
+        .detach();
+        cx.subscribe(
+            &account_usage,
+            |this: &mut Self, _, _: &crate::account_usage::CompactChat, cx| {
+                this.send_reply("/compact".into(), cx);
             },
         )
         .detach();
@@ -15410,8 +15418,14 @@ impl Render for Composer {
                 .filter(|device| state.local_device_id.as_ref() != Some(device))
         };
         let side_chat = self.side_chat;
+        let compact =
+            (!side_chat && mode == SendButtonMode::Send && self.state.read(cx).compact_offered())
+                .then(|| crate::account_usage::CompactOffer {
+                    blocked: self.send_blocked(cx),
+                });
         self.account_usage.update(cx, |usage, cx| {
             usage.set_visible(!side_chat, cx);
+            usage.offer_compact(compact, cx);
             usage.track(harness, selected_account_id, target, cx);
         });
         let (voice_t, voice_frame) = self.update_voice(window, cx);

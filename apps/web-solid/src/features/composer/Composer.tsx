@@ -10,6 +10,7 @@ import { Icon } from "@/ui/Icon";
 import { createEffect, createMemo, createSignal, onSettled, Show } from "solid-js";
 import { catalog, draftSpace, resolve, selectedChat, setCatalog, spaceName } from "./catalog";
 import { canonicalText, readableDraft } from "./completion";
+import { useCompactOffer } from "./compactIdle";
 import "./composer.css";
 import { AccessPicker, AddMenu, ContextRing, PlanChip, PluginsButton, SendKey, type SendMode } from "./Controls";
 import { composer, draftFor, fail, focusComposer, setDraft, snapshotDraft, clearDraft } from "./drafts";
@@ -19,7 +20,7 @@ import { cycleReasoning, ModelPill, modelPickerOpen, openModelPicker, toggleFast
 import { NEEDS_COMPUTER, unstored } from "./pastedKeys";
 import { PastedKeys } from "./PastedKeys";
 import { cancelQueueEdit, commitQueueEdit, queueEdit } from "./queueEdit";
-import { draftKey, hasContent, interrupt, runLive, runWorkspaceCommand, sendBlocked, stageFiles, submit } from "./send";
+import { compactChat, draftKey, hasContent, interrupt, runLive, runWorkspaceCommand, sendBlocked, stageFiles, submit } from "./send";
 import { ContextRow } from "./Targets";
 import { installTypeToFocus } from "./typeToFocus";
 import { CloudAccess, cloudProject, setupChat, cloudProjectName, cloudSendBlocked, cloudTarget, CloudTray, sendCloud } from "./cloud";
@@ -89,6 +90,7 @@ function Live() {
   let fileInput: HTMLInputElement | undefined;
   const [dragging, setDragging] = createSignal(false);
   const key = () => draftKey();
+  const compactOffered = useCompactOffer();
   const stage = (files: File[]) => stageFiles(files, key());
   const r = createMemo(resolve);
   const live = () => runLive();
@@ -344,7 +346,9 @@ function Live() {
                 </div>
               </Show>
               <div class="cmp-toolbar-end">
-                <Show when={!cloudTarget() && !slim()}><ContextRing /></Show>
+                <Show when={!cloudTarget() && !slim()}>
+                  <ContextRing compact={compactOffered() && mode() === "send" ? { blocked: blocked(), run: () => void compactChat() } : undefined} />
+                </Show>
                 <SendKey
                   mode={mode()}
                   blocked={cloudTarget() ? cloudSendBlocked() : blocked()}

@@ -1475,6 +1475,28 @@ native-show_sensitive_text = 민감한 텍스트 표시
 # Context: in the middle of a window that is covered as a whole while that switch is on, above the button that turns the switch off.
 native-window_covered = 민감한 텍스트를 숨기는 동안 이 창은 가려집니다.
 
+native-compact_idle_group = 긴 채팅
+
+native-compact_idle = 긴 Claude 채팅 압축
+
+native-compact_idle_detail = 한동안 쉬었다 돌아오면 Claude가 긴 채팅을 다시 읽어야 해서 느리고 요금제 사용량도 늘어납니다. 압축하면 채팅이 요약으로 바뀌며, 압축에도 요금제 사용량이 조금 듭니다.
+
+native-compact_idle_on_return = 돌아왔을 때
+
+native-compact_idle_before_expiry = 캐시가 만료되기 전
+
+native-compact_idle_never = 안 함
+
+native-compact_idle_on_return_detail = Claude의 캐시에서 채팅이 사라지면 메시지 입력란에 압축 버튼이 나타납니다.
+
+native-compact_idle_before_expiry_detail = 캐시가 만료되기 직전에 Zuse가 쉬고 있는 채팅을 압축합니다. 마지막 턴 이후 구독은 약 1시간, API 키는 5분입니다.
+
+native-compact_offer = 압축
+
+native-compact_confirm = 이 채팅을 압축할까요?
+
+native-compact_confirm_detail = Claude의 캐시에 없어서 다음 메시지에서 전체를 다시 읽어야 합니다. 압축하면 Claude는 요약만 유지하며, 요금제 사용량을 조금 씁니다. 메시지는 여기에 그대로 남습니다.
+
 native-keep_awake_group = 절전
 
 native-keep_awake = 이 컴퓨터를 절전 모드로 전환하지 않기

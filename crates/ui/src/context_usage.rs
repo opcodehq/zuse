@@ -13,6 +13,8 @@ use zuse_viewport::privacy::SensitiveText;
 /// Usage card geometry: a compact `w-[240px]` card, `px-3 py-2.5` sections
 /// with `gap-2` rows.
 pub(crate) const CARD_WIDTH: f32 = 240.0;
+/// With a paragraph to read in it.
+pub(crate) const WIDE_CARD_WIDTH: f32 = 272.0;
 const SECTION_PAD_X: f32 = 12.0;
 const SECTION_PAD_Y: f32 = 10.0;
 const SECTION_GAP: f32 = 8.0;
@@ -85,11 +87,6 @@ pub(crate) fn ring_button(
     open: bool,
     theme: &Theme,
 ) -> gpui::Stateful<gpui::Div> {
-    let color = if high {
-        theme.warning
-    } else {
-        theme.text_muted
-    };
     div()
         .id("composer-usage")
         .flex_none()
@@ -101,12 +98,22 @@ pub(crate) fn ring_button(
         .cursor_pointer()
         .when(open, |s| s.bg(theme.muted_fill().opacity(0.6)))
         .hover(|s| s.bg(theme.muted_fill().opacity(0.6)))
-        .child(zuse_viewport::context_status::progress_ring(
-            fraction,
-            color,
-            color.opacity(0.25),
-            RING_DIAMETER,
-        ))
+        .child(ring(fraction, high, theme))
+}
+
+/// The ring alone: `high` tints it amber.
+pub(crate) fn ring(fraction: Option<f32>, high: bool, theme: &Theme) -> gpui::AnyElement {
+    let color = if high {
+        theme.warning
+    } else {
+        theme.text_muted
+    };
+    zuse_viewport::context_status::progress_ring(
+        fraction,
+        color,
+        color.opacity(0.25),
+        RING_DIAMETER,
+    )
 }
 
 /// One usage card section: `px-3 py-2.5` with `gap-2` between its rows.

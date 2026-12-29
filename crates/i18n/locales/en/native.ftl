@@ -1116,6 +1116,39 @@ native-show_sensitive_text = Show sensitive text
 # Context: in the middle of a window that is covered as a whole while that switch is on, above the button that turns the switch off.
 native-window_covered = This window is covered while sensitive text is hidden.
 
+# Context: Settings, General: heading of the setting about long chats.
+native-compact_idle_group = Long chats
+
+# Context: Settings, General: when a long Claude chat that sits idle is replaced by a summary (compacted).
+native-compact_idle = Compact long Claude chats
+
+# Context: Settings, General: under "Compact long Claude chats". The plan is the person's subscription with the provider.
+native-compact_idle_detail = After a break, Claude has to read a long chat again, which is slow and uses more of your plan. Compacting replaces it with a summary, which uses some of your plan too.
+
+# Context: Choice of "Compact long Claude chats": offered when the person comes back to the chat.
+native-compact_idle_on_return = When I return
+
+# Context: Choice of "Compact long Claude chats": done without asking, before the provider drops its copy of the chat (the cache).
+native-compact_idle_before_expiry = Before the cache expires
+
+# Context: Choice of "Compact long Claude chats".
+native-compact_idle_never = Never
+
+# Context: Settings, General: what "When I return" does.
+native-compact_idle_on_return_detail = A Compact button appears in the message box once Claude no longer has the chat cached.
+
+# Context: Settings, General: what "Before the cache expires" does.
+native-compact_idle_before_expiry_detail = Zuse compacts an idle chat shortly before the cache expires. That is about an hour after its last turn on a subscription, and five minutes with an API key.
+
+# Context: Button in the message box, beside the context ring: replaces the long chat by a summary for the agent.
+native-compact_offer = Compact
+
+# Context: Asks before a long chat is replaced by a summary, in the card of the Compact button.
+native-compact_confirm = Compact this chat?
+
+# Context: What compacting does, under "Compact this chat?".
+native-compact_confirm_detail = Claude no longer has it cached, so your next message would read all of it again. Compacting keeps a summary instead, and uses some of your plan. Your messages stay here.
+
 # Context: Settings, General: heading of the keep awake setting, about the computer going to sleep.
 native-keep_awake_group = Sleep
 

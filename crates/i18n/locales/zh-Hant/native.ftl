@@ -1475,6 +1475,28 @@ native-show_sensitive_text = 顯示敏感文字
 # Context: in the middle of a window that is covered as a whole while that switch is on, above the button that turns the switch off.
 native-window_covered = 隱藏敏感文字期間，此視窗會被遮住。
 
+native-compact_idle_group = 長聊天
+
+native-compact_idle = 壓縮較長的 Claude 聊天
+
+native-compact_idle_detail = 隔一段時間後，Claude 需要重新讀取長聊天，速度慢，也會用掉更多方案額度。壓縮會以摘要取代聊天內容，這也會用掉一些方案額度。
+
+native-compact_idle_on_return = 返回時
+
+native-compact_idle_before_expiry = 快取過期前
+
+native-compact_idle_never = 永不
+
+native-compact_idle_on_return_detail = 當 Claude 不再快取該聊天時，訊息框中會出現「壓縮」按鈕。
+
+native-compact_idle_before_expiry_detail = Zuse 會在快取即將過期時壓縮閒置的聊天。使用訂閱時約為最後一輪後一小時，使用 API 金鑰時為五分鐘。
+
+native-compact_offer = 壓縮
+
+native-compact_confirm = 壓縮此聊天？
+
+native-compact_confirm_detail = Claude 已不再快取它，下一則訊息會重新讀取全部內容。壓縮後 Claude 只保留摘要，並會使用一些方案額度。你的訊息仍會留在這裡。
+
 native-keep_awake_group = 睡眠
 
 native-keep_awake = 讓這台電腦保持喚醒

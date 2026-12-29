@@ -3,10 +3,12 @@ import { mock } from "bun:test";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { MessagePart, SessionMessageEntry } from "@/core/protocol";
+import type { ToolPart } from "./model";
 
 // The transcript model re-exports a harness icon helper, whose module needs the Solid JSX compiler; bun has none.
 mock.module("@/ui/harness", () => ({ harnessIcon: () => "" }));
 const { buildItems, foldedText, foldsTurn } = await import("./layout");
+const { compactionOf } = await import("./compaction");
 
 const filledOf = (parts: readonly MessagePart[]) =>
   parts.map((part) => (part.kind === "text" || part.kind === "reasoning" ? part.text.trim().length > 0 : true));
@@ -50,4 +52,27 @@ test("text before the closing reply is folded once its turn settles", () => {
   const items = buildItems(settled.id, parts, filledOf(parts), false, true);
   assert.deepEqual(items.flatMap((item) => (item.kind === "text" ? [item.part.id] : [])), ["a", "b"]);
   assert.equal(foldedText({ ...settled, status: "streaming" }, "note"), false);
+});
+
+test("a compaction is a line of its own, outside the tool fold", () => {
+  const compaction = { id: "c1", kind: "tool", call: { kind: "unknown", name: "Compact context" }, resolved: true, output: "Context reduced from 182000 to 24000 tokens." } as MessagePart;
+  const parts: MessagePart[] = [
+    { id: "t1", kind: "tool", call: { kind: "exec", name: "exec", command: "ls" }, resolved: true },
+    compaction,
+    { id: "t2", kind: "tool", call: { kind: "exec", name: "exec", command: "pwd" }, resolved: true },
+  ];
+  const kinds = (streaming: boolean, compact: boolean) => buildItems("m1", parts, filledOf(parts), streaming, compact).map((item) => item.kind);
+  assert.deepEqual(kinds(true, false), ["group", "compaction", "group"]);
+  assert.deepEqual(kinds(false, true), ["fold", "compaction"]);
+  const [fold] = buildItems("m1", parts, filledOf(parts), false, true);
+  assert.deepEqual(fold?.kind === "fold" && fold.tools.map((tool) => tool.key), ["t1", "t2"]);
+});
+
+test("a compaction says how it stands, and its sizes when the agent reports them", () => {
+  const part = (over: Partial<ToolPart>) => ({ id: "c1", kind: "tool", call: { kind: "unknown", name: "Compact context" }, ...over }) as ToolPart;
+  assert.deepEqual(compactionOf(part({ resolved: false }), true), { state: "running" });
+  assert.deepEqual(compactionOf(part({ resolved: false }), false), { state: "failed" });
+  assert.deepEqual(compactionOf(part({ resolved: true, isError: true, output: "Not enough messages to compact." }), false), { state: "failed" });
+  assert.deepEqual(compactionOf(part({ resolved: true, output: "Context reduced from 182000 to 24000 tokens." }), false), { state: "done", tokens: [182000, 24000] });
+  assert.deepEqual(compactionOf(part({ resolved: true, output: "Context compacted." }), false), { state: "done", tokens: null });
 });

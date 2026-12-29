@@ -16,12 +16,14 @@ pub fn summarize_steps(entry: &SessionMessageEntry) -> SessionMessageEntry {
 }
 
 /// A finished call. One still working (or whose agent is) keeps everything, and so do a plan,
-/// which is read rather than looked up, and the live checklist, which is never finished.
+/// which is read rather than looked up, a compaction, whose line shows its sizes, and the live
+/// checklist, which is never finished.
 fn is_finished_step(part: &MessagePart) -> bool {
     matches!(part, MessagePart::Tool { resolved: true, subagent_status, call, id, .. }
         if id != zuse_protocol::LIVE_PLAN_TOOL_ID
             && *subagent_status != Some(SubagentStatus::Running)
-            && !crate::plan_review::is_plan_exit(call))
+            && !crate::plan_review::is_plan_exit(call)
+            && !crate::is_compaction(call))
 }
 
 fn summarize(part: &mut MessagePart) {
