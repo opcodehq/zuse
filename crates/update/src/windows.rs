@@ -91,7 +91,7 @@ fn setup_artifact(manifest: &super::Manifest) -> anyhow::Result<String> {
     Ok(file)
 }
 
-/// Download and verify the release's Setup, or reuse one that already is.
+/// Download and verify the release's Setup, or reuse a copy of the same file.
 pub async fn stage_setup(
     edge_url: &str,
     manifest: &super::Manifest,
@@ -100,16 +100,14 @@ pub async fn stage_setup(
     let file = setup_artifact(manifest)?;
     let directory = data_dir.join("updates").join(&manifest.version);
     let staged = directory.join(&file);
-    if verify(&staged).is_ok() {
-        return Ok(staged);
-    }
-    let _ = std::fs::remove_dir_all(&directory);
-    std::fs::create_dir_all(&directory)
-        .with_context(|| format!("creating {}", directory.display()))?;
-    super::download_release_file(edge_url, manifest, &file, &staged).await?;
     let expected = manifest.files[&file].sha256.as_deref().unwrap_or_default();
+    if verify_digest(&staged, expected).is_err() {
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory)
+            .with_context(|| format!("creating {}", directory.display()))?;
+        super::download_release_file(edge_url, manifest, &file, &staged).await?;
+    }
     std::fs::write(directory.join("sha256"), expected)?;
-    verify(&staged)?;
     Ok(staged)
 }
 
@@ -495,6 +493,46 @@ mod tests {
         let restart = setup_arguments(staged, 42, Some(Path::new(r"C:\My apps\zuse.exe")));
         assert_eq!(restart[..quit.len()], quit);
         assert_eq!(restart[quit.len()..], [r"/Relaunch=C:\My apps\zuse.exe"]);
+    }
+
+    #[tokio::test]
+    async fn a_staged_setup_is_reused_only_for_the_release_that_lists_it() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut manifest = super::super::Manifest {
+            version: "1.0.0".into(),
+            ..Default::default()
+        };
+        let file = format!("zuse-1.0.0-windows-{}-setup.exe", std::env::consts::ARCH);
+        let staged = folder.path().join("updates").join("1.0.0").join(&file);
+        std::fs::create_dir_all(staged.parent().unwrap()).unwrap();
+        std::fs::write(&staged, "setup").unwrap();
+        let nowhere = "http://127.0.0.1:1";
+
+        manifest.files.entry(file.clone()).or_default().sha256 =
+            Some(format!("{:x}", Sha256::digest("setup")));
+        let reused = stage_setup(nowhere, &manifest, folder.path()).await;
+        assert_eq!(reused.unwrap(), staged);
+        verify(&staged).unwrap();
+
+        manifest.files.entry(file).or_default().sha256 = Some("ab".repeat(32));
+        let other = stage_setup(nowhere, &manifest, folder.path()).await;
+        assert!(other.is_err());
+        assert!(!staged.exists());
+    }
+
+    #[test]
+    fn only_the_setup_installation_removes_a_finished_setup() {
+        let folder = tempfile::tempdir().unwrap();
+        let stage = folder.path().join("updates").join("1.0.0");
+        std::fs::create_dir_all(&stage).unwrap();
+        let directory = folder.path().to_path_buf();
+        let portable = super::super::InstallKind::WindowsPortable {
+            directory: directory.clone(),
+        };
+        portable.clean_up_after_update(folder.path());
+        assert!(stage.exists());
+        super::super::InstallKind::WindowsSetup { directory }.clean_up_after_update(folder.path());
+        assert!(!stage.exists());
     }
 
     #[test]

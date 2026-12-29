@@ -692,6 +692,18 @@ impl InstallKind {
         }
     }
 
+    /// Drop what the last update left once this copy is the newest: Setup can't
+    /// delete itself. Other kinds clean up when they install, and may share the
+    /// folder with a `zuse update` of the Setup installation.
+    pub fn clean_up_after_update(&self, data_dir: &Path) {
+        #[cfg(windows)]
+        if matches!(self, Self::WindowsSetup { .. }) {
+            prune_stale_stages(data_dir, "");
+        }
+        #[cfg(not(windows))]
+        let _ = data_dir;
+    }
+
     /// Install a staged update. With `relaunch`, the new version starts once
     /// this process exits ("Restart to update"); without it the update takes
     /// effect at the next launch ("install on quit"). Either way the caller

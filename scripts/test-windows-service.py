@@ -194,7 +194,7 @@ def setup(iscc, program, version, root):
     return root / f'zuse-{version}-windows-x86_64-setup.exe'
 
 
-def own_update(iscc, zuse, program, root):
+def own_update(iscc, zuse, program, root, engines):
     """What the app does for an update: `apply_setup` in crates/update/src/windows.rs.
     The engine stands in for the app, and a script for the app that opens."""
     reopened, reopen = root / 'reopened', root / 'reopen the app.cmd'
@@ -204,6 +204,7 @@ def own_update(iscc, zuse, program, root):
         environment = dict(zuse.environment, ZUSE_DATA_DIR=str(root / name), ZUSE_IPC_PORT=str(port))
         process = subprocess.Popen([str(zuse.program), 'headless'], env=environment, stdin=subprocess.DEVNULL,
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        engines.append(process)
         wait(f'the {name} engine', lambda: answers(port))
         assert process.poll() is None, f'the {name} engine ended'
         return process
@@ -240,8 +241,6 @@ def own_update(iscc, zuse, program, root):
     app.kill()
     assert updating.wait(120) != 0 and installed('0.0.5') and other.poll() is None
     wait('the app to open again', reopened.exists)
-    other.kill()
-    other.wait()
 
 
 def updates(iscc, program, profile, root):
@@ -268,7 +267,13 @@ def updates(iscc, program, profile, root):
     install('0.0.3')
     assert 'not running' in zuse.run('daemon', 'status')
 
-    own_update(iscc, zuse, program, root)
+    engines = []
+    try:
+        own_update(iscc, zuse, program, root, engines)
+    finally:
+        for process in engines:
+            process.kill()
+            process.wait()
     zuse.run('daemon', 'start')
     zuse.talk()
 

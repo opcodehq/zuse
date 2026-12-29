@@ -536,8 +536,7 @@ impl AppUpdate {
         self.status = Some(status);
         self.load_release_notes(cx);
         if succeeded && self.available().is_none() && matches!(self.flow, Flow::Idle) {
-            // What the last update left: Setup can't delete itself.
-            zuse_update::prune_stale_stages(&self.data_dir, "");
+            self.install.clean_up_after_update(&self.data_dir);
         }
         if succeeded && self.automatic {
             self.download_if_needed(cx);
