@@ -176,79 +176,85 @@ export function contextReading() {
   };
 }
 
-export function ContextRing() {
-  const reading = createMemo(contextReading);
-  const [open, setOpen] = createSignal(false);
-  const high = () => (reading()?.fraction ?? 0) >= 0.9;
-  const C = 2 * Math.PI * 5.5;
-  return (
-    <Show when={reading()}>
-      {(r) => (
-        <Popover open={open()} onOpenChange={setOpen} placement="top-end" gutter={8}>
-          <Popover.Trigger
-            class="cmp-key cmp-ring"
-            data-high={(high()) ? "true" : "false"}
-            aria-label={`Context: ${r().header}${r().fraction !== null ? `, ${Math.round(r().fraction! * 100)}% used` : ""}`}
-          >
-            <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
-              <circle cx="7" cy="7" r="5.5" fill="none" stroke-width="2" class="cmp-ring-track" />
-              <circle
-                cx="7"
-                cy="7"
-                r="5.5"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="2"
-                stroke-linecap="round"
-                stroke-dasharray={`${C * (r().fraction ?? 0)} ${C}`}
-                transform="rotate(-90 7 7)"
-              />
-            </svg>
-          </Popover.Trigger>
-          <Popover.Portal>
-            <Popover.Content class="cmp-popover cmp-usage-card">
-              <div class="cmp-usage-head">
-                <span class="cmp-usage-title">Context</span>
-                <span class="cmp-usage-value">{r().header}</span>
-              </div>
-              <Show when={r().fraction !== null}>
-                <div class="cmp-meter" data-high={(high()) ? "true" : "false"} role="meter" aria-label="Window used" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(r().fraction! * 100)}>
-                  <span style={{ width: `${r().fraction! * 100}%` }} />
-                </div>
-                <div class="cmp-usage-head">
-                  <span>Window used</span>
-                  <span class="cmp-usage-value">{Math.round(r().fraction! * 100)}%</span>
-                </div>
-                <div class="cmp-usage-head">
-                  <span>Available</span>
-                  <span class="cmp-usage-value">{r().available}</span>
-                </div>
-              </Show>
-            </Popover.Content>
-          </Popover.Portal>
-        </Popover>
-      )}
-    </Show>
-  );
+interface CompactOffer {
+  blocked: boolean;
+  run: () => void;
 }
 
-/** The context ring of a long chat that Claude no longer has cached: beside how full it is, what helps. */
-export function CompactPill(props: { disabled: boolean; onCompact: () => void }) {
-  const tokens = () => contextUsage()?.tokens;
+/** How full the chat is. With `compact`, a long chat that Claude no longer has cached: its card offers to compact it. */
+export function ContextRing(props: { compact?: CompactOffer | undefined }) {
+  const reading = createMemo(contextReading);
+  const [open, setOpen] = createSignal(false);
+  const fraction = () => reading()?.fraction ?? null;
+  const high = () => (fraction() ?? 0) >= 0.9;
+  const C = 2 * Math.PI * 5.5;
   return (
-    <span class="cmp-compact">
-      <ContextRing />
-      <button
-        type="button"
-        class="cmp-compact-key"
-        title={t("native-compact_offer_detail", "Claude no longer has this chat cached. Compact it to a summary, so your next messages use less of your plan.")}
-        disabled={props.disabled}
-        onClick={() => props.onCompact()}
-      >
-        {t("native-compact_offer", "Compact")}
-        <Show when={tokens()}>{(count) => <span class="cmp-model-suffix">{formatTokens(count())}</span>}</Show>
-      </button>
-    </span>
+    <Show when={reading() || props.compact}>
+      <Popover open={open()} onOpenChange={setOpen} placement="top-end" gutter={8}>
+        <Popover.Trigger
+          class={props.compact ? "cmp-model cmp-compact cmp-ring" : "cmp-key cmp-ring"}
+          data-high={high() ? "true" : "false"}
+          aria-label={props.compact ? undefined : `Context: ${reading()?.header}${fraction() !== null ? `, ${Math.round(fraction()! * 100)}% used` : ""}`}
+        >
+          <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
+            <circle cx="7" cy="7" r="5.5" fill="none" stroke-width="2" class="cmp-ring-track" />
+            <circle
+              cx="7"
+              cy="7"
+              r="5.5"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-dasharray={`${C * (fraction() ?? 0)} ${C}`}
+              transform="rotate(-90 7 7)"
+            />
+          </svg>
+          <Show when={props.compact}>
+            <span class="cmp-compact-label">{t("native-compact_offer", "Compact")}</span>
+            <Show when={contextUsage()?.tokens}>{(count) => <span class="cmp-model-suffix">{formatTokens(count())}</span>}</Show>
+          </Show>
+        </Popover.Trigger>
+        <Popover.Portal>
+          <Popover.Content class="cmp-popover cmp-usage-card" data-compact={props.compact ? "true" : undefined}>
+            <Show when={reading()}>
+              {(r) => (
+                <>
+                  <div class="cmp-usage-head">
+                    <span class="cmp-usage-title">Context</span>
+                    <span class="cmp-usage-value">{r().header}</span>
+                  </div>
+                  <Show when={r().fraction !== null}>
+                    <div class="cmp-meter" data-high={high() ? "true" : "false"} role="meter" aria-label="Window used" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(r().fraction! * 100)}>
+                      <span style={{ width: `${r().fraction! * 100}%` }} />
+                    </div>
+                    <div class="cmp-usage-head">
+                      <span>Window used</span>
+                      <span class="cmp-usage-value">{Math.round(r().fraction! * 100)}%</span>
+                    </div>
+                    <div class="cmp-usage-head">
+                      <span>Available</span>
+                      <span class="cmp-usage-value">{r().available}</span>
+                    </div>
+                  </Show>
+                </>
+              )}
+            </Show>
+            <Show when={props.compact}>
+              {(offer) => (
+                <div class="cmp-compact-ask">
+                  <span class="cmp-usage-title">{t("native-compact_confirm", "Compact this chat?")}</span>
+                  <p>{t("native-compact_confirm_detail", "Claude no longer has it cached, so your next message would read all of it again. Compacting keeps a summary instead, and uses some of your plan. Your messages stay here.")}</p>
+                  <button type="button" class="btn" data-variant="primary" data-size="sm" disabled={offer().blocked} onClick={() => (setOpen(false), offer().run())}>
+                    {t("native-compact_offer", "Compact")}
+                  </button>
+                </div>
+              )}
+            </Show>
+          </Popover.Content>
+        </Popover.Portal>
+      </Popover>
+    </Show>
   );
 }
 

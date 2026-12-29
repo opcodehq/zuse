@@ -12,7 +12,7 @@ import { catalog, draftSpace, resolve, selectedChat, setCatalog, spaceName } fro
 import { canonicalText, readableDraft } from "./completion";
 import { useCompactOffer } from "./compactIdle";
 import "./composer.css";
-import { AccessPicker, AddMenu, CompactPill, ContextRing, PlanChip, PluginsButton, SendKey, type SendMode } from "./Controls";
+import { AccessPicker, AddMenu, ContextRing, PlanChip, PluginsButton, SendKey, type SendMode } from "./Controls";
 import { composer, draftFor, fail, focusComposer, setDraft, snapshotDraft, clearDraft } from "./drafts";
 import { Editor, type EditorApi } from "./Editor";
 import { composerFlash, ComposerList, composerList, listKeyDown, mac, searchHistory, showFlash, StashButton, stashDraft, stashKeys } from "./Lists";
@@ -347,9 +347,7 @@ function Live() {
               </Show>
               <div class="cmp-toolbar-end">
                 <Show when={!cloudTarget() && !slim()}>
-                  <Show when={compactOffered() && mode() === "send"} fallback={<ContextRing />}>
-                    <CompactPill disabled={blocked()} onCompact={() => void compactChat()} />
-                  </Show>
+                  <ContextRing compact={compactOffered() && mode() === "send" ? { blocked: blocked(), run: () => void compactChat() } : undefined} />
                 </Show>
                 <SendKey
                   mode={mode()}

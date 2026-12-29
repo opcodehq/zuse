@@ -1517,4 +1517,6 @@ native-compact_idle_before_expiry_detail = 캐시가 만료되기 직전에 Zuse
 
 native-compact_offer = 압축
 
-native-compact_offer_detail = 이 채팅은 더 이상 Claude의 캐시에 없습니다. 요약으로 압축하면 다음 메시지부터 요금제 사용량이 줄어듭니다.
+native-compact_confirm = 이 채팅을 압축할까요?
+
+native-compact_confirm_detail = Claude의 캐시에 없어서 다음 메시지에서 전체를 다시 읽어야 합니다. 압축하면 Claude는 요약만 유지하며, 요금제 사용량을 조금 씁니다. 메시지는 여기에 그대로 남습니다.

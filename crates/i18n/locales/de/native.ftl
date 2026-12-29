@@ -1519,4 +1519,6 @@ native-compact_idle_before_expiry_detail = Zuse komprimiert einen ruhenden Chat 
 
 native-compact_offer = Komprimieren
 
-native-compact_offer_detail = Claude hat diesen Chat nicht mehr im Cache. Komprimiere ihn zu einer Zusammenfassung, damit deine nächsten Nachrichten weniger von deinem Tarif verbrauchen.
+native-compact_confirm = Diesen Chat komprimieren?
+
+native-compact_confirm_detail = Claude hat ihn nicht mehr im Cache und müsste ihn bei deiner nächsten Nachricht ganz neu lesen. Beim Komprimieren behält Claude nur eine Zusammenfassung, was etwas von deinem Tarif verbraucht. Deine Nachrichten bleiben hier.

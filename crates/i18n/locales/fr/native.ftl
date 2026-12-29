@@ -1519,4 +1519,6 @@ native-compact_idle_before_expiry_detail = Zuse compacte une discussion inactive
 
 native-compact_offer = Compacter
 
-native-compact_offer_detail = Claude n'a plus cette discussion en cache. Compactez-la en un résumé pour que vos prochains messages consomment moins de votre forfait.
+native-compact_confirm = Compacter cette discussion ?
+
+native-compact_confirm_detail = Claude ne l'a plus en cache et devrait la relire entièrement à votre prochain message. La compacter n'en garde qu'un résumé et consomme un peu de votre forfait. Vos messages restent ici.

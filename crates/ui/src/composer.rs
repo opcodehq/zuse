@@ -14,7 +14,6 @@ use zuse_i18n::messages as msg;
 mod add_menu;
 mod archive;
 mod background_tray;
-mod compact_idle;
 pub(crate) mod file_preview;
 mod pasted_keys;
 mod permission_inspector;
@@ -7818,6 +7817,13 @@ impl Composer {
             },
         )
         .detach();
+        cx.subscribe(
+            &account_usage,
+            |this: &mut Self, _, _: &crate::account_usage::CompactChat, cx| {
+                this.send_reply("/compact".into(), cx);
+            },
+        )
+        .detach();
         // The footer toolbar (checkout kind + ref picker) is rendered INLINE
         // by the composer from picker state — a pickers-side notify (refs
         // loaded, popover toggled, pick made) must repaint the composer too.
@@ -15329,7 +15335,6 @@ impl Render for Composer {
             }
         });
 
-        let context_ring = self.render_context_ring(mode, cx);
         let send_button = self.render_send_button(mode, cx);
         // The usage ring follows the session's harness and device; side
         // chats borrow their parent's usage, so they show none.
@@ -15347,8 +15352,14 @@ impl Render for Composer {
                 .filter(|device| state.local_device_id.as_ref() != Some(device))
         };
         let side_chat = self.side_chat;
+        let compact =
+            (!side_chat && mode == SendButtonMode::Send && self.state.read(cx).compact_offered())
+                .then(|| crate::account_usage::CompactOffer {
+                    blocked: self.send_blocked(cx),
+                });
         self.account_usage.update(cx, |usage, cx| {
             usage.set_visible(!side_chat, cx);
+            usage.offer_compact(compact, cx);
             usage.track(harness, selected_account_id, target, cx);
         });
         let (voice_t, voice_frame) = self.update_voice(window, cx);
@@ -15777,7 +15788,7 @@ impl Render for Composer {
                                         .when(voice_t > 0.0, |el| {
                                             el.max_w(px(36.0 * beneath_voice)).overflow_hidden()
                                         })
-                                        .child(context_ring),
+                                        .child(self.account_usage.clone()),
                                 )
                                 .child(model_picker.opacity(beneath_voice * reveal))
                             })

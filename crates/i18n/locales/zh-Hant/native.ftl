@@ -1517,4 +1517,6 @@ native-compact_idle_before_expiry_detail = Zuse 會在快取即將過期時壓�
 
 native-compact_offer = 壓縮
 
-native-compact_offer_detail = Claude 已不再快取此聊天。將它壓縮為摘要，之後的訊息會少用一些方案額度。
+native-compact_confirm = 壓縮此聊天？
+
+native-compact_confirm_detail = Claude 已不再快取它，下一則訊息會重新讀取全部內容。壓縮後 Claude 只保留摘要，並會使用一些方案額度。你的訊息仍會留在這裡。

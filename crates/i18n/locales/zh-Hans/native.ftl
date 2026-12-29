@@ -1517,4 +1517,6 @@ native-compact_idle_before_expiry_detail = Zuse 会在缓存即将过期时压�
 
 native-compact_offer = 压缩
 
-native-compact_offer_detail = Claude 已不再缓存此聊天。将它压缩为摘要，之后的消息会少用一些套餐额度。
+native-compact_confirm = 压缩此聊天？
+
+native-compact_confirm_detail = Claude 已不再缓存它，下一条消息会重新读取全部内容。压缩后 Claude 只保留摘要，并会使用一些套餐额度。你的消息仍会留在这里。

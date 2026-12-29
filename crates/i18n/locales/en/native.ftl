@@ -1180,5 +1180,8 @@ native-compact_idle_before_expiry_detail = Zuse compacts an idle chat shortly be
 # Context: Button in the message box, beside the context ring: replaces the long chat by a summary for the agent.
 native-compact_offer = Compact
 
-# Context: Tooltip of the Compact button in the message box.
-native-compact_offer_detail = Claude no longer has this chat cached. Compact it to a summary, so your next messages use less of your plan.
+# Context: Asks before a long chat is replaced by a summary, in the card of the Compact button.
+native-compact_confirm = Compact this chat?
+
+# Context: What compacting does, under "Compact this chat?".
+native-compact_confirm_detail = Claude no longer has it cached, so your next message would read all of it again. Compacting keeps a summary instead, and uses some of your plan. Your messages stay here.

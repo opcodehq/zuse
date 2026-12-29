@@ -1517,4 +1517,6 @@ native-compact_idle_before_expiry_detail = キャッシュの期限が切れる�
 
 native-compact_offer = 圧縮
 
-native-compact_offer_detail = このチャットは Claude のキャッシュに残っていません。要約に圧縮すると、次のメッセージからプランの使用量が減ります。
+native-compact_confirm = このチャットを圧縮しますか？
+
+native-compact_confirm_detail = Claude のキャッシュに残っていないため、次のメッセージで全体を読み直すことになります。圧縮すると Claude は要約だけを保持し、プランの使用量を少し消費します。メッセージはここに残ります。
