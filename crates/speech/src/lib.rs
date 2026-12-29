@@ -147,7 +147,7 @@ impl Speech {
                 size: Some(model.size),
             })
             .collect();
-        let words = Some(words::load(&folder.join(WORDS)));
+        let words = words::load(&folder.join(WORDS));
         Self(Arc::new(Inner {
             program,
             folder,
@@ -170,7 +170,10 @@ impl Speech {
     pub fn change_words(&self, change: &ChangeDictationWords) -> Result<(), SpeechError> {
         let mut outcome = Ok(());
         self.0.options.send_if_modified(|options| {
-            let known = options.words.as_deref().unwrap_or_default();
+            let Some(known) = options.words.as_deref() else {
+                outcome = Err(SpeechError::WordNotSaved);
+                return false;
+            };
             let changed = match change {
                 ChangeDictationWords::Save(word) => words::with(known, word),
                 ChangeDictationWords::Remove(write) => Ok(words::without(known, write)),
@@ -217,9 +220,8 @@ impl Speech {
             let work = async {
                 match &model {
                     Some(model) => speech.fetch(model).await,
-                    // The system fetches its own model when it first listens.
                     None => speech
-                        .warm_now(source)
+                        .install(source)
                         .await
                         .map_err(|_| DownloadProblem::Other),
                 }
@@ -314,14 +316,18 @@ impl Speech {
         if self.readiness(source)? != Readiness::Ready {
             return Err(SpeechError::NotDownloaded);
         }
-        in_time(self.warm_now(source)).await
-    }
-
-    async fn warm_now(&self, source: Source) -> Result<(), SpeechError> {
         let mut slot = self.0.worker.lock().await;
-        *slot = Some(self.worker(slot.take(), source).await?);
+        *slot = Some(in_time(self.worker(slot.take(), source)).await?);
         self.used();
         Ok(())
+    }
+
+    /// The system fetches its own model when a recognizer first asks for it.
+    /// That can take long, so this one doesn't stand in the way of phrases
+    /// another source hears.
+    async fn install(&self, source: Source) -> Result<(), SpeechError> {
+        let recognizer = self.recognizer(source)?;
+        Worker::start(&self.0.program, recognizer).await.map(drop)
     }
 
     /// The words in a phrase of 16 kHz mono PCM16. Dropping the future stops

@@ -67,7 +67,8 @@ export function wav(samples: Float32Array): Uint8Array {
 
 /** Scripts that write no spaces between words. The desktop's rule is in crates/voice/src/spacing.rs. */
 const UNSPACED = String.raw`\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}`;
-const ENDS_WORD = new RegExp(String.raw`(?![${UNSPACED}])[\p{L}\p{M}\p{N}.,;:!?)\]،؛؟]$`, "u");
+/** A straight quote closes when something stands before it. */
+const ENDS_WORD = new RegExp(String.raw`(?:(?![${UNSPACED}])[\p{L}\p{M}\p{N}.,;:!?)\]،؛؟”’»]|[^\s(\[]["'])$`, "u");
 const STARTS_WORD = new RegExp(String.raw`^(?![${UNSPACED}])[\p{L}\p{N}(\[“¿¡]`, "u");
 
 /** Puts words at the caret, with a space where two words would touch. */

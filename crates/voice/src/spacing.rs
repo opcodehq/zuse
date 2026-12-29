@@ -1,11 +1,20 @@
 //! Joining spoken words with the text around them.
+use unicode_normalization::char::is_combining_mark;
 
 /// Whether two pieces of text need a space between them. Chinese, Japanese,
 /// Thai, Lao, Khmer and Burmese write none.
 pub fn need_space(before: &str, after: &str) -> bool {
-    let ends = |c: char| spaced(c) || ".,;:!?)]،؛؟".contains(c);
+    let mut back = before.chars().rev().filter(|c| !is_combining_mark(*c));
+    let ends = match back.next() {
+        // A straight quote closes when something stands before it.
+        Some('"' | '\'') => back
+            .next()
+            .is_some_and(|c| !c.is_whitespace() && !"([".contains(c)),
+        Some(c) => spaced(c) || ".,;:!?)]،؛؟”’»".contains(c),
+        None => false,
+    };
     let starts = |c: char| spaced(c) || "([“¿¡".contains(c);
-    before.chars().next_back().is_some_and(ends) && after.chars().next().is_some_and(starts)
+    ends && after.chars().next().is_some_and(starts)
 }
 
 fn spaced(c: char) -> bool {
@@ -28,6 +37,9 @@ mod tests {
         for (before, after) in [
             ("Please", "open it"),
             ("Done.", "Open it"),
+            ("Say \"hello\"", "next"),
+            ("said.”", "Next"),
+            ("cafe\u{301}", "please"),
             ("Привет", "мир"),
             ("파일을", "열어"),
             ("مرحبا", "بالعالم"),
@@ -38,6 +50,7 @@ mod tests {
             ("", "Open it"),
             ("Please ", "open it"),
             ("(", "see"),
+            ("Say \"", "hello"),
             ("the file", ", then"),
             ("確認", "してください"),
             ("สวัสดี", "ครับ"),

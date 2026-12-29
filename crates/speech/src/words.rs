@@ -9,16 +9,20 @@ const MOST_HEARD: usize = 8;
 /// In characters. Names are short; a sentence here is a mistake.
 const LONGEST: usize = 60;
 
-pub(crate) fn load(file: &Path) -> Vec<DictationWord> {
-    let saved = match std::fs::read(file) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map_err(std::io::Error::from),
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(Vec::new()),
+/// `None` when there may be words that can't be read now. Saving a list then
+/// would lose them.
+pub(crate) fn load(file: &Path) -> Option<Vec<DictationWord>> {
+    let read = match std::fs::read(file) {
+        Ok(bytes) => match serde_json::from_slice(&bytes) {
+            Ok(words) => return Some(words),
+            // Someone edited it. It stays beside the new list for repair.
+            Err(_) => std::fs::rename(file, file.with_extension("damaged.json")),
+        },
+        Err(error) if error.kind() == ErrorKind::NotFound => return Some(Vec::new()),
         Err(error) => Err(error),
     };
-    saved.unwrap_or_else(|error| {
-        tracing::warn!(kind = ?error.kind(), "dictation words could not be read");
-        Vec::new()
-    })
+    tracing::warn!(moved = read.is_ok(), "dictation words could not be read");
+    read.ok().map(|()| Vec::new())
 }
 
 pub(crate) fn store(file: &Path, words: &[DictationWord]) -> Result<(), SpeechError> {
@@ -132,14 +136,21 @@ mod tests {
     }
 
     #[test]
-    fn the_list_survives_a_restart_and_a_damaged_file_reads_as_empty() {
+    fn the_list_survives_a_restart_and_nothing_unreadable_is_lost() {
         let folder = tempfile::tempdir().unwrap();
         let file = folder.path().join("speech").join("words.json");
-        assert!(load(&file).is_empty());
+        assert_eq!(load(&file), Some(Vec::new()));
         let list = [word("Zoë", &["Zoey"])];
         store(&file, &list).unwrap();
-        assert_eq!(load(&file), list);
-        std::fs::write(&file, "{").unwrap();
-        assert!(load(&file).is_empty());
+        assert_eq!(load(&file).unwrap(), list);
+
+        std::fs::write(&file, "[{").unwrap();
+        assert_eq!(load(&file), Some(Vec::new()));
+        let kept = std::fs::read_to_string(file.with_extension("damaged.json"));
+        assert_eq!(kept.unwrap(), "[{");
+
+        // Something is there, but it can't be read.
+        std::fs::create_dir(&file).unwrap();
+        assert_eq!(load(&file), None);
     }
 }
