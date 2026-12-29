@@ -333,10 +333,24 @@ impl GitHubCli {
         }
     }
 
-    /// Merge its base into a pull request on GitHub. Rewrites nothing.
-    pub(super) async fn flow_update_branch(&self, url: &str) -> Result<Option<String>> {
-        let args = ["pr", "update-branch", url].map(str::to_owned).to_vec();
-        self.flow_command(args).await
+    /// Merge its base into a pull request on GitHub, unless its branch is no
+    /// longer at `head`. Rewrites nothing. `gh pr update-branch` does the same
+    /// but is missing from the `gh` that Ubuntu 24.04 ships.
+    pub(super) async fn flow_update_branch(
+        &self,
+        repository: &str,
+        number: u64,
+        head: &str,
+    ) -> Result<Option<String>> {
+        self.flow_command(vec![
+            "api".into(),
+            "--method".into(),
+            "PUT".into(),
+            format!("repos/{repository}/pulls/{number}/update-branch"),
+            "-f".into(),
+            format!("expected_head_sha={head}"),
+        ])
+        .await
     }
 
     pub(super) async fn flow_merge(

@@ -760,9 +760,17 @@ impl PullRequestWork {
         }) {
             return Ok(Next::Finished);
         }
-        let refused = self.inner.github.flow_update_branch(&entry.view.url).await;
+        let refused = self
+            .inner
+            .github
+            .flow_update_branch(&entry.view.repository, entry.view.number, &entry.head)
+            .await;
         match refused {
             Ok(None) => Ok(Next::Hold(SOON)),
+            Ok(Some(reason)) if moved(&reason) => {
+                self.update(entry, |saved| saved.updating = None);
+                Ok(Next::Hold(SOON))
+            }
             Ok(Some(reason)) if unanswered(&reason) => {
                 self.update(entry, |saved| saved.updating = None);
                 Err(other(reason))

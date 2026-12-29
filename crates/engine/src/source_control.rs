@@ -3003,7 +3003,8 @@ pub(crate) fn validated_pull_request_url(raw: &str) -> Result<String, ChangeRequ
 }
 
 /// GitHub's reason for refusing a write, as one readable line: the CLI's
-/// last non-empty stderr line, without its "X " / "! " status glyphs.
+/// last non-empty stderr line, without its "X " / "! " status glyphs or the
+/// "gh: " that `gh api` starts it with.
 fn github_refusal(stderr: &[u8]) -> String {
     let text = String::from_utf8_lossy(stderr);
     let line = text
@@ -3014,6 +3015,7 @@ fn github_refusal(stderr: &[u8]) -> String {
     // gh marks failures with an "X " (or "!", "✗") status prefix.
     let line = line
         .strip_prefix("X ")
+        .or_else(|| line.strip_prefix("gh: "))
         .unwrap_or(line)
         .trim_start_matches(|c: char| !c.is_alphanumeric())
         .chars()
@@ -3029,8 +3031,12 @@ fn github_refusal(stderr: &[u8]) -> String {
 
 fn classify_github_failure(stderr: &[u8]) -> ChangeRequestError {
     let stderr = String::from_utf8_lossy(stderr).to_ascii_lowercase();
-    // An older `gh` rejects `--json` fields it predates.
-    if stderr.contains("unknown json field") {
+    // An older `gh` rejects what it predates. Its usage follows, so the last
+    // line would pass for GitHub's reason.
+    if stderr.contains("unknown json field")
+        || stderr.starts_with("unknown command ")
+        || stderr.starts_with("unknown flag: ")
+    {
         ChangeRequestError::CliOutdated
     } else if stderr.contains("rate limit") || stderr.contains("secondary rate") {
         ChangeRequestError::RateLimited
