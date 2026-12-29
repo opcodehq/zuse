@@ -237,7 +237,7 @@ impl Shell {
             .text_size(crate::typography::text_md())
             .line_height(px(20.))
             .text_color(theme.text)
-            .child(link.prompt.clone());
+            .child(SensitiveText::new(link.prompt.clone()));
         let detail = |mark: AnyElement, name: String| {
             div()
                 .flex()

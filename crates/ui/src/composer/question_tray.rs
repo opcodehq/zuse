@@ -297,7 +297,7 @@ impl Composer {
                     .pb(px(6.))
                     .text_size(px(12.))
                     .text_color(theme.warning)
-                    .child(failure)
+                    .child(SensitiveText::new(failure))
             }))
             .child(footer);
         // Where the tray is drawn: an answer's move starts there.

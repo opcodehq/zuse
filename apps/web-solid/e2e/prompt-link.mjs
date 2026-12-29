@@ -1,5 +1,5 @@
 // Opens prompt links in the hosted app over a stand-in cloud: signed out, as a draft, beside another draft, and refused.
-// Needs the link module (scripts/build-link.mjs). Run: node e2e/prompt-link.mjs [dark|light]   (ZUSE_PREVIEW_OUT sets the folder)
+// Needs the link module (scripts/build-wasm.mjs). Run: node e2e/prompt-link.mjs [dark|light]   (ZUSE_PREVIEW_OUT sets the folder)
 import { createServer } from "vite";
 import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
