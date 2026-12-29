@@ -2,6 +2,7 @@ use super::*;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use futures::StreamExt as _;
 use sha2::{Digest, Sha256};
 use std::path::Path;
 use std::sync::atomic::AtomicUsize;
@@ -46,11 +47,14 @@ async fn serve(State(files): State<Files>, headers: HeaderMap) -> Response {
         Server::Refuses => StatusCode::SERVICE_UNAVAILABLE.into_response(),
         Server::NeverAnswers => std::future::pending().await,
         Server::DropsOnce if request == 0 => {
-            let half = futures::stream::iter([
-                Ok(BODY[..BODY.len() / 2].to_vec()),
-                Err(std::io::Error::other("dropped")),
-            ]);
-            axum::body::Body::from_stream(half).into_response()
+            let half = futures::stream::iter([Ok(BODY[..BODY.len() / 2].to_vec())]);
+            let drop = futures::stream::once(async {
+                // The server only sends the half once the body has no more
+                // to give for now.
+                tokio::task::yield_now().await;
+                Err(std::io::Error::other("dropped"))
+            });
+            axum::body::Body::from_stream(half.chain(drop)).into_response()
         }
         _ if from > 0 => (StatusCode::PARTIAL_CONTENT, BODY[from..].to_vec()).into_response(),
         _ => BODY.to_vec().into_response(),

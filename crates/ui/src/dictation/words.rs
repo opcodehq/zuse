@@ -28,8 +28,8 @@ impl Words {
             input
         };
         Self {
-            write: input(tr(cx, msg::native::dictation_word_write).into(), cx),
-            heard: input(tr(cx, msg::native::dictation_word_heard).into(), cx),
+            write: input(tr(cx, msg::native::dictation_word_write), cx),
+            heard: input(tr(cx, msg::native::dictation_word_heard), cx),
             error: None,
             changing: None,
         }
@@ -85,6 +85,15 @@ impl Words {
             .rounded(px(7.0))
             .bg(wash(0.06))
             .text_size(crate::typography::text_xs())
+            .when(!word.heard.is_empty(), |chip| {
+                chip.child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(theme.text_muted)
+                        .child(format!("{} →", word.heard.join(", "))),
+                )
+            })
             .child(
                 div()
                     .min_w_0()
@@ -92,15 +101,6 @@ impl Words {
                     .text_color(theme.text_strong)
                     .child(word.write.clone()),
             )
-            .when(!word.heard.is_empty(), |chip| {
-                chip.child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_color(theme.text_muted)
-                        .child(word.heard.join(", ")),
-                )
-            })
             .child(
                 div()
                     .id(("dictation-word-remove", ix))
@@ -155,6 +155,11 @@ impl Render for Words {
                     .tab_index(0)
                     .role(gpui::Role::Button)
                     .on_click(cx.listener(|this, _, _, cx| this.add(cx))),
+            )
+            .children(
+                self.error
+                    .clone()
+                    .map(|error| widgets::inline_error(&theme, error).w_full()),
             );
         let chips = (!words.is_empty()).then(|| {
             let chips = words.iter().enumerate();
@@ -177,11 +182,5 @@ impl Render for Words {
             tr(cx, msg::native::dictation_words_about),
         )
         .child(card)
-        .children(self.error.clone().map(|error| {
-            div()
-                .px(px(16.0))
-                .py(px(8.0))
-                .child(widgets::inline_error(&theme, error))
-        }))
     }
 }

@@ -1,5 +1,6 @@
 // Dictation in the web client: setup, a spoken recording through the real speech model, and failures.
 // Usage: ZUSE_SPEECH_MODEL=/path/model.gguf ZUSE_SPEECH_WAV=/path/speech.wav node e2e/dictation.mjs
+// ZUSE_SPEECH_EXPECT is what the text must contain; Tokio, Serde and Postgres are on the word list.
 // (ZUSE_SHOTS=/dir saves screenshots, ZUSE_ASSETS reuses a build, ZUSE_THEME=light). Nothing is downloaded.
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -38,6 +39,10 @@ const openVoice = async () => {
   await page.waitFor(`document.querySelector("#settings-tab-voice")`);
   await page.press("#settings-tab-voice");
 };
+const back = async () => {
+  await E(`[...document.querySelectorAll("button")].find(e => e.textContent.trim() === "Back to app").click()`);
+  await page.waitFor(`document.querySelector("${mic}")`);
+};
 
 try {
   page = await openBrowser(engine.url, {
@@ -48,24 +53,6 @@ try {
   await page.waitFor(`window.__zuse?.state.connection.kind === "connected" && window.__zuse.state.workspaceSynced`);
   await E(`[...document.querySelectorAll("button")].find(e => e.textContent === "Start without a project")?.click()`);
   await page.waitFor(`document.querySelector("${mic}")`);
-
-  await step("speech becomes text at the caret and keeps the draft", async () => {
-    await E(`(() => { document.querySelector(".cmp-input").focus(); return true })()`);
-    await page.type("Please: ");
-    await page.press(mic);
-    await phase("listening");
-    await sleep(Number(process.env.ZUSE_SPEECH_SECONDS ?? 8) * 1000);
-    await shot("listening");
-    const began = Date.now();
-    await page.press(mic);
-    await sleep(120);
-    await shot("transcribing");
-    await phase("idle");
-    const written = await text();
-    if (!written.startsWith("Please: ") || written.length < 20) throw new Error(`unexpected draft: ${written}`);
-    console.log(`\n    ${Date.now() - began} ms: ${written}`);
-    await shot("text");
-  });
 
   await step("a word of the person's own is kept, corrects what sounds like it, and can be removed", async () => {
     const pane = () => E(`document.querySelector(".dct-word-list")?.innerText ?? ""`);
@@ -95,7 +82,27 @@ try {
     await page.waitFor(`document.querySelectorAll(".dct-word").length === 3`);
   });
 
+  await step("speech becomes text at the caret and keeps the draft", async () => {
+    await back();
+    await E(`(() => { document.querySelector(".cmp-input").focus(); return true })()`);
+    await page.type("Please: ");
+    await page.press(mic);
+    await phase("listening");
+    await sleep(Number(process.env.ZUSE_SPEECH_SECONDS ?? 8) * 1000);
+    await shot("listening");
+    const began = Date.now();
+    await page.press(mic);
+    await sleep(120);
+    await shot("transcribing");
+    await phase("idle");
+    const written = await text();
+    if (!written.startsWith("Please: ") || written.length < 20 || !written.includes(process.env.ZUSE_SPEECH_EXPECT ?? "")) throw new Error(`unexpected draft: ${written}`);
+    console.log(`\n    ${Date.now() - began} ms: ${written}`);
+    await shot("text");
+  });
+
   await step("Settings says where the audio goes and removes the model", async () => {
+    await openVoice();
     await page.waitFor(`document.querySelector(".st-pane")?.innerText.includes("Audio goes only to studio")`);
     await shot("settings");
     await page.press(".st-select");
@@ -108,8 +115,7 @@ try {
     await shot("removed");
   });
   await step("without the model, the first press asks before downloading it", async () => {
-    await E(`[...document.querySelectorAll("button")].find(e => e.textContent.trim() === "Back to app").click()`);
-    await page.waitFor(`document.querySelector("${mic}")`);
+    await back();
     await page.press(mic);
     await page.waitFor(`document.querySelector(".dct-setup")?.innerText.includes("Download")`);
     await sleep(300);

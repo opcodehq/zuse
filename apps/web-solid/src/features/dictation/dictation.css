@@ -11,13 +11,14 @@
 .dct-title { margin: 0; font-size: var(--text-sm); line-height: 18px; font-weight: 500; color: var(--text-strong); }
 .dct-text { margin: 0; text-wrap: pretty; font-size: var(--text-xs); line-height: 17px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
 .dct-text[data-problem] { color: var(--danger); }
-.dct-problem { color: var(--danger); }
+.dct-problem, .dct-word-form .dct-word-problem { color: var(--danger); }
 .dct-actions { display: flex; justify-content: flex-end; gap: 6px; }
 .dct-progress { display: flex; flex-direction: column; gap: 6px; font-size: var(--text-xs); line-height: 17px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
 .dct-bar { height: 4px; border-radius: 2px; background: var(--hover); overflow: hidden; }
 .dct-bar > span { display: block; height: 100%; border-radius: 2px; background: var(--accent); }
 form.dct-word-form { margin: 0; }
 .dct-word-form .st-field { flex: 1 1 140px; width: auto; min-width: 0; }
+.dct-word-problem { flex-basis: 100%; margin: 0; }
 ul.dct-word-list { margin: 0; list-style: none; gap: 6px; }
 .dct-word { display: flex; align-items: center; gap: 6px; max-width: 100%; min-height: 26px; padding: 0 3px 0 10px; border-radius: 7px; background: var(--st-wash-1); font-size: var(--text-xs); line-height: 16px; }
 .dct-word-write, .dct-word-heard { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

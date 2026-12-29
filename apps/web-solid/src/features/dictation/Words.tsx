@@ -1,6 +1,6 @@
 // The person's own words: names and terms the connected computer writes their way (crates/ui/src/dictation/words.rs).
 import { t } from "@/features/settings/i18n";
-import { ActionButton, Card, ErrorStrip, Group } from "@/features/settings/widgets";
+import { ActionButton, Card, Group } from "@/features/settings/widgets";
 import { Icon } from "@/ui/Icon";
 import { createSignal, For, Show } from "solid-js";
 import { changeWords, words, type WordChange } from "./sources";
@@ -41,6 +41,7 @@ export function Words() {
               <input ref={first} class="st-field" value={write()} placeholder={writeLabel()} aria-label={writeLabel()} autocomplete="off" spellcheck="false" onInput={event => setWrite(event.currentTarget.value)} />
               <input class="st-field" value={heard()} placeholder={heardLabel()} aria-label={heardLabel()} autocomplete="off" spellcheck="false" onInput={event => setHeard(event.currentTarget.value)} />
               <ActionButton type="submit">{t("common-add", "Add")}</ActionButton>
+              <Show when={error()}>{message => <p class="st-desc dct-word-problem" role="alert">{message()}</p>}</Show>
             </form>
             <Show when={list().length > 0}>
               <ul class="st-row dct-word-list">
@@ -49,8 +50,8 @@ export function Words() {
                     const remove = () => t("native-dictation_word_remove", "Remove { $word }", { word: word.write });
                     return (
                       <li class="dct-word">
+                        <Show when={word.heard?.length}><span class="dct-word-heard">{word.heard!.join(", ")} →</span></Show>
                         <span class="dct-word-write">{word.write}</span>
-                        <Show when={word.heard?.length}><span class="dct-word-heard">{word.heard!.join(", ")}</span></Show>
                         <button type="button" class="st-icon-action" aria-label={remove()} title={remove()} onClick={() => void change({ remove: word.write })}>
                           <Icon name="close" size={10} />
                         </button>
@@ -61,7 +62,6 @@ export function Words() {
               </ul>
             </Show>
           </Card>
-          <Show when={error()}>{message => <ErrorStrip>{message()}</ErrorStrip>}</Show>
         </Group>
       )}
     </Show>

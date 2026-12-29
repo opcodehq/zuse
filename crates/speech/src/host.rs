@@ -69,8 +69,10 @@ pub fn run_blocking() -> Result<()> {
         let mut audio = vec![0; phrase.bytes];
         input.read_exact(&mut audio)?;
         let samples: Vec<f32> = audio
-            .chunks_exact(2)
-            .map(|sample| f32::from(i16::from_le_bytes([sample[0], sample[1]])) / 32_768.0)
+            .as_chunks()
+            .0
+            .iter()
+            .map(|sample| f32::from(i16::from_le_bytes(*sample)) / 32_768.0)
             .collect();
         answer(match recognize(&samples) {
             Ok(text) => Answer::Text(text),
@@ -91,7 +93,7 @@ fn line<T: serde::de::DeserializeOwned>(input: &mut impl BufRead) -> Result<Opti
         .context("Invalid speech request")
 }
 
-type Recognize = Box<dyn FnMut(&[f32]) -> Result<String>>;
+pub(crate) type Recognize = Box<dyn FnMut(&[f32]) -> Result<String>>;
 
 fn open(recognizer: Recognizer) -> Result<Recognize> {
     match recognizer {

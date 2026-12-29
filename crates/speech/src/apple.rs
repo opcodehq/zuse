@@ -11,6 +11,7 @@ pub(crate) struct Preferred {
 #[cfg(target_os = "macos")]
 mod native {
     use super::Preferred;
+    use crate::host::Recognize;
     use anyhow::{Context, Result};
     use std::ffi::{CStr, CString, c_char, c_void};
 
@@ -49,10 +50,7 @@ mod native {
         Some(Preferred { locale, installed })
     }
 
-    pub(crate) fn open(
-        locale: &str,
-        words: Vec<String>,
-    ) -> Result<Box<dyn FnMut(&[f32]) -> Result<String>>> {
+    pub(crate) fn open(locale: &str, words: Vec<String>) -> Result<Recognize> {
         let locale = CString::new(locale)?;
         let words = CString::new(
             crate::vocabulary::hints(words)
@@ -85,9 +83,6 @@ pub(crate) fn preferred() -> Option<Preferred> {
 }
 
 #[cfg(not(target_os = "macos"))]
-pub(crate) fn open(
-    _: &str,
-    _: Vec<String>,
-) -> anyhow::Result<Box<dyn FnMut(&[f32]) -> anyhow::Result<String>>> {
+pub(crate) fn open(_: &str, _: Vec<String>) -> anyhow::Result<crate::host::Recognize> {
     anyhow::bail!("This system has no speech recognition of its own.")
 }

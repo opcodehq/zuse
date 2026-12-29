@@ -327,8 +327,9 @@ impl Speech {
     }
 
     fn recognizer(&self, source: Source) -> Result<Recognizer, SpeechError> {
-        let words = self.0.options.borrow().words.iter().flatten();
-        let words = words.map(|word| word.write.clone()).collect();
+        let options = self.0.options.borrow();
+        let own = options.words.iter().flatten();
+        let words = own.map(|word| word.write.clone()).collect();
         if source == Source::System {
             let locale = self
                 .0
