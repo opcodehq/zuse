@@ -20,21 +20,22 @@ const USUAL_WIDTH: f32 = 8.43;
 const LONG_WIDTH: usize = 40;
 const MAX_WIDTH: f32 = 255.0;
 
-/// What a sheet says about a column, and how long the texts and numbers seen
-/// in it are.
+/// What a sheet says about a column, and how long the numbers seen in it are.
 #[derive(Clone, Default)]
 struct Look {
     hidden: bool,
     width: Option<f32>,
-    longest: usize,
     longest_number: usize,
 }
 
 impl Look {
     /// Wide enough for every number, since part of one reads as another.
     fn width(&self) -> f32 {
-        let given = self.width.unwrap_or(USUAL_WIDTH.max(self.longest as f32));
-        given.max(self.longest_number as f32)
+        if self.hidden {
+            return 0.0;
+        }
+        let width = self.width.unwrap_or(USUAL_WIDTH);
+        width.max(self.longest_number as f32)
     }
 }
 
@@ -127,13 +128,12 @@ impl<'a> Grid<'a> {
             if look.hidden {
                 continue;
             }
-            let length = text.chars().take(LONG_WIDTH).count();
-            look.longest = look.longest.max(length);
             if align == Align::Right {
-                look.longest_number = look.longest_number.max(length);
+                look.longest_number = look.longest_number.max(length(&text));
             }
             cells.push(Cell {
                 column,
+                span: 1,
                 text,
                 align: style.and_then(|style| style.align).unwrap_or(align),
             });
@@ -141,6 +141,21 @@ impl<'a> Grid<'a> {
         cells.sort_by_key(|cell| cell.column);
         cells.dedup_by_key(|cell| cell.column);
         cells
+    }
+
+    /// Reads a `mergeCell`, which makes one cell out of a range. They come
+    /// after the rows.
+    pub fn merge(&mut self, merged: &Element) {
+        let Some((row, first, last)) = merged.attr("ref").and_then(range) else {
+            return;
+        };
+        let Ok(row) = self.rows.binary_search_by_key(&row, |row| row.number) else {
+            return;
+        };
+        let cells = &mut self.rows[row].cells;
+        if let Ok(cell) = cells.binary_search_by_key(&first, |cell| cell.column) {
+            cells[cell].span = last.saturating_sub(first) + 1;
+        }
     }
 
     pub fn finish(mut self) -> Sheet {
@@ -151,16 +166,19 @@ impl<'a> Grid<'a> {
         let used = last_cells.map(|cell| cell.column + 1).max().unwrap_or(0);
         let mut columns = Vec::new();
         let mut places = Vec::new();
-        for (index, look) in self.looks.iter().take(used).enumerate() {
+        for ((index, look), width) in self.looks.iter().enumerate().zip(self.widths(used)) {
             places.push(columns.len());
             if !look.hidden {
                 columns.push(Column {
                     name: column_name(index),
-                    width: look.width(),
+                    width,
                 });
             }
         }
+        places.push(columns.len());
         for cell in self.rows.iter_mut().flat_map(|row| &mut row.cells) {
+            let end = (cell.column + cell.span).min(used);
+            cell.span = places[end] - places[cell.column];
             cell.column = places[cell.column];
         }
         Sheet {
@@ -169,6 +187,43 @@ impl<'a> Grid<'a> {
             truncated: self.truncated,
         }
     }
+
+    /// How wide the columns up to `used` are. One without a width of its own
+    /// is made wide enough for its texts.
+    fn widths(&self, used: usize) -> Vec<f32> {
+        let mut widths: Vec<f32> = self.looks[..used].iter().map(Look::width).collect();
+        // Titles run on over more columns, whose widths have to be known.
+        for titles in [false, true] {
+            for row in &self.rows {
+                for cell in &row.cells {
+                    let start = cell.column + 1;
+                    let end = if row.cells.len() == 1 && cell.align == Align::Left {
+                        used
+                    } else {
+                        (cell.column + cell.span).min(used)
+                    };
+                    if (end > start) == titles && self.looks[cell.column].width.is_none() {
+                        let room: f32 = widths[start..end].iter().sum();
+                        let own = &mut widths[cell.column];
+                        *own = own.max(length(&cell.text) as f32 - room);
+                    }
+                }
+            }
+        }
+        widths
+    }
+}
+
+/// The row a range such as `A1:C2` starts in, and its first and last column.
+fn range(range: &str) -> Option<(usize, usize, usize)> {
+    let (first, last) = range.split_once(':')?;
+    let row = first.trim_start_matches(|letter: char| letter.is_ascii_alphabetic());
+    Some((row.parse().ok()?, column_index(first)?, column_index(last)?))
+}
+
+/// How long a text is, as far as that makes its column wider.
+fn length(text: &str) -> usize {
+    text.chars().take(LONG_WIDTH).count()
 }
 
 /// What a cell shows, or `None` when it is empty, and the side that such a

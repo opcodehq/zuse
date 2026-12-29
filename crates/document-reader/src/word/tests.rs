@@ -14,6 +14,16 @@ const STYLES: &str = r#"<w:styles>
         <w:basedOn w:val="Chapter"/></w:style>
     <w:style w:type="paragraph" w:styleId="ListBullet"><w:name w:val="List Bullet"/>
         <w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr></w:style>
+    <w:style w:type="paragraph" w:styleId="ListBullet2"><w:name w:val="List Bullet 2"/>
+        <w:pPr><w:numPr><w:numId w:val="4"/></w:numPr></w:pPr></w:style>
+    <w:style w:type="paragraph" w:styleId="ListNumber3"><w:name w:val="List Number 3"/>
+        <w:pPr><w:numPr><w:numId w:val="2"/></w:numPr></w:pPr></w:style>
+    <w:style w:type="paragraph" w:styleId="ListNumber2"><w:name w:val="List Number 2"/>
+        <w:basedOn w:val="ListNumber3"/></w:style>
+    <w:style w:type="paragraph" w:styleId="ListNumber"><w:name w:val="List Number"/>
+        <w:basedOn w:val="ListNumber2"/></w:style>
+    <w:style w:type="paragraph" w:styleId="Remark"><w:name w:val="Remark"/>
+        <w:basedOn w:val="ListBullet2"/></w:style>
     <w:style w:type="character" w:styleId="Strong"><w:name w:val="Strong"/>
         <w:rPr><w:b/></w:rPr></w:style>
     <w:style w:type="paragraph" w:styleId="A"><w:name w:val="A"/><w:basedOn w:val="B"/></w:style>
@@ -34,6 +44,7 @@ const NUMBERING: &str = r#"<w:numbering>
     </w:abstractNum>
     <w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>
     <w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num>
+    <w:num w:numId="4"><w:abstractNumId w:val="0"/></w:num>
     <w:num w:numId="3"><w:abstractNumId w:val="1"/>
         <w:lvlOverride w:ilvl="0"><w:startOverride w:val="7"/></w:lvlOverride></w:num>
 </w:numbering>"#;
@@ -261,6 +272,37 @@ fn lists_nest_and_count_like_word() {
             "8. eight",
             "no list",
             "unknown list",
+        ],
+    );
+}
+
+#[test]
+fn list_styles_nest_by_their_name() {
+    let styled =
+        |style: &str, text: &str| paragraph(&format!(r#"<w:pStyle w:val="{style}"/>"#), text);
+    let body = [
+        styled("ListBullet", "one"),
+        styled("ListBullet2", "deeper"),
+        styled("Remark", "based on it"),
+        styled("ListNumber3", "deepest"),
+        styled("ListNumber2", "based on a deeper one"),
+        styled("ListNumber", "based on both"),
+        styled("ListBullet", "two"),
+        paragraph("", "between"),
+        styled("ListBullet2", "nothing above it"),
+    ];
+    check(
+        &body.concat(),
+        &[
+            "- one",
+            "  - deeper",
+            "  - based on it",
+            "    1. deepest",
+            "  2. based on a deeper one",
+            "3. based on both",
+            "- two",
+            "between",
+            "- nothing above it",
         ],
     );
 }
