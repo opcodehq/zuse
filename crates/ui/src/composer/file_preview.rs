@@ -52,7 +52,7 @@ fn preview_contents(name: &str, bytes: &Arc<Vec<u8>>, index: usize) -> PreviewRe
 impl Composer {
     pub(super) fn open_file_preview(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(att) = self
-            .staged()
+            .attached(cx)
             .iter()
             .find(|att| att.id == id && att.image().is_none())
         else {
@@ -99,7 +99,7 @@ impl Composer {
             let _ = this.update(cx, |this, cx| {
                 if this.file_preview_generation != generation
                     || this.current_key != key
-                    || !this.staged().iter().any(|att| att.id == id)
+                    || !this.attached(cx).iter().any(|att| att.id == id)
                     || this.file_preview.is_none()
                 {
                     return;
@@ -183,6 +183,50 @@ impl Composer {
         self.file_preview = None;
         window.focus(&self.input.focus_handle(cx), cx);
         cx.notify();
+    }
+
+    /// What is open full size over the window: a file's contents or a
+    /// picture.
+    pub(super) fn render_open_preview(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if let Some(preview) = self.file_preview.clone() {
+            if std::mem::take(&mut self.preview_focus_pending) {
+                window.focus(&self.preview_focus, cx);
+            }
+            return Some(self.render_file_preview(preview, window, cx));
+        }
+
+        let preview = self.preview.clone()?;
+        if std::mem::take(&mut self.preview_focus_pending) {
+            window.focus(&self.preview_focus, cx);
+        }
+        let weak = cx.weak_entity();
+        let nav = self.pdf_gallery(cx);
+        Some(attachments::lightbox_gallery(
+            window,
+            &preview,
+            &self.preview_focus,
+            None,
+            nav,
+            self.pdf_preview.is_some(),
+            move |window, cx| {
+                // Hand focus back to the input so typing (and the next
+                // Escape) lands where it did before the lightbox opened.
+                if let Ok(input_focus) = weak.update(cx, |this, cx| {
+                    this.preview = None;
+                    this.pdf_preview = None;
+                    this.file_preview_generation = this.file_preview_generation.wrapping_add(1);
+                    cx.notify();
+                    this.input.read(cx).focus_handle.clone()
+                }) {
+                    window.focus(&input_focus, cx);
+                }
+            },
+            cx,
+        ))
     }
 
     pub(super) fn render_file_preview(

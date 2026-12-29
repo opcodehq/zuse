@@ -194,6 +194,7 @@ struct NewChatView: View {
         Task { await create() }
       }
     }
+    .composerDrop(enabled: { !creating && intent == nil && !draft.addingFiles }, add: draft.add)
     .newChatSheet(draft) { sheet in
       switch sheet {
       case .add:
@@ -222,19 +223,30 @@ struct NewChatView: View {
   private var models: ModelPicker {
     ModelPicker(
       catalog: catalog, providerID: provider, modelID: model, newChat: true,
-      modelOptions: $modelOptions
+      modelOptions: $modelOptions, logins: workspace.focused?.agentLogins ?? [], account: account,
+      selectAccount: { memory.choices.pick(account: $0.id, for: $0.agent, place: scope ?? "") },
+      refresh: { workspace.focused?.refreshLogins() }
     ) { providerID, modelID in
       provider = providerID
       model = modelID
     }
+  }
+  /// The account last picked here for this agent, unless it was removed from the computer since.
+  private var account: String? {
+    guard let picked = memory.choices.account(for: provider, place: scope ?? "") else { return nil }
+    let removed = workspace.focused?.agentLogins.map { !$0.contains { $0.id == picked } } ?? false
+    return removed ? nil : picked
   }
   private var modelButton: some View {
     HStack(spacing: 0) {
       if loadingCatalog && catalog.isEmpty {
         ProgressView().controlSize(.small).padding(.trailing, 4)
       }
-      models.button { draft.sheet = .model }
-      models.reasoningMenu
+      models.button {
+        draft.sheet = .model
+        models.refresh()
+      }
+      models.reasoningMenu()
     }
     .disabled(intent != nil || creating || catalog.isEmpty)
   }
@@ -469,13 +481,15 @@ struct NewChatView: View {
           worktrees.insert(result, at: 0)
           uncertainBranch = false
         }
+        var options = modelOptions
+        if let account { options[AgentLogin.option] = account }
         let creation = ChatCreation(
           projectID: project, providerID: provider, model: model,
           runtimeMode: runtimeMode, permissionMode: draft.plan ? "plan" : "default",
           freshWorktree: mode == "fresh" && project != CanonicalWorkspace.projectless,
           worktreeID: treeID,
           initialPrompt: draft.text.trimmingCharacters(in: .whitespacesAndNewlines),
-          modelOptions: modelOptions, attachments: files.isEmpty ? nil : files)
+          modelOptions: options, attachments: files.isEmpty ? nil : files)
         try Vault.write(JSONEncoder().encode(creation), key: intentKey)
         intent = creation
       }
@@ -718,6 +732,7 @@ struct NewChatSetupView: View {
           } submit: {
           }
         }
+        .composerDrop(enabled: { !draft.addingFiles }, add: draft.add)
         .newChatSheet(draft) { sheet in
           if sheet == .add { AddToMessageSheet(add: draft.add) }
         }

@@ -113,6 +113,36 @@ final class NativeChatTests: XCTestCase {
       for: NSPredicate(format: "label == %@", "Reasoning: Max"), evaluatedWith: reasoning)
     wait(for: [raised], timeout: 5)
   }
+  /// The model sheet takes the keyboard away, which used to close the composer and the sheet with it.
+  @MainActor func testChoosingAModelWhileWritingKeepsTheComposerOpen() throws {
+    let app = XCUIApplication()
+    app.launchArguments = ["--native-preview", "--conversation-preview", "--focus-composer"]
+    app.launch()
+    let picker = app.buttons["model-picker"].firstMatch
+    XCTAssertTrue(app.buttons["reasoning-picker"].firstMatch.waitForExistence(timeout: 15))
+    let composer = app.textViews["chat-composer"]
+    composer.typeText("Half a thought")
+    picker.tap()
+    let mini = app.buttons["model-sample-fast"].firstMatch
+    XCTAssertTrue(mini.waitForExistence(timeout: 5))
+    // It closed by itself once the keyboard was down.
+    XCTAssertFalse(mini.waitForNonExistence(timeout: 3))
+    capture(app, "model-sheet-while-writing")
+    let work = app.buttons["Work"].firstMatch
+    work.tap()
+    let picked = expectation(for: NSPredicate(format: "selected == true"), evaluatedWith: work)
+    wait(for: [picked], timeout: 5)
+    mini.tap()
+    capture(app, "model-sheet-picked")
+    app.navigationBars["Model"].buttons.firstMatch.tap()
+    XCTAssertTrue(mini.waitForNonExistence(timeout: 5))
+    XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+    XCTAssertTrue(app.descendants(matching: .any)["composer-expanded"].firstMatch.exists)
+    XCTAssertEqual(picker.label, "Current model: GPT-6.1 mini, account Work")
+    composer.typeText(" more")
+    XCTAssertEqual(composer.value as? String, "Half a thought more")
+    capture(app, "writing-goes-on")
+  }
   @MainActor func testSwipingAModelFavoritesIt() throws {
     let app = XCUIApplication()
     app.launchArguments = [

@@ -310,6 +310,7 @@ impl Harness for ClosesLate {
                 prefill: None,
                 multiline: false,
                 multi_select: false,
+                takes_files: false,
             }]);
             let message = controls.steering.recv().await.unwrap();
             say(AgentEvent::Steered {

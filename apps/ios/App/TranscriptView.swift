@@ -183,6 +183,7 @@ struct ChatBottomFade: View {
   private struct TranscriptRow: View, @MainActor Equatable {
     let item: TimelineItem
     let tail: Int?
+    let sessionID: String
     let rpc: RPCClient?
     let respond: ((ChatMessage, String) async throws -> Void)?
     let openChanges: (() -> Void)?
@@ -195,7 +196,7 @@ struct ChatBottomFade: View {
     }
     var body: some View {
       TimelineItemView(
-        item: item, tail: tail, rpc: rpc, respond: respond,
+        item: item, tail: tail, sessionID: sessionID, rpc: rpc, respond: respond,
         resize: TranscriptScroll.resizeInPlace,
         openChanges: openChanges, openFile: openFile)
     }
@@ -363,8 +364,8 @@ struct ChatBottomFade: View {
           }
           ForEach(items) { item in
             TranscriptRow(
-              item: item, tail: tails[item.id], rpc: rpc, respond: respond,
-              openChanges: openChanges, openFile: openFile
+              item: item, tail: tails[item.id], sessionID: sessionID, rpc: rpc,
+              respond: respond, openChanges: openChanges, openFile: openFile
             )
             .equatable()
             // A reply filled in above what the reader scrolled to leaves it in place.
@@ -656,7 +657,7 @@ struct ChatBottomFade: View {
       let item = messages[row]
       cell.set(
         TimelineItemView(
-          item: item, rpc: rpc, respond: respond,
+          item: item, sessionID: sessionID, rpc: rpc, respond: respond,
           resize: { [weak self] change in
             change()
             DispatchQueue.main.async { self?.measure(item.id) }

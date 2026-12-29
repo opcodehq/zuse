@@ -102,10 +102,12 @@ export const [setup, setSetup] = createStore<Setup>(blank());
 // ── Entry and exit ───────────────────────────────────────────────────────
 
 let requestedDevice: string | null = null;
+let requestedClone: string | null = null;
 
-/** Open New project, optionally on another computer. */
-export function openNewProject(deviceId?: string | null) {
+/** Open New project, optionally on another computer or with a repository to clone. */
+export function openNewProject(deviceId?: string | null, clone?: string) {
   requestedDevice = deviceId ?? null;
+  requestedClone = clone ?? null;
   if (view.route.kind === "newProject" && setup.started) startSetup();
   else navigate({ kind: "newProject" });
 }
@@ -113,8 +115,13 @@ export function openNewProject(deviceId?: string | null) {
 export function startSetup() {
   releaseHome();
   const deviceId = requestedDevice ?? state.localDeviceId;
-  requestedDevice = null;
+  const clone = requestedClone;
+  requestedDevice = requestedClone = null;
   setSetup(draft => { Object.assign(draft, { ...blank(), started: true, generation: uuid(), deviceId }); });
+  if (clone) {
+    setMode("clone");
+    setQuery(clone);
+  }
   watchCreations(deviceId);
   queueMicrotask(() => void loadDefaultParent());
 }

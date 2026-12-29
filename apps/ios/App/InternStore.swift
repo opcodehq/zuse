@@ -31,6 +31,10 @@ struct UnconfirmedInternCommand: Identifiable, Equatable {
   private(set) var members: Set<String> = []
   private(set) var chats: [String: InternChatInfo] = [:]
   private(set) var sessionRows: [String: (status: InternRunStatus, updatedAt: Date)] = [:]
+  /// What each chat is doing now, idle ones left out. Changes only when a chat starts, stops or
+  /// needs something, unlike `sessionRows`, so a list can follow it.
+  private(set) var running: [String: InternRunStatus] = [:]
+  @ObservationIgnored private var expiry: Task<Void, Never>?
   /// Commands in flight, by Intern.
   private(set) var busy: [String: String] = [:]
   private(set) var unconfirmed: [String: UnconfirmedInternCommand] = [:]
@@ -148,6 +152,7 @@ struct UnconfirmedInternCommand: Identifiable, Equatable {
     members = []
     chats = [:]
     sessionRows = [:]
+    settleRunning()
     busy = [:]
     failure = [:]
   }
@@ -225,6 +230,23 @@ struct UnconfirmedInternCommand: Identifiable, Equatable {
       next[chat] = (status, updated)
     }
     sessionRows = next
+    settleRunning()
+  }
+  private func settleRunning() {
+    let now = Date()
+    let fresh = sessionRows.compactMapValues { row in
+      row.status != .idle && now.timeIntervalSince(row.updatedAt) < InternRunStatus.staleAfter
+        ? row.status : nil
+    }
+    if fresh != running { running = fresh }
+    expiry?.cancel()
+    guard !fresh.isEmpty else { return }
+    // A host that crashes sends nothing more, so its rows have to run out on their own.
+    expiry = Task { [weak self] in
+      try? await Task.sleep(for: .seconds(InternRunStatus.staleAfter))
+      guard !Task.isCancelled else { return }
+      self?.settleRunning()
+    }
   }
 
   // MARK: Reads
@@ -389,7 +411,9 @@ struct UnconfirmedInternCommand: Identifiable, Equatable {
     }
     /// `--home-preview`: when the sample chats last had a message, so the Chats list can order
     /// and date them. Leaves whether the computer hosts Interns alone.
-    func loadPreviewActivity(_ dates: [String: Date]) {
+    func loadPreviewActivity(_ dates: [String: Date], running: [String: InternRunStatus] = [:]) {
+      for (id, status) in running { sessionRows[id] = (status, .distantFuture) }
+      settleRunning()
       for (id, date) in dates where chats[id] == nil {
         chats[id] = InternChatInfo(archived: false, lastMessageAt: date)
       }
@@ -406,6 +430,7 @@ struct UnconfirmedInternCommand: Identifiable, Equatable {
       members = InternMembership.members(interns)
       self.chats = chats
       sessionRows = running.mapValues { ($0, Date.distantFuture) }
+      settleRunning()
       previewFiles = files
       previewEvents = events
     }

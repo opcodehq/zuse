@@ -34,6 +34,7 @@ fn secrets_filter_split_rotated_escaped_and_operational_input_boundaries() {
         prefill: None,
         approval_prompt: None,
         approval: None,
+        takes_files: false,
     }];
     assert!(secrets.questions(&mut questions));
     assert_eq!(questions[0].options[0], "answer");

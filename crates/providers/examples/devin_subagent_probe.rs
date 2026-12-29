@@ -37,6 +37,7 @@ fn controls(steering: mpsc::Receiver<SteerMessage>) -> RunControls {
                 .map(|q| UserInputAnswer {
                     question_id: q.id.clone(),
                     labels: q.options.first().cloned().into_iter().collect(),
+                    attachments: Vec::new(),
                 })
                 .collect();
             let _ = tx.send(answers);

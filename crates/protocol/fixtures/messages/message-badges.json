@@ -1,0 +1,106 @@
+{
+  "_about": "What a message carries beside its words, in the phone apps: `shown` is the words, `badges` the pills above them. The formats are crates/ui/src/context_items.rs and crates/ui/src/comments.rs.",
+  "typed": {
+    "text": "Fix the build",
+    "shown": "Fix the build",
+    "badges": []
+  },
+  "conflicts": {
+    "text": "<context label=\"PR #7 · Merge conflicts\">\nBase: `main`\nHead: `fix`\n\nDetails\n</context>\n\nRepair it.",
+    "shown": "Repair it.",
+    "badges": [
+      {
+        "label": "PR #7 · Merge conflicts",
+        "body": "Base: `main`  \nHead: `fix`\n\nDetails"
+      }
+    ]
+  },
+  "two-and-no-words": {
+    "text": "<context label=\"Reply to &quot;A &amp; B&quot;\">\none\n</context>\n\n<context label=\"Empty\">\n</context>",
+    "shown": "",
+    "badges": [
+      {
+        "label": "Reply to \"A & B\"",
+        "body": "one"
+      },
+      {
+        "label": "Empty",
+        "body": ""
+      }
+    ]
+  },
+  "code-keeps-its-lines": {
+    "text": "<context label=\"Log\">\n```\na\nb\n```\n</context>\n\nx",
+    "shown": "x",
+    "badges": [
+      {
+        "label": "Log",
+        "body": "```\na\nb\n```"
+      }
+    ]
+  },
+  "an-escaped-tag-stays-inside": {
+    "text": "<context label=\"L\">\na\n<\\/context>\nb\n</context>\n\nx",
+    "shown": "x",
+    "badges": [
+      {
+        "label": "L",
+        "body": "a  \n</context>  \nb"
+      }
+    ]
+  },
+  "quoted-later": {
+    "text": "See <context label=\"L\">\na\n</context>",
+    "shown": "See <context label=\"L\">\na\n</context>",
+    "badges": []
+  },
+  "unfinished": {
+    "text": "<context label=\"L\">\na",
+    "shown": "<context label=\"L\">\na",
+    "badges": []
+  },
+  "a-stray-tag": {
+    "text": "<context label=\">\na",
+    "shown": "<context label=\">\na",
+    "badges": []
+  },
+  "diff-comments": {
+    "text": "Fix these.\n\nComments on the diff (each cites the file and line it belongs to; L = line number in the original file, R = in the changed file):\n- a_b.rs:4 (R): One: (L): two\n  more\n- c.rs:9 (L): Why?",
+    "shown": "Fix these.",
+    "badges": [
+      {
+        "label": "2 comments",
+        "body": "`a_b.rs:4`\n\nOne: (L): two  \nmore\n\n---\n\n`c.rs:9`\n\nWhy?"
+      }
+    ]
+  },
+  "file-comment": {
+    "text": "Fix.\n\nReview comments (each cites the workspace file and line it belongs to):\n- src/a.rs:12: Rename",
+    "shown": "Fix.",
+    "badges": [
+      {
+        "label": "1 comment",
+        "body": "`src/a.rs:12`\n\nRename"
+      }
+    ]
+  },
+  "words-after-the-comments": {
+    "text": "Fix.\n\nReview comments (each cites the workspace file and line it belongs to):\n- a.rs:1: x\nand more",
+    "shown": "Fix.\n\nReview comments (each cites the workspace file and line it belongs to):\n- a.rs:1: x\nand more",
+    "badges": []
+  },
+  "both": {
+    "text": "<context label=\"PR #7 · Review\">\nz\n</context>\n\nFix.\n\nReview comments (each cites the workspace file and line it belongs to):\n- a.rs:1: x",
+    "shown": "Fix.",
+    "badges": [
+      {
+        "label": "PR #7 · Review",
+        "body": "z"
+      },
+      {
+        "label": "1 comment",
+        "body": "`a.rs:1`\n\nx"
+      }
+    ]
+  }
+}

@@ -208,13 +208,6 @@ fun PullRequestUnavailable(
     }
 }
 
-/** A comment or description body: GitHub Markdown, with its HTML turned into Markdown. */
-@Composable
-fun PullRequestMarkdownText(markdown: String) {
-    val cleaned = remember(markdown) { PullRequestMarkdown.clean(markdown) }
-    Markdown(cleaned)
-}
-
 @Composable
 fun PullRequestCheckIcon(outcome: PullRequestCheckOutcome, size: Dp = 15.dp, muted: Boolean = false) {
     val (icon, tint) =

@@ -7,6 +7,76 @@
   enum PreviewConversation {
     static let screenshotPath = "/preview/uploads/0f3a9c1e-composer.png"
 
+    /// Messages from elsewhere and what they carry, for `--badges-preview`.
+    static func badgeEntries() -> [JSONValue] {
+      let start = Int(Date().timeIntervalSince1970 * 1000) - 600_000
+      let conflicts =
+        "<context label=\"PR #370 · Merge conflicts\">\nPull request: https://github.com/northwind/atlas/pull/370\nBase: `main`\n\n- `src/preview.rs` was changed on both sides\n</context>\n\nRepair merge conflicts for PR #370 and run the relevant checks."
+      let comments =
+        "Please fix these.\n\nComments on the diff (each cites the file and line it belongs to; L = line number in the original file, R = in the changed file):\n- src/preview.rs:42 (R): Name this after what it returns.\n- src/preview.rs:57 (L): Why was this removed?"
+      return [
+        entry(
+          "badge-1", "user", at: start,
+          [
+            text(
+              "b1",
+              "[Message from Zuse chat Release notes (b3c91f89). Reply to it with the Zuse `send_message` tool, chat b3c91f89-2267-4861-ad07-a014cddb7c8f.]\n\nThe preview fix is in. Can you check the notes before we ship?"
+            )
+          ]),
+        entry("badge-2", "user", at: start + 60_000, [text("b2", conflicts)]),
+        entry("badge-3", "user", at: start + 120_000, [text("b3", comments)]),
+        entry(
+          "badge-4", "user", at: start + 180_000,
+          [
+            part(
+              "s4", "messageSource",
+              [
+                "source": .object([
+                  "_tag": .string("github"),
+                  "text": .string("It has merge conflicts with its base branch."),
+                  "repository": .string("northwind/atlas"), "number": .number(370),
+                  "url": .string("https://github.com/northwind/atlas/pull/370"),
+                  "event": .string("conflict"),
+                ])
+              ]),
+            text("b4", "Activity on pull request northwind/atlas#370: …"),
+          ]),
+      ]
+    }
+
+    /// A visual, pictures and a page in replies, for `--pictures-preview`.
+    static func pictureEntries() -> [JSONValue] {
+      let start = Int(Date().timeIntervalSince1970 * 1000) - 600_000
+      let page = "\u{E200}visualize\u{E202}{\"path\":\"/preview/latency.html\"}\u{E201}"
+      return [
+        entry(
+          "pictures-1", "user", at: start,
+          [text("p1", "Show me the two layouts, and how latency looks this week.")]),
+        entry(
+          "pictures-2", "assistant", at: start + 2_000, duration: 41_000,
+          [
+            text(
+              "p2",
+              "Here is the wide layout:\n\n![The wide layout](/preview/wide.png)\n\nThe one it replaces, from the web:\n\n![Old layout](https://example.com/old.png)\n\nAnd the week as a page:\n\n\(page)"
+            ),
+            part(
+              "p3", "visual",
+              [
+                "visualId": .string("preview:1"), "path": .string("/preview/v-visual.luau"),
+                "title": .string("Latency this week"),
+              ]),
+            text("p4", "p95 fell on every day but Wednesday."),
+          ]),
+      ]
+    }
+
+    /// The sample page's source.
+    static func page(at path: String) -> String? {
+      guard path == "/preview/latency.html" else { return nil }
+      return
+        "<h2>Requests</h2><p>By the hour, on a sample day.</p><canvas id=\"c\" width=\"640\" height=\"200\" style=\"width:100%\"></canvas><p id=\"net\">Checking…</p><script>zuseCharts.paintColumns(document.getElementById('c').getContext('2d'), 640, 200, 10, [3, 6, 9, 4, 7], [137, 202, 33]); fetch('https://example.com').then(() => net.textContent = 'Reached the network', () => net.textContent = 'No network, as it should be')</script>"
+    }
+
     /// Entries as `WatchDocMessages` sends them. `running` adds a turn still in progress.
     /// `streamed` grows the running reply's text, to simulate a turn streaming in.
     static func entries(now: Date = Date(), running: Bool, streamed: String? = nil) -> [JSONValue] {
@@ -269,11 +339,83 @@
     }
   }
 
+  /// Runs the sample visual in previews, where there is no computer to.
+  @MainActor enum PreviewVisuals {
+    static let host: VisualHost? =
+      ProcessInfo.processInfo.arguments.contains("--pictures-preview") ? Host() : nil
+
+    private final class Host: VisualHost {
+      private var trees: AsyncThrowingStream<JSONValue, Error>.Continuation?
+      private var revision = 0
+      func open(chatID: String, visualID: String) async throws
+        -> AsyncThrowingStream<JSONValue, Error>
+      {
+        let (stream, trees) = AsyncThrowingStream<JSONValue, Error>.makeStream()
+        self.trees = trees
+        revision = 0
+        try send()
+        return stream
+      }
+      func call(_ method: String, _ params: [String: JSONValue]) async throws -> JSONValue {
+        if method == "ControlVisual" {
+          revision += 1
+          try send()
+          return .null
+        }
+        return try JSONValue(json: Data(PreviewVisuals.drawing.utf8))
+      }
+      private func send() throws {
+        trees?.yield(
+          .object([
+            "version": .number(1), "lease": .string("preview"),
+            "revision": .number(Double(revision)),
+            "tree": try JSONValue(json: Data(PreviewVisuals.tree.utf8)),
+          ]))
+      }
+    }
+
+    private static let tree = """
+      {"kind":{"Stack":{"axis":"Vertical","gap":14,"children":[
+        {"kind":{"Text":{"size":"Lg","weight":"Semibold","spans":[{"text":"Latency this week"}]}}},
+        {"kind":{"Text":{"size":"Sm","color":{"token":"Muted"},"spans":[{"text":"Before and "},{"text":"after","weight":"Bold","color":{"token":"Accent"}}]}}},
+        {"kind":{"Tabs":{"options":["Light","Dark"],"value":"Dark","on_change":0}}},
+        {"kind":{"Image":{"asset":"wide.png","alt":"The card","height":140}}},
+        {"kind":{"Stack":{"axis":"Horizontal","gap":16,"justify":"Between","children":[
+          {"kind":{"Stat":{"value":"158 ms","label":"p95 latency","delta":"-8%","tone":{"token":"Success"}}}},
+          {"kind":{"Stat":{"value":"99.95%","label":"uptime"}}}]}}},
+        {"kind":{"Chart":{"kind":"Bar","height":160,"x":["Mon","Tue","Wed","Thu"],"format":{"unit":"ms"},"series":[
+          {"name":"p95","values":[182,175,190,168]},{"name":"p50","values":[92,88,95,84]}]}}},
+        {"kind":{"Chart":{"kind":"Line","height":120,"x":["Mon","Tue","Wed","Thu"],"series":[
+          {"name":"Errors","color":{"token":"Danger"},"values":[4,2,7,1]}]}}},
+        {"kind":{"Slider":{"label":"Window","value":3,"min":1,"max":7,"step":1,"on_change":1}}},
+        {"kind":{"Stack":{"axis":"Horizontal","gap":12,"align":"Center","children":[
+          {"kind":{"Toggle":{"label":"Grid","value":true,"on_change":2}}},
+          {"kind":{"Button":{"label":"Reset","primary":true,"on_click":3}}},
+          {"kind":{"Button":{"label":"Compare","on_click":4}}}]}}},
+        {"kind":"Rule"},
+        {"kind":{"Table":{"columns":[{"label":"Day"},{"label":"p95","align":"End"},{"label":"Change","align":"End"}],"rows":[
+          [{"kind":{"Text":{"spans":[{"text":"Mon"}]}}},{"kind":{"Text":{"spans":[{"text":"182"}]}}},{"kind":{"Text":{"spans":[{"text":"-4%"}]}}}],
+          [{"kind":{"Text":{"spans":[{"text":"Tue"}]}}},{"kind":{"Text":{"spans":[{"text":"175"}]}}},{"kind":{"Text":{"spans":[{"text":"-7%"}]}}}]]}}},
+        {"kind":{"Grid":{"columns":2,"gap":8,"children":[
+          {"kind":{"Text":{"spans":[{"text":"First column"}]}}},{"kind":{"Text":{"spans":[{"text":"Second column"}]}}}]}}},
+        {"kind":{"Canvas":{"height":80,"draw":5}}},
+        {"kind":{"Scene":{}}},
+        {"kind":{"Link":{"label":"Read more","url":"https://example.com"}}}]}}}
+      """
+    private static let drawing = """
+      {"revision":0,"commands":[
+        {"Fill":{"points":[[10,10],[120,10],[120,60],[10,60]],"color":{"token":"Accent","alpha":0.3}}},
+        {"Stroke":{"points":[[10,70],[300,20]],"color":{"token":{"Chart":1}},"width":2,"dash":4}},
+        {"Text":{"x":170,"y":60,"text":"Drawn by the script","align":"Center","baseline":"Center","color":{"token":"Text"}}}]}
+      """
+  }
+
   /// Stand-in pictures for attachments in previews, drawn instead of read from a computer.
   @MainActor enum PreviewImages {
     static func image(for path: String) -> NativeImage? {
       guard path.hasPrefix("/preview/") else { return nil }
-      let renderer = ImageRenderer(content: SampleScreenshot())
+      let renderer = ImageRenderer(
+        content: SampleScreenshot(width: path.contains("wide") ? 640 : 200))
       renderer.scale = 2
       #if os(macOS)
         return renderer.nsImage
@@ -285,6 +427,7 @@
 
   /// A small drawing of a cramped composer, for the sample chat's attachment.
   private struct SampleScreenshot: View {
+    let width: CGFloat
     var body: some View {
       ZStack {
         LinearGradient(
@@ -313,7 +456,7 @@
         }
         .padding(16)
       }
-      .frame(width: 200, height: 200)
+      .frame(width: width, height: 200)
     }
   }
 #endif

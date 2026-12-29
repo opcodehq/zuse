@@ -281,6 +281,7 @@ impl TurnWire {
                             .map(|q| UserInputAnswer {
                                 question_id: q.id,
                                 labels: vec![if answer { "Yes" } else { "No" }.into()],
+                                attachments: Vec::new(),
                             })
                             .collect(),
                     );
@@ -1306,4 +1307,40 @@ fn saved_http_approval_metadata_keeps_inputs_and_drops_only_transport_identity()
             .unwrap()
             .force_prompt
     );
+}
+
+#[test]
+fn files_reach_opencode_with_the_answer_they_belong_to() {
+    let asked = map_questions(&json!({"questions": [
+        {"question": "Which layout?", "options": [{"label": "Grid"}]},
+        {"question": "Which parts?", "options": [{"label": "Head"}], "multiple": true},
+        {"question": "Go on?", "options": [{"label": "Yes"}], "custom": false}
+    ]}));
+    let questions: Vec<_> = asked.iter().map(|(_, question)| question.clone()).collect();
+    let takes: Vec<_> = questions.iter().map(|q| q.takes_files).collect();
+    assert_eq!(
+        takes,
+        [true, true, false],
+        "no words of one's own, no files"
+    );
+    let given = |ix: usize, label: &str, files: &[&str]| UserInputAnswer {
+        question_id: questions[ix].id.clone(),
+        labels: vec![label.into()],
+        attachments: files.iter().map(|&file| file.into()).collect(),
+    };
+    let answers = zuse_protocol::answer_files::for_agent(
+        &questions,
+        &[
+            given(0, "Grid", &["/up/sketch.png"]),
+            given(1, "Head", &["/up/notes.txt"]),
+            given(2, "Yes", &[]),
+        ],
+    );
+    let body = form_answer_body(&asked, &answers);
+    let said: Vec<_> = body["answer"].as_object().unwrap().values().collect();
+    let layout = said[0].as_str().unwrap();
+    assert!(layout.starts_with("Grid\n") && layout.ends_with("- /up/sketch.png"));
+    assert_eq!(said[1][0], "Head");
+    assert!(said[1][1].as_str().unwrap().ends_with("- /up/notes.txt"));
+    assert_eq!(said[2], "Yes");
 }

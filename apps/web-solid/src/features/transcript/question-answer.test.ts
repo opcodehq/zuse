@@ -43,4 +43,8 @@ for (const multiline of [true, false]) {
     assert.deepEqual(answerLabels(one, " \n", [0]), ["Legacy CSV"]);
     assert.deepEqual(canAnswer(one, "", [0]), true);
   });
+
+  test(`${kind}: a file alone is an answer`, () => {
+    for (const question of [one, many, { options: [], multiline }]) assert.deepEqual(canAnswer(question, "", [], 1), true);
+  });
 }

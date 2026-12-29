@@ -99,6 +99,7 @@ mod panel_layout;
 mod panel_menu;
 mod pr_watch;
 mod project_setup;
+pub(crate) mod prompt_links;
 mod pull_request_links;
 mod remote_conversation;
 mod remote_workspaces;
@@ -2833,6 +2834,7 @@ pub struct Shell {
     project_parent_setup: Option<project_setup::ProjectSetup>,
     /// "Choose folder" for a project that isn't on this computer.
     missing_folder: Option<missing_folder::MissingFolder>,
+    prompt_review: Option<prompt_links::PromptReview>,
     /// The New project palette's collapsed-breadcrumbs (`…`) menu.
     project_crumb_menu: popover::Popup<()>,
     command_palette: Option<command_palette::CommandPalette>,
@@ -3395,6 +3397,11 @@ impl Shell {
             },
         )
         .detach();
+        // A prompt link waits for onboarding to close.
+        cx.observe(&onboarding, |this: &mut Self, _, cx| {
+            this.open_pending_prompt_link(cx)
+        })
+        .detach();
 
         // An invitation opened from outside: confirm, then connect.
         cx.subscribe(
@@ -3724,6 +3731,7 @@ impl Shell {
             project_setup: None,
             project_parent_setup: None,
             missing_folder: None,
+            prompt_review: None,
             project_crumb_menu: popover::Popup::default(),
             command_palette: None,
             search_warm: None,
@@ -4092,6 +4100,7 @@ impl Shell {
         if let Some(notice) = state.update(cx, |state, _| state.take_deep_link_notice()) {
             self.show_notice(crate::toast::ToastKind::Info, notice, cx);
         }
+        self.open_pending_prompt_link(cx);
         // Capture knob: the add-space palette needs only the device registry.
         if self.debug_dialog.as_deref() == Some("add-space") && !state.read(cx).devices.is_empty() {
             self.debug_dialog = None;
@@ -4455,6 +4464,7 @@ impl Shell {
         self.add_space = None;
         self.project_setup = None;
         self.missing_folder = None;
+        self.prompt_review = None;
         self.sidebar_session_transfer = None;
         self.pinned_session_drag = None;
         self.cloud_delete_commands.clear();
@@ -8846,6 +8856,7 @@ impl Shell {
             || self.snooze_dialog.is_some()
             || self.missing_folder.is_some()
             || self.bug_report_open()
+            || self.prompt_review.is_some()
             || self
                 .chat(cx)
                 .composer()
@@ -13928,6 +13939,10 @@ impl Shell {
             self.close_bug_report(cx);
             return true;
         }
+        if self.prompt_review.is_some() {
+            self.close_prompt_review(cx);
+            return true;
+        }
         if self
             .chat_menu
             .as_open()
@@ -14183,9 +14198,12 @@ impl Shell {
             && !modifiers.alt
             && !modifiers.platform
         {
-            // The Snooze and folder dialogs are modal but don't trap focus
-            // themselves: consume Tab so it can't walk behind the open dialog.
-            if self.snooze_dialog.is_some() || self.missing_folder.is_some() {
+            // These dialogs are modal but don't trap focus themselves:
+            // consume Tab so it can't walk behind the open dialog.
+            if self.snooze_dialog.is_some()
+                || self.missing_folder.is_some()
+                || self.prompt_review.is_some()
+            {
                 cx.stop_propagation();
                 return;
             }
@@ -14681,6 +14699,7 @@ impl Shell {
 
         overlays.extend(self.render_missing_folder_dialog(viewport, window, cx));
         overlays.extend(self.render_bug_report(viewport, window, cx));
+        overlays.extend(self.render_prompt_review(viewport, window, cx));
         if let Some(update) = self.render_update_prompt(viewport, cx) {
             overlays.push(update);
         }

@@ -183,6 +183,7 @@ fn run_controls() -> (
                         .map(|q| zuse_protocol::UserInputAnswer {
                             question_id: q.id,
                             labels: vec!["Allow once".into()],
+                            attachments: Vec::new(),
                         })
                         .collect(),
                 );
@@ -2307,6 +2308,7 @@ async fn interrupted_intern_command_reaches_authorization_after_native_restart()
         tx.send(vec![zuse_protocol::UserInputAnswer {
             question_id: questions[0].id.clone(),
             labels: vec!["Deny".into()],
+            attachments: Vec::new(),
         }])
         .unwrap();
         rx
@@ -3041,6 +3043,7 @@ async fn a_stop_closes_an_open_question(request: impl Fn(&std::path::Path) -> Ru
         .send(vec![zuse_protocol::UserInputAnswer {
             question_id: questions[0].id.clone(),
             labels: vec!["Left".into()],
+            attachments: Vec::new(),
         }])
         .unwrap();
     assert_eq!(
@@ -3621,6 +3624,7 @@ async fn an_answer_counts_once_and_with_another_model() {
     identity.answers = vec![UserInputAnswer {
         question_id: questions[0].id.clone(),
         labels: vec!["Left".into()],
+        attachments: Vec::new(),
     }];
     request.resume = Some(session_id);
     request.model = Some("chatgpt/next".into());

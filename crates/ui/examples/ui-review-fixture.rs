@@ -7,7 +7,8 @@
 //! ZUSE_REVIEW_PAUSE_MS holds each route before its capture (default 700);
 //! ZUSE_REVIEW_LIVE keeps presenting frames meanwhile, for screen recordings.
 //! Route variants: `main:usage` seeds queued follow-ups and context/plan usage on the
-//! worked conversation; `main:usage-open` also pins the composer's usage card open.
+//! worked conversation; `main:usage-open` also pins the composer's usage card open;
+//! `zuse://…` opens that link.
 use gpui::{AppContext, Bounds, WindowBounds, WindowOptions, px, size};
 use zuse_ui::*;
 
@@ -190,7 +191,10 @@ fn main() -> anyhow::Result<()> {
         cx.spawn(async move |cx| {
             pause(cx, 1500).await;
             for route in routes {
+                let link = route.starts_with("zuse://");
+                if link { state.update(cx, |state, cx| state.open_deep_link(&route, cx)); }
                 let _ = window.update(cx, |shell, window, cx| {
+                    if link { return; }
                     shell.fixture_review_route(&route, cx);
                     if route.ends_with("model-picker-error") { shell.fixture_open_model_picker_error(window, cx); } else if route.ends_with("model-picker") { shell.fixture_open_model_picker(window, cx); } else if route.ends_with("-menu") { shell.fixture_open_menu(&route, window, cx); } else if route.starts_with("panel/") || route.starts_with("main/") { shell.fixture_open_panel(&route, window, cx); } else if let Some(variant) = route.strip_prefix("pr-") { shell.fixture_open_pull_request(variant, window, cx); }
                 });
@@ -211,7 +215,7 @@ fn main() -> anyhow::Result<()> {
                 } else {
                     pause(cx, hold).await;
                 }
-                let name = route.replace('/', "-");
+                let name = if link { "link".into() } else { route.replace('/', "-") };
                 if let Err(error) = capture_frame(window, &output, &name, cx).await {
                     eprintln!("capture {route} failed: {error:#}");
                 }

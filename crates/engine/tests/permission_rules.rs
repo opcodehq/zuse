@@ -87,6 +87,7 @@ impl Harness for Approvals {
                     multi_select: false,
                     prefill: None,
                     multiline: false,
+                    takes_files: false,
                 };
                 let answers = (controls.request_input)(vec![question])
                     .await
@@ -220,6 +221,7 @@ async fn run_in(
                         vec![UserInputAnswer {
                             question_id,
                             labels: vec![pick.unwrap_or("No").into()],
+                            attachments: Vec::new(),
                         }],
                     )
                     .unwrap();
