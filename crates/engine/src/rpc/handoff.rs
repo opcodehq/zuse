@@ -45,6 +45,8 @@ impl EngineRpc {
         messages: &mut [zuse_doc::SessionMessageEntry],
         lenient: bool,
     ) -> Result<std::collections::BTreeMap<String, String>, RpcError> {
+        const WITH_FILES: &str =
+            "Checkpoint handoff does not support chats with attached images or files yet.";
         let refuse = |message: &str| Err(RpcError::Failed(message.to_owned()));
         let mut references = std::collections::BTreeSet::new();
         for entry in messages.iter_mut() {
@@ -84,6 +86,11 @@ impl EngineRpc {
                     }
                 }
                 match part {
+                    MessagePart::Input { answers, .. }
+                        if !lenient && answers.iter().any(|a| !a.attachments.is_empty()) =>
+                    {
+                        return refuse(WITH_FILES);
+                    }
                     MessagePart::Input { resolved, .. } => *resolved = true,
                     // Attached images and files ride the prompt as paths on
                     // this computer; the checkpoint does not carry their bytes.
@@ -92,9 +99,7 @@ impl EngineRpc {
                             && user
                             && text.contains(crate::doc_host::ATTACHMENT_PROMPT_HEADER) =>
                     {
-                        return refuse(
-                            "Checkpoint handoff does not support chats with attached images or files yet.",
-                        );
+                        return refuse(WITH_FILES);
                     }
                     // References to uploads/visuals on this host are not portable.
                     MessagePart::Image { .. } | MessagePart::Visual { .. } => {

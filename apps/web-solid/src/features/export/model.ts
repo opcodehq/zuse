@@ -1,7 +1,7 @@
 // A transcript reduced to what a reader needs. Every export format renders from this one shape.
 import { messageLine } from "@/features/interns/messages";
 import type { MessagePart, SessionMessageEntry } from "@/core/protocol";
-import { callOf, parseAttachments, toolChipContent, userRawText, type ToolCall, type ToolPart } from "@/features/transcript/model";
+import { answersWithFiles, callOf, parseAttachments, toolChipContent, userRawText, type ToolCall, type ToolPart } from "@/features/transcript/model";
 import { imageMime } from "@/ui/imageUrl";
 
 export interface ExportAttachment {
@@ -70,6 +70,7 @@ export function attachmentOf(path: string, name?: string, reported?: string | nu
 }
 
 interface RawQuestion {
+  id?: string;
   header?: string;
   question?: string;
   options?: string[];
@@ -189,10 +190,16 @@ function blocksOf(entry: SessionMessageEntry, outputs: ReadonlyMap<string, strin
         const tool = answerTools.get(part.id);
         const raw = tool ? ((tool.outputRef ? outputs.get(tool.outputRef) : undefined) ?? tool.output ?? "").trim() : "";
         const answers = raw ? parseAnswers(raw, asked as { question: string }[]) : [];
+        const given = answersWithFiles(part);
+        const answerTo = (q: RawQuestion, i: number) => {
+          const own = given.find((answer) => answer.questionId === q.id);
+          return own ? own.text || own.files.map((file) => file.name).join(", ") || null : answers[i] || null;
+        };
         blocks.push({
           kind: "question",
-          items: asked.map((q, i) => ({ header: q.header ?? "", question: q.question!, options: q.options ?? [], answer: answers[i] || null })),
+          items: asked.map((q, i) => ({ header: q.header ?? "", question: q.question!, options: q.options ?? [], answer: answerTo(q, i) })),
         });
+        for (const file of given.flatMap((answer) => answer.files)) blocks.push({ kind: "attachment", attachment: attachmentOf(file.path, file.name) });
         break;
       }
       default:

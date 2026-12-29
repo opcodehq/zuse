@@ -1581,7 +1581,7 @@ impl Composer {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let pdfs: Vec<_> = self
-            .staged()
+            .attached(cx)
             .iter()
             .filter_map(|att| {
                 if !att.name.to_ascii_lowercase().ends_with(".pdf") {
@@ -1606,7 +1606,7 @@ impl Composer {
                     .spawn(async move { crate::attachments::render_pdf_page(bytes, 0, 256.0) })
                     .await;
                 let _ = this.update(cx, |this, cx| {
-                    if !this.staged().iter().any(|att| att.id == id) {
+                    if !this.attached(cx).iter().any(|att| att.id == id) {
                         this.document_thumbnails.remove(&id);
                         return;
                     }
@@ -1622,11 +1622,11 @@ impl Composer {
         // A draft a refused message returned to may hold more than its
         // computer takes: the files past the limit are marked.
         let over = match self.cloud_attachment_limit(cx) {
-            Some(limit) => limit.over(self.staged()),
+            Some(limit) => limit.over(self.attached(cx)),
             None => std::collections::HashSet::new(),
         };
         let tiles: Vec<_> = self
-            .staged()
+            .attached(cx)
             .iter()
             .map(|att| StagedTile {
                 over: over.contains(&att.id),
@@ -3468,8 +3468,9 @@ fn annotation_file_chip(comment: &crate::comments::ReviewComment, theme: &Theme)
 impl Composer {
     /// Seed one tray state over the worked transcript: `offline`, `error`,
     /// `error-open`, `error-danger`, `signin`, `annotations`, `attachments`,
-    /// `todo`, `todo-open`, `queue`, `computers`, `computers-open`, or
-    /// `stack` (several at once).
+    /// `todo`, `todo-open`, `queue`, `question`, `question-files`,
+    /// `question-failed`, `question-answered`, `computers`,
+    /// `computers-open`, or `stack` (several at once).
     pub fn fixture_seed_trays(&mut self, kind: &str, cx: &mut Context<Self>) {
         let usage_limit = "You've hit your usage limit for this plan. Your limit resets at 4:00 PM.\n\nAPI Error: 429 {\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"This request would exceed your account's rate limit. Please try again later.\"}}";
         let failed = "The agent exited unexpectedly (exit status 1).\nstderr: error: could not read config file ~/.config/agent/settings.json: permission denied";
@@ -3494,6 +3495,9 @@ impl Composer {
             "todo" => self.fixture_todo(false, cx),
             "todo-open" => self.fixture_todo(true, cx),
             "queue" => self.fixture_queue(cx),
+            "question" | "question-files" | "question-failed" | "question-answered" => {
+                self.fixture_question(kind, cx)
+            }
             // A lasting computer-request read failure, closed or opened.
             "computers" => self.fixture_seed_computer_read_failure(true),
             "computers-open" => {
@@ -3543,7 +3547,7 @@ impl Composer {
         });
     }
 
-    fn fixture_push_entry(&mut self, parts: Vec<MessagePart>, cx: &mut Context<Self>) {
+    pub(super) fn fixture_push_entry(&mut self, parts: Vec<MessagePart>, cx: &mut Context<Self>) {
         self.state.update(cx, |state, cx| {
             let mut entries = state.transcript.clone();
             let at = entries.last().map_or(0, |entry| entry.created_at) + 1_000;
@@ -3725,8 +3729,14 @@ impl Composer {
     }
 
     fn fixture_attachments(&mut self, cx: &mut Context<Self>) {
+        self.drafts
+            .insert_files(&self.current_key, Self::fixture_pictures());
+        cx.notify();
+    }
+
+    pub(super) fn fixture_pictures() -> Vec<super::StagedAttachment> {
         let colors = [[0x7c, 0xb3, 0x42], [0x3b, 0x82, 0xf6], [0xf5, 0x9e, 0x0b]];
-        let staged: Vec<_> = colors
+        colors
             .iter()
             .enumerate()
             .map(|(ix, base)| {
@@ -3753,9 +3763,7 @@ impl Composer {
                 att.name = format!("screenshot-{}.png", ix + 1);
                 att
             })
-            .collect();
-        self.drafts.insert_files(&self.current_key, staged);
-        cx.notify();
+            .collect()
     }
 }
 

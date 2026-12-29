@@ -15855,6 +15855,7 @@ dependencies = [
  "mlua",
  "naga",
  "serde",
+ "serde_json",
  "thiserror 2.0.20",
 ]
 
@@ -15939,7 +15940,9 @@ version = "0.30.2"
 dependencies = [
  "js-sys",
  "serde_json",
+ "uuid",
  "wasm-bindgen",
+ "zuse-protocol",
  "zuse-remote",
 ]
 

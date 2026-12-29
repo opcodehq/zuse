@@ -78,6 +78,7 @@ async fn main() {
                             zuse_protocol::UserInputAnswer {
                                 question_id: question.id,
                                 labels: vec!["Yes".into()],
+                                attachments: Vec::new(),
                             }
                         })
                         .collect();

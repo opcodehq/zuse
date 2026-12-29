@@ -115,9 +115,22 @@ impl Callbacks {
     ) -> Result<Vec<String>, Error> {
         let id = question.id.clone();
         let reply = (self.input)(vec![question]);
-        tokio::select! {biased;_=context.cancel.cancelled()=>Err(Error::Interrupted),reply=reply=>{
-            reply.map_err(|_| Error::Interrupted)?.into_iter().find(|answer| answer.question_id == id).map(|answer| answer.labels).ok_or(Error::Interrupted)
-        }}
+        let mut answer = tokio::select! {biased;_=context.cancel.cancelled()=>Err(Error::Interrupted),reply=reply=>{
+            reply.map_err(|_| Error::Interrupted)?.into_iter().find(|answer| answer.question_id == id).ok_or(Error::Interrupted)
+        }}?;
+        // The answer names its files; the file tools open only those given here.
+        if !answer.attachments.is_empty() {
+            let files = super::runtime::attachments(&answer.attachments).await;
+            let given = files
+                .map_err(|error| error.to_string())
+                .and_then(|files| self.authorize(&files).map_err(|error| error.to_string()));
+            // What the person said still counts.
+            if let Err(error) = given {
+                let note = format!("The attached files can't be opened here: {error}");
+                answer.labels.push(note);
+            }
+        }
+        Ok(answer.labels)
     }
 }
 #[async_trait]
@@ -169,6 +182,7 @@ impl NativeCallbacks for Callbacks {
             multi_select: false,
             prefill: None,
             multiline: false,
+            takes_files: false,
         };
         Ok(self.ask(question, &context).await? == ["Allow once"])
     }
@@ -189,6 +203,7 @@ impl NativeCallbacks for Callbacks {
                 multi_select: false,
                 prefill: None,
                 multiline: true,
+                takes_files: true,
             },
             &context,
         )

@@ -9,7 +9,7 @@ platforms: [desktop, browser, mobile]
 providers: [zuse, claude, codex, cursor, devin, grok, hermes, kiro, muse, opencode, pi, omp, antigravity]
 prerequisites: [/composer]
 related: [/workspace/files-editor, /composer/modes-permissions, /projects/worktrees]
-next: /composer/skills-mcp
+next: /composer/prompt-links
 lastVerified: "2026-11-27"
 ---
 
@@ -26,6 +26,14 @@ Mention the smallest set of files that establishes the problem. The agent can di
 Add files with **Attach images or files** in the composer's **+** menu, by drag-and-drop, or by paste. Files can be any size in chats on this computer or your other connected computers. Cloud chats take files up to 20 MB each. Staged documents preview inline, sent images show as thumbnails, and other files show as compact tiles. Whether an agent can read a particular file type depends on the agent and model.
 
 For a visual bug, include the screenshot and describe the expected state. For a specification, identify the exact pages or requirements that govern the task.
+
+## Files in an answer
+
+When an agent asks something you can answer in your own words, you can give files with the answer, or as the answer. Use the **+** button on the question, drag files onto it, or paste a picture. Up to 20 files go with the answers to one request.
+
+Each question keeps its own files while you move between questions. If sending fails, the words and files stay on the question. If the question closes before you answer, its files move to your next message. The answer and its files stay in the chat.
+
+Approvals, secrets, and questions that only take one of the listed choices don't take files. The computer that runs the chat needs a Zuse version with this feature. The phone apps can't add files to an answer yet.
 
 ## Start from an issue, pull request, or branch
 

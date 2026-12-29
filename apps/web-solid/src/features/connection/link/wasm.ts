@@ -37,11 +37,28 @@ export interface WebLink {
   free(): void;
 }
 
+/** `PromptLink` (crates/protocol/src/prompt_link.rs). */
+export interface PromptLink {
+  prompt: string;
+  hiddenCharacters: number;
+  repository: { key: string; name: string; cloneUrl: string } | null;
+  agent: string | null;
+  model: string | null;
+}
+export type PromptLinkError = "noPrompt" | "tooLong" | "onlyHidden" | "unreadableRepository";
+export type PromptLinkResult = { link: PromptLink } | { error: PromptLinkError };
+
 export interface LinkModule {
   WebLink: { open(link: string, saved: string | null | undefined, network: string, now: number): WebLink };
   inspectLink(link: string): { origin: string; id: string; kind: string };
   linkFromFragment(origin: string, fragment: string): string;
   normalizeLink(link: string): string;
+  /** A `zuse://new?…` link as {@link PromptLinkResult} JSON; undefined for any other link. */
+  readPromptLink(link: string): string | undefined;
+  /** The address that opens `prompt`; throws a {@link PromptLinkError}. */
+  promptLinkUrl(prompt: string, repository?: string, agent?: string, model?: string): string;
+  /** `linked_runs` as JSON: `{ agent, model }[]`, best first. */
+  linkedRuns(agent: string, model?: string): string;
 }
 
 interface Generated extends LinkModule {

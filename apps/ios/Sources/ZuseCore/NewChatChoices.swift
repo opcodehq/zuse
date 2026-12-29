@@ -22,12 +22,14 @@ public struct NewChatChoices: Codable, Equatable, Sendable {
   private var repository: String?
   /// Starred models as `agent/model`, in the order they were starred.
   private var starred: [String] = []
+  /// The account last picked for each agent, by where its accounts are: `place/agent`.
+  private var accounts: [String: String] = [:]
 
   public init() {}
 
   private enum CodingKeys: String, CodingKey {
     case cloud, access, freshWorktree, size, agent, models, options, projects, repository
-    case starred
+    case starred, accounts
   }
   /// Missing fields keep their defaults, so a later version's choices still load.
   public init(from decoder: Decoder) throws {
@@ -42,6 +44,7 @@ public struct NewChatChoices: Codable, Equatable, Sendable {
     projects = try c.decodeIfPresent([String: String].self, forKey: .projects) ?? [:]
     repository = try c.decodeIfPresent(String.self, forKey: .repository)
     starred = try c.decodeIfPresent([String].self, forKey: .starred) ?? []
+    accounts = try c.decodeIfPresent([String: String].self, forKey: .accounts) ?? [:]
   }
 
   // MARK: Model
@@ -76,6 +79,15 @@ public struct NewChatChoices: Codable, Equatable, Sendable {
         descriptor.id == key && descriptor.options?.contains { $0.id == value } == true
       }
     }
+  }
+
+  // MARK: Account
+
+  public func account(for agent: String, place: String) -> String? {
+    accounts[place + "/" + agent]
+  }
+  public mutating func pick(account: String, for agent: String, place: String) {
+    accounts[place + "/" + agent] = account
   }
 
   // MARK: Favorites

@@ -33,6 +33,7 @@ fn question_script() -> Vec<UserInputQuestion> {
             prefill: None,
             multiline: false,
             multi_select: false,
+            takes_files: true,
         },
         UserInputQuestion {
             approval_prompt: None,
@@ -48,6 +49,7 @@ fn question_script() -> Vec<UserInputQuestion> {
             prefill: None,
             multiline: false,
             multi_select: true,
+            takes_files: true,
         },
     ]
 }

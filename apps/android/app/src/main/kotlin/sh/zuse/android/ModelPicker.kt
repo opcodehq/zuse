@@ -81,6 +81,10 @@ fun ModelPickerSheet(
     remembers: Boolean = false,
     options: Map<String, String> = emptyMap(),
     onOptions: ((Map<String, String>) -> Unit)? = null,
+    /** The logins the agents here can run on, and the one picked. */
+    logins: List<AgentLogin> = emptyList(),
+    account: String? = null,
+    onAccount: (AgentLogin) -> Unit = {},
     /** Why there is no list, when it couldn't be read. */
     problem: String? = null,
     onRetry: () -> Unit = {},
@@ -132,6 +136,21 @@ fun ModelPickerSheet(
                     search = ""
                     choose(next, NewChatMemory.choices.model(next), close = false)
                 }
+            val accounts = AgentLogin.choices(logins, shownAgent, shownModel, account)
+            if (accounts.isNotEmpty()) {
+                val current = AgentLogin.current(account, accounts, logins)
+                SheetLabel("Account")
+                PillRow(accounts.map { it.id to it.name }, current?.id.orEmpty(), Modifier.padding(bottom = 8.dp)) { id ->
+                    if (id != current?.id) accounts.firstOrNull { it.id == id }?.let(onAccount)
+                }
+                if (current == null)
+                    Text(
+                        "The account picked before isn’t available now.",
+                        Modifier.padding(start = 20.dp, end = 20.dp, bottom = 8.dp),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+            }
             if ((provider?.models?.size ?: 0) > 12)
                 Box(Modifier.padding(horizontal = 16.dp)) {
                     CompactField("Search models", search, { search = it })
@@ -190,12 +209,8 @@ fun ModelPickerSheet(
             val levels = reasoning?.options.orEmpty()
             if (onOptions != null && reasoning != null && levels.size > 1) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                Text(
-                    "Reasoning",
-                    Modifier.padding(start = 20.dp, top = 12.dp, bottom = 4.dp),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Spacer(Modifier.height(8.dp))
+                SheetLabel("Reasoning")
                 PillRow(
                     levels.map { it.id to it.label },
                     options[reasoning.id] ?: reasoning.defaultId.orEmpty(),
@@ -210,6 +225,20 @@ fun ModelPickerSheet(
         }
     }
 }
+
+@Composable
+private fun SheetLabel(text: String) {
+    Text(
+        text,
+        Modifier.padding(start = 20.dp, top = 4.dp, bottom = 4.dp),
+        style = MaterialTheme.typography.labelMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
+/** The account a composer's model runs on, where its agent has several. */
+fun loginInUse(logins: List<AgentLogin>, agent: String, model: String, account: String?): AgentLogin? =
+    AgentLogin.current(account, AgentLogin.choices(logins, agent, model, account), logins)
 
 /** One choice from a few, as capsules in a row that scrolls when they don't fit. */
 @Composable

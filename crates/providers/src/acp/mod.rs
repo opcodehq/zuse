@@ -4662,6 +4662,12 @@ fn parse_elicitation_questions(
             multi_select: kind == ElicitationKind::MultiSelect,
             approval: None,
             approval_prompt: None,
+            takes_files: match kind {
+                ElicitationKind::String | ElicitationKind::MultiSelect => {
+                    other_key.is_some() || options.is_empty()
+                }
+                _ => false,
+            },
         });
         fields.push(ElicitationField {
             key: key.clone(),
@@ -4952,6 +4958,7 @@ fn handle_server_request_live(
         prefill: None,
         multiline: false,
         multi_select: false,
+        takes_files: false,
     };
     let client = client.clone();
     let request_input = std::sync::Arc::clone(request_input);
@@ -8131,22 +8138,27 @@ for line in sys.stdin:
             UserInputAnswer {
                 question_id: "q1".into(),
                 labels: vec!["Svelte".into()],
+                attachments: Vec::new(),
             },
             UserInputAnswer {
                 question_id: "q2".into(),
                 labels: vec!["Web".into(), "Mobile".into()],
+                attachments: Vec::new(),
             },
             UserInputAnswer {
                 question_id: "q3".into(),
                 labels: vec!["8".into()],
+                attachments: Vec::new(),
             },
             UserInputAnswer {
                 question_id: "q4".into(),
                 labels: vec!["1.25".into()],
+                attachments: Vec::new(),
             },
             UserInputAnswer {
                 question_id: "q10".into(),
                 labels: vec!["Yes".into()],
+                attachments: Vec::new(),
             },
         ];
         let content = build_elicitation_content(&fields, &answers).unwrap();
@@ -8163,12 +8175,14 @@ for line in sys.stdin:
         let bad_int = vec![UserInputAnswer {
             question_id: "q3".into(),
             labels: vec!["1.5".into()],
+            attachments: Vec::new(),
         }];
         assert!(build_elicitation_content(&fields, &bad_int).is_none());
 
         let bad_num = vec![UserInputAnswer {
             question_id: "q4".into(),
             labels: vec!["not-a-number".into()],
+            attachments: Vec::new(),
         }];
         assert!(build_elicitation_content(&fields, &bad_num).is_none());
 
@@ -8247,14 +8261,17 @@ for line in sys.stdin:
             UserInputAnswer {
                 question_id: "q1".into(),
                 labels: vec!["User-facing copy only".into()],
+                attachments: Vec::new(),
             },
             UserInputAnswer {
                 question_id: "q2".into(),
                 labels: vec!["Rust & Cloud".into(), "Docs only".into()],
+                attachments: Vec::new(),
             },
             UserInputAnswer {
                 question_id: "q3".into(),
                 labels: vec!["Option B".into()],
+                attachments: Vec::new(),
             },
         ];
         let content = build_elicitation_content(&fields, &answers).unwrap();
@@ -8268,6 +8285,7 @@ for line in sys.stdin:
         let custom_q1 = vec![UserInputAnswer {
             question_id: "q1".into(),
             labels: vec!["Only Rust crates".into()],
+            attachments: Vec::new(),
         }];
         let custom_content = build_elicitation_content(&fields, &custom_q1).unwrap();
         assert_eq!(custom_content.get("q1"), None);
@@ -8275,6 +8293,40 @@ for line in sys.stdin:
             custom_content.get("q1_other"),
             Some(&json!("Only Rust crates"))
         );
+    }
+
+    #[test]
+    fn elicitation_takes_files_only_where_it_takes_words() {
+        let params = json!({"message": "Clarify", "requestedSchema": {"type": "object", "properties": {
+            "q1": {"type": "string", "title": "Framework", "enum": ["Solid", "React"]},
+            "q1_other": {"type": "string", "title": "Other framework"},
+            "q2": {"type": "string", "title": "Fixed", "enum": ["Yes", "No"]},
+            "q3": {"type": "integer", "title": "Workers"},
+            "q4": {"type": "string", "title": "Anything else"}
+        }}});
+        let (questions, fields) = parse_elicitation_questions(&params).unwrap();
+        let takes: Vec<_> = questions.iter().map(|q| q.takes_files).collect();
+        assert_eq!(takes, [true, false, false, true]);
+        let given = |id: &str, labels: &[&str], files: &[&str]| UserInputAnswer {
+            question_id: id.into(),
+            labels: labels.iter().map(|&label| label.into()).collect(),
+            attachments: files.iter().map(|&file| file.into()).collect(),
+        };
+        let answers = zuse_protocol::answer_files::for_agent(
+            &questions,
+            &[
+                given("q1", &["Solid"], &["/up/sketch.png"]),
+                given("q2", &["Yes"], &[]),
+                given("q3", &["2"], &[]),
+                given("q4", &[], &["/up/notes.txt"]),
+            ],
+        );
+        let content = build_elicitation_content(&fields, &answers).unwrap();
+        let said = |key: &str| content.get(key).unwrap().as_str().unwrap().to_owned();
+        assert!(said("q1_other").starts_with("Solid\n"));
+        assert!(said("q1_other").ends_with("- /up/sketch.png"));
+        assert_eq!(said("q2"), "Yes");
+        assert!(said("q4").ends_with("- /up/notes.txt"));
     }
 
     #[test]

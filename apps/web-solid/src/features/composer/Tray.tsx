@@ -390,11 +390,13 @@ function Lightbox() {
   );
 }
 
-export function AttachmentsRow() {
-  const key = () => draftKey();
+/** `slot`: another draft slot than the composer's, and what takes the caret after a file is removed there. */
+export function AttachmentsRow(props: { slot?: string; onRemoved?: () => void }) {
+  const key = () => props.slot ?? draftKey();
   return (
     <>
-    <Lightbox />
+    {/* The message box is always there with its preview, which shows any slot's picture. */}
+    <Show when={!props.slot}><Lightbox /></Show>
     <Show when={attachmentsFor(key()).length}>
       <div class="cmp-attachments" role="list" aria-label="Attachments">
         <For each={attachmentsFor(key())}>
@@ -420,7 +422,7 @@ export function AttachmentsRow() {
                 <Show when={state() === "error"}><Icon name="alert-circle" size={12} style={{ color: "var(--danger)" }} /></Show>
                 <button type="button" class="cmp-thumb-remove" aria-label={`Remove ${item.name}`} onClick={() => {
                   removeAttachment(key(), item.id);
-                  focusComposer();
+                  (props.onRemoved ?? focusComposer)();
                 }}>
                   <Icon name="close" size={10} />
                 </button>

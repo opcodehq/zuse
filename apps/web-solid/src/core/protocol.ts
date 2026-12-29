@@ -110,7 +110,7 @@ export type MessagePart =
       subagentStatus?: string;
       subagentTail?: string;
     }
-  | { kind: "input"; id: string; requestId: string; questions: unknown[]; resolved?: boolean }
+  | { kind: "input"; id: string; requestId: string; questions: unknown[]; resolved?: boolean; answers?: { questionId: string; labels: string[]; attachments?: string[] }[] }
   | { kind: "error"; id: string; message: string }
   | { kind: "fork"; id: string; sourceChatId: string; sourceTitle: string };
 

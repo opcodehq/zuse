@@ -45,6 +45,8 @@ use zuse_protocol::view::single_line;
 use zuse_protocol::{UserInputAnswer, UserInputQuestion};
 use zuse_viewport::privacy::SensitiveText;
 
+use crate::attachments::{self, UserImageAttachment};
+use crate::composer::answer_files::AnswerUpload;
 use crate::motion::{self, MotionSpec};
 use crate::theme::Theme;
 
@@ -63,6 +65,8 @@ pub(crate) const NOTE_GAP: f32 = 4.;
 /// question line, gap, answer row and the gap below. Wrapped text settles at
 /// the end.
 const PAIR_H: f32 = 21. + 10. + 24. + 10.;
+/// An answer's files entering with it: the gap and one row of tiles.
+const FILES_H: f32 = 10. + crate::composer::STRIP_THUMB;
 
 /// How option keys read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -293,10 +297,13 @@ pub struct AnsweredQuestion {
     /// The option the answer is, when it is exactly one of them: its badge
     /// keeps that option's key.
     pub choice: Option<usize>,
+    /// The files given with it, or as it: then `answer` is empty.
+    pub files: Vec<UserImageAttachment>,
 }
 
 /// Pair each saved answer with its question, in question order. Answers
-/// with no labels, or for a question the part no longer lists, are left out.
+/// that say nothing and have no files, or for a question the part no longer
+/// lists, are left out.
 pub(crate) fn answered_questions(
     questions: &[UserInputQuestion],
     answers: &[UserInputAnswer],
@@ -313,7 +320,7 @@ pub(crate) fn answered_questions(
                 .map(|label| single_line(label))
                 .filter(|label| !label.is_empty())
                 .collect();
-            if labels.is_empty() {
+            if labels.is_empty() && answer.attachments.is_empty() {
                 return None;
             }
             let choice = match labels.as_slice() {
@@ -332,6 +339,7 @@ pub(crate) fn answered_questions(
                 question: single_line(text).into(),
                 answer: labels.join(", ").into(),
                 choice,
+                files: attachments::listed(&answer.attachments),
             })
         })
         .collect()
@@ -494,9 +502,26 @@ fn answer_badge(item: &AnsweredQuestion) -> Badge {
     item.choice.map_or(Badge::Check, Badge::Key)
 }
 
-/// One answered question, settled: the muted question, then its answer row.
-/// `gap_below` separates it from the next one.
-fn answered_pair(item: &AnsweredQuestion, gap_below: bool, look: &Look) -> Div {
+/// Draws an answer's file tiles, by its place among the answered questions.
+/// Both tile rows ([`attachments::tile_row`]) take the same space.
+pub(crate) type FileTiles<'a> = &'a mut dyn FnMut(usize, &AnsweredQuestion) -> Div;
+
+/// The tiles while the composer holds the card: what is here of each file,
+/// under how much of them has been sent.
+fn held_tiles(sent: Option<u8>, theme: &Theme) -> impl FnMut(usize, &AnsweredQuestion) -> Div {
+    let theme = theme.clone();
+    move |_, item| {
+        attachments::tile_row().children(
+            item.files
+                .iter()
+                .map(|file| attachments::held_tile(file, sent, &theme)),
+        )
+    }
+}
+
+/// One answered question, settled: the muted question, its answer row, then
+/// its files. `gap_below` separates it from the next one.
+fn answered_pair(item: &AnsweredQuestion, files: Option<Div>, gap_below: bool, look: &Look) -> Div {
     div()
         .flex()
         .flex_col()
@@ -506,21 +531,33 @@ fn answered_pair(item: &AnsweredQuestion, gap_below: bool, look: &Look) -> Div {
                 .pl(px(look.text_inset))
                 .child(prompt(look, item.question.clone())),
         )
-        .child(div().pt(px(look.section_gap)).child(option_row(
-            look,
-            badge(answer_badge(item), look),
-            item.answer.clone(),
-            look.label_color,
-        )))
+        .when(!item.answer.is_empty(), |d| {
+            d.child(div().pt(px(look.section_gap)).child(option_row(
+                look,
+                badge(answer_badge(item), look),
+                item.answer.clone(),
+                look.label_color,
+            )))
+        })
+        .children(files.map(|files| div().pt(px(look.section_gap)).child(files)))
+}
+
+/// `tiles` for `item`, when it has files.
+fn tiles_of(tiles: FileTiles, ix: usize, item: &AnsweredQuestion) -> Option<Div> {
+    (!item.files.is_empty()).then(|| tiles(ix, item))
 }
 
 /// An answered question, kept in the transcript after the composer card
-/// closes. No controls.
-pub(crate) fn answered_card(answered: &[AnsweredQuestion], theme: &Theme) -> AnyElement {
+/// closes. Its only controls are its files ([`FileTiles`]).
+pub(crate) fn answered_card(
+    answered: &[AnsweredQuestion],
+    tiles: FileTiles,
+    theme: &Theme,
+) -> AnyElement {
     div()
         .py(px(4.0))
         .w_full()
-        .child(settled_card(answered, theme).w_full())
+        .child(settled_card(answered, tiles, theme).w_full())
         .into_any_element()
 }
 
@@ -568,18 +605,18 @@ pub(crate) fn reserved_card(
                 });
             }
         })
-        .child(settled_card(answered, theme).w_full())
+        .child(settled_card(answered, &mut held_tiles(None, theme), theme).w_full())
         .into_any_element()
 }
 
-fn settled_card(answered: &[AnsweredQuestion], theme: &Theme) -> Div {
+fn settled_card(answered: &[AnsweredQuestion], tiles: FileTiles, theme: &Theme) -> Div {
     let look = Look::answered(theme);
     let last = answered.len().saturating_sub(1);
     card_frame(&look).children(
         answered
             .iter()
             .enumerate()
-            .map(|(ix, item)| answered_pair(item, ix < last, &look)),
+            .map(|(ix, item)| answered_pair(item, tiles_of(tiles, ix, item), ix < last, &look)),
     )
 }
 
@@ -659,6 +696,8 @@ pub(crate) struct AnswerMorph {
     /// What the answered card will show: the same pairing the transcript
     /// makes from the delivered answers.
     pub answered: Vec<AnsweredQuestion>,
+    /// Its files on their way, while they are.
+    pub upload: Option<AnswerUpload>,
     page: OpenPage,
     /// Where the open card was on screen at the click, window coordinates,
     /// without the part the tray tucks under the composer.
@@ -717,6 +756,7 @@ impl AnswerMorph {
             request_id,
             chat_key,
             answered,
+            upload: None,
             page,
             from,
             clicked: now,
@@ -810,23 +850,35 @@ impl AnswerMorph {
     /// card once settled. `tuck` is how far the tray ran under the composer.
     pub(crate) fn card(&self, now: Instant, tuck: f32, theme: &Theme) -> Div {
         let t = self.progress(now);
+        let sent = self.upload.as_ref().map(AnswerUpload::percent);
+        let mut tiles = held_tiles(sent, theme);
         if t >= 1. {
-            return settled_card(&self.answered, theme);
+            return settled_card(&self.answered, &mut tiles, theme);
         }
         let from = self.page.look(tuck, theme);
         let to = Look::answered(theme);
         let look = from.lerp(&to, t);
         let (earlier, open) = self.answered.split_at(self.answered.len() - 1);
         card_frame(&look)
-            .children(earlier.iter().map(|item| {
+            .children(earlier.iter().enumerate().map(|(ix, item)| {
                 // Earlier pages arrive above the one that was open.
+                let files = tiles_of(&mut tiles, ix, item);
+                let height = PAIR_H + files.as_ref().map_or(0., |_| FILES_H);
                 div()
-                    .max_h(px(PAIR_H * t))
+                    .max_h(px(height * t))
                     .overflow_hidden()
                     .opacity(t)
-                    .child(answered_pair(item, true, &to))
+                    .child(answered_pair(item, files, true, &to))
             }))
             .child(self.open_page(&open[0], &from, &look, t, theme))
+            .children(tiles_of(&mut tiles, earlier.len(), &open[0]).map(|files| {
+                // The files come out from under the answer.
+                div()
+                    .max_h(px(FILES_H * t))
+                    .overflow_hidden()
+                    .opacity(t)
+                    .child(div().pt(px(look.section_gap)).child(files))
+            }))
     }
 
     fn open_page(
@@ -900,7 +952,7 @@ impl AnswerMorph {
             )
         };
         let mut rows = div().flex().flex_col();
-        if kept.is_none() {
+        if kept.is_none() && !open.answer.is_empty() {
             // A typed or multiple answer: every option goes, and the answer
             // line opens under the question.
             rows = rows.child(
@@ -984,6 +1036,7 @@ pub(crate) mod tests {
             multi_select: false,
             prefill: None,
             multiline: false,
+            takes_files: false,
         }
     }
 
@@ -1007,6 +1060,7 @@ pub(crate) mod tests {
         UserInputAnswer {
             question_id: id.into(),
             labels: vec![label.into()],
+            attachments: Vec::new(),
         }
     }
 
@@ -1216,5 +1270,24 @@ pub(crate) mod tests {
         lost.started = None;
         lost.start(false, clicked + SLOT_WAIT);
         assert!(lost.started.is_some());
+    }
+
+    /// Files are part of what was answered, and can be all of it.
+    #[test]
+    fn an_answer_shows_its_files_with_or_without_words() {
+        let questions = vec![question("a", &["Yes", "No"]), question("b", &[])];
+        let mut chosen = answer("a", "Yes");
+        chosen.attachments = vec!["/up/1a2b3c4d-Image_1.png".into()];
+        let files_only = UserInputAnswer {
+            question_id: "b".into(),
+            labels: Vec::new(),
+            attachments: vec!["/up/notes.pdf".into(), "/up/plan.md".into()],
+        };
+        let answered = answered_questions(&questions, &[chosen, files_only]);
+        assert_eq!(answered[0].choice, Some(0));
+        assert_eq!(answered[0].files.len(), 1);
+        assert_eq!(&*answered[1].answer, "");
+        let names: Vec<_> = answered[1].files.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["notes.pdf", "plan.md"]);
     }
 }
