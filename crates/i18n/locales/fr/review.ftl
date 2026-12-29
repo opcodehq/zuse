@@ -1,12 +1,8 @@
-review-button = Revue
-
 review-title = Votre revue
 
-review-posts_as = Publié en tant que { $login }
+review-posts_as = Publié sur GitHub en tant que { $login }
 
 review-checking = Vérification de votre accès…
-
-review-summary_hint = Résumé (facultatif)
 
 review-comment_hint = Commenter ce code
 
@@ -21,8 +17,6 @@ review-verdict_approve = Approuver
 review-verdict_request_changes = Demander des modifications
 
 review-send = Envoyer la revue
-
-review-no_comments = Aucun commentaire sur le code
 
 review-nothing_yet = Écrivez un résumé, ou survolez une ligne et cliquez sur + pour la commenter.
 
@@ -116,8 +110,6 @@ review-disconnected = Zuse ne peut pas joindre l’ordinateur qui conserve cette
 
 review-disconnected_sending = Zuse a perdu l’ordinateur qui publie. Dès son retour, vous verrez ici si c’est publié.
 
-review-sent_one = Commentaire publié
-
 review-sent_comment = Revue envoyée
 
 review-sent_approve = Vous avez approuvé ces modifications
@@ -125,3 +117,33 @@ review-sent_approve = Vous avez approuvé ces modifications
 review-sent_request_changes = Vous avez demandé des modifications
 
 review-open_on_github = Ouvrir sur GitHub
+
+review-finish = Terminer la revue
+
+review-viewed_count = { $viewed } sur { $total } vus
+
+review-viewed_all = Tout est vu
+
+review-next_draft = Aller au brouillon suivant
+
+review-done_comment = Revue faite
+
+review-done_approve = Approuvé
+
+review-done_request_changes = Modifications demandées
+
+review-hint_comment = Qu’en pensez-vous ?
+
+review-hint_approve = Dites ce qui vous a plu (facultatif)
+
+review-hint_request_changes = Que faut-il changer d’abord ?
+
+review-reply_field = Répondre…
+
+review-sent_count_plural =
+    { $count ->
+        [one] 1 commentaire
+       *[other] { $count } commentaires
+    }
+
+review-write_another = En écrire une autre

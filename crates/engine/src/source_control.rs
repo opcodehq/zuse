@@ -494,16 +494,20 @@ impl GitHubCli {
     /// Drop every read of a pull request that a write made stale, and have
     /// whoever watches it read again.
     async fn retire_pull_request(&self, url: &str) {
+        // GitHub doesn't mind the case of a repository's name, so the same one
+        // may have been read under another spelling.
+        let url = url.to_ascii_lowercase();
+        let about = |key: &str| key.to_ascii_lowercase().contains(&url);
         if let Some(client) = self.direct_http()
-            && let Some((owner, name, number)) = parse_pr_url_parts(url)
+            && let Some((owner, name, number)) = parse_pr_url_parts(&url)
         {
             client
                 .invalidate_etags(&format!("repos/{owner}/{name}/pulls/{number}"))
                 .await;
         }
         let mut cache = self.pr_cache.lock().await;
-        cache.entries.retain(|entry| !entry.0.contains(url));
-        cache.in_flight.retain(|entry, _| !entry.contains(url));
+        cache.entries.retain(|entry| !about(&entry.0));
+        cache.in_flight.retain(|key, _| !about(key));
         drop(cache);
         self.invalidate_watches();
     }

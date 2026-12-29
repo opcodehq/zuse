@@ -908,7 +908,8 @@ impl PullRequestDetailPage {
                     .child(
                         div()
                             .flex_none()
-                            .max_w(gpui::relative(0.7))
+                            // A narrow page has room for the name alone.
+                            .max_w(gpui::relative(if self.is_compact() { 1.0 } else { 0.7 }))
                             .truncate()
                             .text_size(crate::typography::text_sm())
                             .font_weight(gpui::FontWeight::MEDIUM)
@@ -1415,6 +1416,9 @@ impl PullRequestDetailPage {
                         "Loading changes…".to_owned()
                     } else if file_count == 0 {
                         "No changed files".to_owned()
+                    } else if self.desk.read(cx).review().is_some() {
+                        // The bar under the changes says it.
+                        String::new()
                     } else {
                         format!("{viewed} / {file_count} viewed")
                     }),
@@ -1439,7 +1443,6 @@ impl PullRequestDetailPage {
                     ));
                 }),
             )
-            .children(self.review_button(theme, cx))
             .when(self.commits_open && !commits.is_empty(), |el| {
                 let selected = self.selected_commit.clone();
                 let row = |id: SharedString, title: String, oid: Option<String>, active: bool| {
@@ -1547,6 +1550,7 @@ impl PullRequestDetailPage {
                 .children(self.sticky_header(theme, cx))
             }
         });
+        let bar = self.review_bar(theme, cx);
         div()
             .id("pr-code-workspace")
             .debug_selector(|| "pr-code-workspace".into())
@@ -1573,6 +1577,7 @@ impl PullRequestDetailPage {
             .flex_col()
             .child(toolbar)
             .child(stream_frame(viewport))
+            .children(bar)
             .when(self.files_expanded, |el| {
                 el.child(
                     // Dismiss layer, then the picker anchored under the toolbar.

@@ -1,12 +1,8 @@
-review-button = 審查
-
 review-title = 你的審查
 
-review-posts_as = 以 { $login } 的身分發佈
+review-posts_as = 以 { $login } 的身分發佈到 GitHub
 
 review-checking = 正在檢查你的權限…
-
-review-summary_hint = 摘要（選填）
 
 review-comment_hint = 評論這段程式碼
 
@@ -21,8 +17,6 @@ review-verdict_approve = 核准
 review-verdict_request_changes = 要求變更
 
 review-send = 傳送審查
-
-review-no_comments = 沒有程式碼評論
 
 review-nothing_yet = 撰寫摘要，或將游標移到某一行並按 + 來評論。
 
@@ -113,8 +107,6 @@ review-disconnected = Zuse 無法連線到儲存此審查的電腦。你輸入�
 
 review-disconnected_sending = Zuse 與負責發佈的電腦中斷連線。恢復後會在此顯示是否已發佈。
 
-review-sent_one = 評論已發佈
-
 review-sent_comment = 審查已傳送
 
 review-sent_approve = 你已核准這些變更
@@ -122,3 +114,32 @@ review-sent_approve = 你已核准這些變更
 review-sent_request_changes = 你已要求變更
 
 review-open_on_github = 在 GitHub 上開啟
+
+review-finish = 完成審查
+
+review-viewed_count = 已檢視 { $viewed } / { $total }
+
+review-viewed_all = 已全部檢視
+
+review-next_draft = 前往下一則草稿
+
+review-done_comment = 已審查
+
+review-done_approve = 已核准
+
+review-done_request_changes = 已要求變更
+
+review-hint_comment = 你覺得如何？
+
+review-hint_approve = 說說你喜歡的地方（選填）
+
+review-hint_request_changes = 首先需要改什麼？
+
+review-reply_field = 回覆…
+
+review-sent_count_plural =
+    { $count ->
+       *[other] { $count } 則評論
+    }
+
+review-write_another = 再寫一次

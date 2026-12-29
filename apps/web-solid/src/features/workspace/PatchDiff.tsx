@@ -10,7 +10,7 @@ import { render, type JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, onCleanup, onSettled, Show, untrack } from "solid-js";
 import { parsePatch } from "./diff";
 import { DiffView } from "./DiffView";
-import { focusRange, pierreSide, type DiffFocus, type LineCard, type Side } from "./placement";
+import { focusRange, pierreSide, type DiffFocus, type LineCard, type Side, withinHunk } from "./placement";
 import { plural } from "./util";
 
 type Library = typeof import("@pierre/diffs");
@@ -24,6 +24,8 @@ export interface PatchDiffProps {
   focus?: DiffFocus | null;
   /** What sits under lines, and how to draw it. A card keeps its element for as long as its key is here. */
   cards: LineCard[];
+  /** How many drafts a file has, for its header while it is folded. */
+  drafts: (path: string) => number;
   renderCard: (key: string) => JSX.Element;
   /** Offers a comment button beside every line; pulling it picks a range. */
   onComment?: (lines: { path: string; side: Side; startLine: number; line: number }) => void;
@@ -69,13 +71,12 @@ export function PatchDiff(props: PatchDiffProps) {
   let host!: HTMLDivElement;
   let view: CodeView<string> | undefined;
   const cards = createSlots((key) => props.renderCard(key));
-  const drafts = (path: string) => props.cards.filter((card) => card.path === path && card.key.startsWith("draft:")).length;
   const folders = createSlots((path) => (
     <IconButton icon={folded(path) ? "alt-arrow-right" : "alt-arrow-down"} label={`${folded(path) ? "Expand" : "Collapse"} ${path}`} size="sm" iconSize={13} aria-expanded={folded(path) ? "false" : "true"} onClick={() => fold(path, !folded(path))} />
   ));
   const marks = createSlots((path) => (
     <span class="pd-marks">
-      <Show when={drafts(path)}>{(count) => <span class="ws-review-draft-badge">{plural(count(), "draft")}</span>}</Show>
+      <Show when={props.drafts(path)}>{(count) => <span class="ws-review-draft-badge">{plural(count(), "draft")}</span>}</Show>
       <ViewedBox path={path} state={props.viewed(path)} onChange={(viewed) => setViewed(path, viewed)} />
     </span>
   ));
@@ -128,10 +129,11 @@ export function PatchDiff(props: PatchDiffProps) {
     onGutterUtilityClick: (range: SelectedLineRange, context: { item: { id: string } }) => {
       // GitHub places a comment on one side of the file: the one it ends on.
       const side = (range.endSide ?? range.side) === "deletions" ? "old" : "new";
-      const lines = !range.endSide || range.endSide === range.side ? [range.start, range.end] : [range.end];
+      const from = !range.endSide || range.endSide === range.side ? range.start : range.end;
+      const hunks = files().find((file) => file.name === context.item.id)?.hunks ?? [];
       // The library selects the lines once this returns, and would keep its button on them.
       queueMicrotask(() => view?.clearSelectedLines());
-      props.onComment?.({ path: context.item.id, side, startLine: Math.min(...lines), line: Math.max(...lines) });
+      props.onComment?.({ path: context.item.id, side, ...withinHunk(hunks, side, from, range.end) });
     },
   });
 

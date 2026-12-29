@@ -6,8 +6,8 @@ import { ReviewDesk, type PickedLines } from "./review-desk";
 const LINES: PickedLines = { path: "src/cart.ts", side: "new", startLine: 3, line: 4, headRefOid: "head", baseRefOid: "base" };
 const lost = new Error("closed");
 
-/** An engine that keeps one review, and the desk that follows it. */
-function setUp() {
+/** An engine that keeps one review, and the desk that follows it. With `live`, what an edit changed shows soon after its answer. */
+function setUp({ live = false } = {}) {
   const review: PullRequestReview = { url: "u", revision: 0, summary: "", drafts: [], access: { login: "alex" }, files: {} };
   const calls: { method: string; params: Record<string, unknown> }[] = [];
   const answers: ((call: { method: string }) => Promise<ReviewReply> | undefined)[] = [];
@@ -15,9 +15,12 @@ function setUp() {
   const apply = (edit: ReviewEdit) => {
     const known = "id" in edit ? review.drafts.find((draft) => draft.id === edit.id) : undefined;
     if (edit.kind === "summary") review.summary = edit.body;
-    else if (edit.kind === "text") Object.assign(known ?? {}, { body: edit.body });
+    else if (edit.kind === "text") {
+      if (!known) throw new Error("This comment was sent or deleted in another window.");
+      known.body = edit.body;
+    }
     else if (edit.kind === "remove") review.drafts = review.drafts.filter((draft) => draft !== known);
-    else if (edit.kind === "comment") review.drafts.push({ id: edit.id, body: edit.body, place: { kind: "lines", path: edit.path, side: edit.side, startLine: edit.startLine, line: edit.line } });
+    else if (edit.kind === "comment") review.drafts.push({ id: edit.id, body: edit.body, misplaced: edit.misplaced, place: { kind: "lines", path: edit.path, side: edit.side, startLine: edit.startLine, line: edit.line, headRefOid: edit.headRefOid, baseRefOid: edit.baseRefOid } });
     else if (edit.kind === "reply") review.drafts.push({ id: edit.id, body: edit.body, place: { kind: "reply", threadId: edit.threadId } });
     review.revision += 1;
   };
@@ -27,7 +30,10 @@ function setUp() {
         calls.push(structuredClone({ method, params }));
         const answer = answers.shift()?.({ method });
         if (answer) return answer;
-        if (method === "EditPullRequestReview") apply(params.edit as ReviewEdit);
+        if (method === "EditPullRequestReview") {
+          apply(params.edit as ReviewEdit);
+          if (live) setTimeout(frame);
+        }
         return { revision: review.revision };
       },
       unanswered: (error) => error === lost,
@@ -101,15 +107,133 @@ describe("writing", () => {
     expect(card?.key).toBe("draft:d2");
     expect(desk.text("d2")).toBe("First and more");
   });
+
+  test("it stays on the commit its lines were counted in", async () => {
+    const { desk, frame, calls } = setUp();
+    const id = desk.commentOn(LINES);
+    desk.type(id, "First");
+    await desk.flush();
+    frame();
+    desk.type(id, "First and more");
+    frame({ drafts: [], revision: 5 });
+    await desk.flush();
+    expect(calls.at(-1)?.params.edit).toMatchObject({ kind: "comment", id: "d2", line: 4, headRefOid: "head", baseRefOid: "base" });
+  });
+
+  test("text for a comment that lost its lines is kept without a place", async () => {
+    const { desk, review, frame } = setUp();
+    const id = desk.commentOn(LINES);
+    desk.type(id, "First");
+    await desk.flush();
+    frame({ drafts: review.drafts.map((draft) => ({ ...draft, misplaced: true })) });
+    desk.type(id, "First and more");
+    frame({ drafts: [], revision: 5 });
+    expect(desk.placed()).toEqual([]);
+    expect(desk.ready).toEqual([]);
+    await desk.flush();
+    frame();
+    expect(desk.misplaced.map((draft) => draft.body)).toEqual(["First and more"]);
+  });
+
+  test("text the engine refused, because the comment is gone, becomes a new comment once that shows", async () => {
+    const { desk, review, frame } = setUp();
+    const id = desk.commentOn(LINES);
+    desk.type(id, "First");
+    await desk.flush();
+    frame();
+    // Deleted in another window, and the frame that says so is late.
+    review.drafts = [];
+    desk.type(id, "First and more");
+    expect(await desk.flush()).toBe(false);
+    expect(desk.text(id)).toBe("First and more");
+    frame({ revision: 5 });
+    expect(desk.text("d2")).toBe("First and more");
+    expect(desk.problem).toBeNull();
+  });
+
+  test("an open comment shows what another window wrote, unless something new was typed", async () => {
+    const { desk, review, frame } = setUp();
+    const id = desk.commentOn(LINES);
+    desk.type(id, "Mine");
+    await desk.flush();
+    frame();
+    const elsewhere = (body: string, revision: number) => frame({ revision, drafts: review.drafts.map((draft) => ({ ...draft, body })) });
+    elsewhere("Theirs", 5);
+    expect(desk.text(id)).toBe("Theirs");
+    desk.type(id, "Theirs, and mine");
+    elsewhere("Theirs again", 6);
+    expect(desk.text(id)).toBe("Theirs, and mine");
+  });
+
+  test("a summary changed elsewhere while this one is being saved shows when that ends", async () => {
+    const { desk, frame, answers } = setUp();
+    desk.summarize("Mine");
+    answers.push(async () => (frame({ summary: "Theirs", revision: 5 }), { revision: 4 }));
+    await desk.flush();
+    expect(desk.summary).toBe("Theirs");
+  });
 });
 
 describe("posting", () => {
   test("saves what is on screen, then names the revision it saved", async () => {
-    const { desk, calls } = setUp();
+    const { desk, calls } = setUp({ live: true });
     desk.type(desk.commentOn(LINES), "Round this");
     desk.pick("requestChanges");
     await desk.post(null, "head");
     expect(calls.at(-1)).toEqual({ method: "SendPullRequestReview", params: { headRefOid: "head", what: { kind: "review", verdict: "requestChanges", revision: 1 } } });
+  });
+
+  test("the verdict is the one that was pressed", async () => {
+    const { desk, calls } = setUp({ live: true });
+    desk.type(desk.commentOn(LINES), "Round this");
+    desk.pick("requestChanges");
+    const posting = desk.post(null, "head");
+    desk.pick("approve");
+    await posting;
+    expect(calls.at(-1)?.params.what).toMatchObject({ verdict: "requestChanges" });
+  });
+
+  test("nothing is sent when another window changed the review during the press", async () => {
+    const { desk, frame, answers, methods } = setUp();
+    desk.summarize("Mine");
+    answers.push(async () => (frame({ summary: "Theirs", revision: 5 }), { revision: 4 }));
+    await desk.post(null, "head");
+    expect(methods()).toEqual(["EditPullRequestReview"]);
+    expect(desk.problem).toContain("another window");
+    expect(desk.summary).toBe("Theirs");
+  });
+
+  test("nothing is sent before a change made elsewhere shows here, even when the engine's answer counts it already", async () => {
+    const { desk, review, answers, methods } = setUp({ live: true });
+    desk.type(desk.commentOn(LINES), "Round this");
+    answers.push(() => {
+      Object.assign(review, { summary: "Theirs", revision: review.revision + 1 });
+      return undefined;
+    });
+    await desk.post(null, "head");
+    expect(methods()).toEqual(["EditPullRequestReview"]);
+    expect(desk.problem).toContain("another window");
+    expect(desk.summary).toBe("Theirs");
+  });
+
+  test("pressing again saves what was refused before", async () => {
+    const { desk, answers, methods } = setUp({ live: true });
+    const id = desk.commentOn(LINES);
+    desk.type(id, "Round this");
+    answers.push(() => Promise.reject(new Error("The disk is full.")));
+    await desk.post(id, "head");
+    expect(desk.problem).toBe("The disk is full.");
+    await desk.post(id, "head");
+    expect(methods()).toEqual(["EditPullRequestReview", "EditPullRequestReview", "SendPullRequestReview"]);
+  });
+
+  test("new commits that weren't on screen are read when nothing was sent because of them", async () => {
+    const { desk, answers, posted } = setUp();
+    desk.pick("approve");
+    answers.push(async () => ({ revision: 0, problem: { kind: "newCommits" } }));
+    await desk.post(null, "head");
+    expect(desk.problem).toContain("new commits");
+    expect(posted()).toBe(1);
   });
 
   test("a second press before the answer does nothing", async () => {

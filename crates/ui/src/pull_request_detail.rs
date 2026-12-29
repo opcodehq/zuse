@@ -5,6 +5,8 @@ use zuse_i18n::messages as msg;
 #[path = "pull_request_code.rs"]
 mod code;
 pub(crate) use code::status_badge;
+#[path = "pull_request_review_bar.rs"]
+mod bar;
 #[path = "pull_request_review_cards.rs"]
 mod cards;
 #[path = "pull_request_handoff.rs"]
@@ -15,6 +17,8 @@ mod interactions;
 mod mermaid;
 #[path = "pull_request_review_panel.rs"]
 mod panel;
+#[path = "pull_request_review_parts.rs"]
+mod parts;
 #[path = "pull_request_placement.rs"]
 mod placement;
 #[path = "pull_request_summary.rs"]
@@ -698,6 +702,8 @@ struct CodeReview {
     stream: Rc<Vec<code::StreamRow>>,
     ranges: Vec<std::ops::Range<usize>>,
     collapsed: std::collections::HashSet<usize>,
+    /// The files that were open in a patch being replaced, to open in the next.
+    reopen: std::collections::HashSet<String>,
     /// Paths the reader marked viewed; they survive a refreshed patch.
     viewed: std::collections::HashSet<String>,
     /// A file picked from the tree stays selected until the reader scrolls;
@@ -724,6 +730,7 @@ impl Default for CodeReview {
             stream: Default::default(),
             ranges: Vec::new(),
             collapsed: Default::default(),
+            reopen: Default::default(),
             viewed: Default::default(),
             jumped: None,
             tree_scroll: gpui::ScrollHandle::new(),
@@ -753,7 +760,7 @@ pub struct PullRequestDetailPage {
     /// The review being written, and what GitHub allows and has.
     desk: Entity<crate::pull_request_review::ReviewDesk>,
     desk_subscriptions: Vec<Subscription>,
-    review_panel: panel::ReviewPanel,
+    review_panel: bar::ReviewPanel,
     /// The queue's merge this page was last read again for.
     reread_for: Option<i64>,
     /// A clicked review finding waiting for the diff to load.
@@ -1287,15 +1294,9 @@ impl PullRequestDetailPage {
             )
         });
         self.watch_flows(cx);
-        self.desk = cx.new(|cx| {
-            crate::pull_request_review::ReviewDesk::new(
-                self.state.clone(),
-                self.url.clone(),
-                self.target.clone(),
-                cx,
-            )
-        });
-        self.watch_desk(cx);
+        // The same one: it holds what is being written.
+        self.desk
+            .update(cx, |desk, cx| desk.rebind(self.state.clone(), cx));
         if let Some(chat) = self.watch_chat.clone() {
             self.watch_in_chat(chat, cx);
         }
@@ -1834,11 +1835,15 @@ impl PullRequestDetailPage {
                                 comment.author.login.clone()
                             }),
                     )
-                    .when(
-                        !comment.state.is_empty()
-                            && !comment.state.eq_ignore_ascii_case("COMMENTED"),
-                        |el| el.child(status_chip(&comment.state, theme)),
-                    )
+                    .map(|el| match comment.state.as_str() {
+                        "" => el,
+                        state if state.eq_ignore_ascii_case("COMMENTED") => el,
+                        _ if cards::is_draft_on_github(comment) => el.child(parts::draft_label(
+                            tr(cx, msg::review::draft_on_github),
+                            theme,
+                        )),
+                        state => el.child(status_chip(state, theme)),
+                    })
                     .child(
                         div()
                             .flex_none()
@@ -2003,7 +2008,9 @@ impl PullRequestDetailPage {
                     theme,
                 ))
             })
-            .child(if resolved {
+            .child(if cards::is_draft_on_github(root) {
+                parts::draft_label(tr(cx, msg::review::draft_on_github), theme)
+            } else if resolved {
                 crate::card::badge(
                     "Resolved",
                     crate::icons::CHECK_CIRCLE_FILLED,
@@ -2261,7 +2268,7 @@ impl PullRequestDetailPage {
         // before starting the detail read, regardless of the active tab.
         self.diff_task = None;
         self.diff_error = None;
-        self.diff = None;
+        self.drop_diff();
         crate::markdown::render::clear_selection_surface(&self.selection_prefix);
         self.diff_refresh_owed = true;
         let cached = self.cache.borrow_mut().get(&self.target, &self.url);
@@ -2379,7 +2386,7 @@ impl PullRequestDetailPage {
                         || detail.base_ref_oid != snapshot.detail.base_ref_oid
                 }) {
                     self.diff_task = None;
-                    self.diff = None;
+                    self.drop_diff();
                     self.selected_commit = None;
                     self.diff_refresh_owed = true;
                 }
@@ -2741,11 +2748,26 @@ impl PullRequestDetailPage {
         self.diff.as_deref().unwrap_or(&EMPTY)
     }
 
+    /// Let go of the patch on screen because a newer one is on its way.
+    fn drop_diff(&mut self) {
+        let Some(diff) = self.diff.take() else { return };
+        let files = diff.files.iter().enumerate();
+        self.review.reopen = files
+            .filter(|(ix, _)| !self.review.collapsed.contains(ix))
+            .map(|(_, (path, _))| path.clone())
+            .collect();
+    }
+
     fn install_diff(&mut self, diff: Arc<ParsedDiff>, cx: &mut Context<Self>) {
         // Several files open as a list to unfold one at a time; a lone file
         // shows its diff straight away.
+        let reopen = std::mem::take(&mut self.review.reopen);
         self.review.collapsed = if diff.files.len() > 1 {
-            (0..diff.files.len()).collect()
+            let files = diff.files.iter().enumerate();
+            files
+                .filter(|(_, (path, _))| !reopen.contains(path))
+                .map(|(ix, _)| ix)
+                .collect()
         } else {
             Default::default()
         };
@@ -2779,15 +2801,18 @@ impl PullRequestDetailPage {
         self.pending_finding = !self.jump_to_focus(cx) && self.diff.is_none();
     }
 
+    fn is_compact(&self) -> bool {
+        self.page_width
+            .is_some_and(|width| width < COMPACT_NAV_PAGE)
+    }
+
     /// Floating pill nav. One raised thumb glides between equal-width segments
     /// (positioned as a fraction of the track, so it stays aligned at any label
     /// length or text scale) while each segment's icon and label fade with the
     /// thumb's coverage. The pill sizes to its content and only shrinks when
     /// the window is narrower than that.
     fn navigation(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let compact = self
-            .page_width
-            .is_some_and(|width| width < COMPACT_NAV_PAGE);
+        let compact = self.is_compact();
         let show_counts = compact || self.page_width.is_none_or(|width| width >= 560.0);
         let position = self.tab_slide.value_at(Instant::now());
         let counts = self.detail.as_ref().map(|detail| {
@@ -4570,6 +4595,15 @@ mod tests {
     use super::*;
     use crate::pull_request_test_support::{self as fixture, ScriptedRpc};
 
+    fn patch(files: &[&str]) -> String {
+        let file = |name: &&str| {
+            format!(
+                "diff --git a/{name} b/{name}\n--- a/{name}\n+++ b/{name}\n@@ -1 +1 @@\n-old\n+new\n"
+            )
+        };
+        files.iter().map(file).collect()
+    }
+
     fn snapshot(title: &str) -> DetailSnapshot {
         DetailSnapshot {
             discussion_loaded: true,
@@ -4630,7 +4664,7 @@ mod tests {
                 methods::GET_CHANGE_REQUEST_DIFF => {
                     assert_eq!(params["headRefOid"], "c".repeat(40));
                     assert_eq!(params["baseRefOid"], "d".repeat(40));
-                    zuse_rpc::RpcReply::value(&"new patch")
+                    zuse_rpc::RpcReply::value(&patch(&["added", "first", "second"]))
                 }
                 _ => panic!("unexpected RPC"),
             }
@@ -4639,7 +4673,7 @@ mod tests {
         let url = "https://github.com/a/b/pull/1";
         let mut cached = snapshot("Before push");
         cached.detail.head_ref_oid = "a".repeat(40);
-        cached.diff = Some(ParsedDiff::new("old patch".into()));
+        cached.diff = Some(ParsedDiff::new(patch(&["first", "second"])));
         cache.borrow_mut().put(None, url.into(), cached);
         let (page, cx) = cx.add_window_view(|window, cx| {
             PullRequestDetailPage::new(
@@ -4655,6 +4689,7 @@ mod tests {
         page.update(cx, |page, cx| {
             page.comment_input
                 .update(cx, |input, cx| input.set_text("Keep my draft", cx));
+            page.review.collapsed.remove(&1);
             page.select_tab(Tab::Activity, cx);
             page.update_board_preview(board_preview(&"a".repeat(40)), cx);
             page.update_board_preview(board_preview(""), cx);
@@ -4686,7 +4721,14 @@ mod tests {
             page.read_with(cx, |page, _| page.diff.is_some())
         });
         page.read_with(cx, |page, cx| {
-            assert_eq!(page.diff.as_ref().unwrap().patch, "new patch");
+            let diff = page.diff.as_ref().unwrap();
+            assert_eq!(diff.patch, patch(&["added", "first", "second"]));
+            let files = diff.files.iter().enumerate();
+            let open: Vec<_> = files
+                .filter(|(ix, _)| !page.review.collapsed.contains(ix))
+                .map(|(_, (path, _))| path.as_str())
+                .collect();
+            assert_eq!(open, ["second"], "the file being read stays open");
             assert_eq!(page.comment_input.read(cx).text(), "Keep my draft");
         });
         assert_eq!(rpc.completed(), 2);

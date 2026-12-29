@@ -1,12 +1,8 @@
-review-button = Review
-
 review-title = Dein Review
 
-review-posts_as = Postet als { $login }
+review-posts_as = Postet auf GitHub als { $login }
 
 review-checking = Dein Zugriff wird geprüft …
-
-review-summary_hint = Zusammenfassung (optional)
 
 review-comment_hint = Diesen Code kommentieren
 
@@ -21,8 +17,6 @@ review-verdict_approve = Genehmigen
 review-verdict_request_changes = Änderungen anfordern
 
 review-send = Review senden
-
-review-no_comments = Keine Kommentare zum Code
 
 review-nothing_yet = Schreib eine Zusammenfassung, oder zeig auf eine Zeile und drück +, um sie zu kommentieren.
 
@@ -116,8 +110,6 @@ review-disconnected = Zuse erreicht den Computer nicht, der dieses Review speich
 
 review-disconnected_sending = Zuse hat die Verbindung zum postenden Computer verloren. Sobald er zurück ist, siehst du hier, ob gepostet wurde.
 
-review-sent_one = Kommentar gepostet
-
 review-sent_comment = Review gesendet
 
 review-sent_approve = Du hast die Änderungen genehmigt
@@ -125,3 +117,33 @@ review-sent_approve = Du hast die Änderungen genehmigt
 review-sent_request_changes = Du hast Änderungen angefordert
 
 review-open_on_github = Auf GitHub öffnen
+
+review-finish = Review abschließen
+
+review-viewed_count = { $viewed } von { $total } angesehen
+
+review-viewed_all = Alles angesehen
+
+review-next_draft = Zum nächsten Entwurf
+
+review-done_comment = Reviewt
+
+review-done_approve = Genehmigt
+
+review-done_request_changes = Änderungen angefordert
+
+review-hint_comment = Was hältst du davon?
+
+review-hint_approve = Sag, was dir gefällt (optional)
+
+review-hint_request_changes = Was muss sich zuerst ändern?
+
+review-reply_field = Antworten …
+
+review-sent_count_plural =
+    { $count ->
+        [one] 1 Kommentar
+       *[other] { $count } Kommentare
+    }
+
+review-write_another = Noch eins schreiben

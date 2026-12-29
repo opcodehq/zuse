@@ -390,15 +390,6 @@
 .ws-diff-half .ws-diff-mark { width: 18px; }
 .ws-diff-half .ws-diff-code { padding: 0 8px 0 6px; }
 .ws-diff-line[data-focus] { box-shadow: inset 2px 0 0 var(--warning); background: color-mix(in srgb, var(--warning) 12%, transparent); }
-.ws-diff-thread { margin: 6px 12px 10px 60px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg); white-space: normal; font-family: var(--font-sans); }
-.ws-diff-thread > [data-resolved] { opacity: 0.6; }
-.ws-diff-comment { padding: 12px 14px; font-size: var(--text-sm); line-height: 1.5; color: var(--text); }
-.ws-diff-comment + .ws-diff-comment { padding-top: 0; }
-.ws-diff-comment header { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; font-size: var(--text-xs); }
-.ws-diff-comment header strong, .ws-review-draft-head strong { font-weight: 500; }
-/* What someone says starts under their name. */
-.ws-diff-comment > .ws-markdown, .ws-review-draft > :is(.ws-markdown, .ws-textarea, .ws-review-actions) { margin-left: 24px; }
-.ws-diff-comment .ws-markdown h3 { margin: 0 0 4px; font-size: var(--text-sm); }
 .ws-diff-text { flex: 1; display: flex; min-width: 0; padding-right: 12px; }
 .ws-diff-code { flex: 1; }
 
@@ -702,49 +693,7 @@ button.ws-stack-row[aria-current] { background: color-mix(in srgb, var(--text) 7
   /* Lines always wrap, so the code block never needs its horizontal scrollbar track. */
   --diffs-overflow-override: clip;
 }
-.pd-scroll .ws-diff-thread { margin-left: 12px; }
 .pd-marks { display: inline-flex; align-items: center; gap: 8px; font-family: var(--font-sans); }
-
-/* Reviewing a pull request: drafts are dashed and say so until they are posted. */
-.ws-review-draft { display: flex; flex-direction: column; gap: 6px; margin: 6px 12px 10px; padding: 10px 10px 12px 14px; border: 1px solid color-mix(in srgb, var(--warning) 32%, var(--border)); border-radius: var(--radius); background: var(--bg); color: var(--text); font-family: var(--font-sans); font-size: var(--text-sm); line-height: 1.5; white-space: normal; }
-/* A reply belongs to its thread, so it gets no box of its own. */
-:is(.ws-diff-thread, .ws-fb-body) .ws-review-draft { margin: 0; border: 0; background: none; }
-.ws-diff-thread .ws-review-draft { padding-top: 0; }
-.ws-fb-body .ws-review-draft { padding: 0; }
-.ws-review-draft-head, .ws-review-actions, .ws-review-foot, .ws-review-sent { display: flex; align-items: center; gap: 8px; }
-.ws-review-draft-head { min-height: 24px; font-size: var(--text-xs); }
-.ws-review-actions, .ws-review-draft-head > .ws-grow ~ * { gap: 4px; }
-.ws-review-draft-head > .ws-grow ~ * + * { margin-left: -4px; }
-/* A quiet button's label lines up with the text above it. */
-.ws-review-actions > .btn[data-variant="ghost"]:first-child { margin-left: -8px; }
-.ws-diff-thread > .ws-review-actions { padding: 0 14px 10px 38px; margin-top: -4px; }
-.ws-review-draft-badge { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; height: 18px; padding: 0 8px 0 6px; border-radius: 999px; background: color-mix(in srgb, var(--warning) 14%, transparent); color: var(--warning); font: 500 11px var(--font-sans); white-space: nowrap; }
-.ws-review-count { padding: 0 6px; border-radius: 999px; background: color-mix(in srgb, var(--warning) 16%, transparent); color: var(--warning); font-variant-numeric: tabular-nums; }
-.ws-review-text { white-space: pre-wrap; overflow-wrap: anywhere; }
-.ws-review-panel { width: 360px; max-width: calc(100vw - 24px); max-height: min(600px, calc(100vh - 80px)); overflow-y: auto; display: flex; flex-direction: column; gap: 12px; padding: 16px; border: 1px solid var(--popup-border); border-radius: 12px; background: var(--popup-bg); backdrop-filter: blur(16px); box-shadow: var(--shadow); font-size: var(--text-sm); z-index: 200; outline: none; }
-.ws-review-title { margin: 0; font-size: var(--text-sm); font-weight: 600; }
-.ws-review-hint, .ws-review-why { margin: 0; color: var(--text-muted); font-size: var(--text-xs); line-height: 1.45; }
-:is(.ws-review-panel, .ws-review-draft) .ws-textarea { width: auto; height: auto; flex-shrink: 0; max-height: 200px; padding: 8px 10px; resize: none; field-sizing: content; }
-.ws-review-panel .ws-review-draft, .ws-review-panel .ws-banner { margin: 0; }
-.ws-review-panel .ws-banner .ws-review-actions { margin-top: 8px; }
-.ws-review-panel .ws-review-draft > .ws-review-actions { margin-left: 0; }
-/* Rows reach past the text on both sides, so their text lines up with everything else. */
-.ws-review-list, .ws-review-verdicts { display: flex; flex-direction: column; flex-shrink: 0; margin: 0 -8px; }
-.ws-review-list { max-height: 168px; overflow-y: auto; margin-block: -4px; }
-.ws-review-list button { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-shrink: 0; height: 28px; padding: 0 8px; border: 0; border-radius: 6px; background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
-.ws-review-list .ws-mono { flex-shrink: 0; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
-.ws-review-verdicts { gap: 2px; }
-.ws-review-verdicts label { position: relative; display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 8px; border-radius: 6px; color: var(--text-muted); cursor: pointer; }
-.ws-review-list button:hover, .ws-review-verdicts label:hover { background: var(--hover); }
-.ws-review-verdicts label:has(:checked) { background: var(--selected); color: var(--text); }
-.ws-review-verdicts label:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: -1px; }
-.ws-review-verdicts label[data-disabled] { opacity: 0.45; cursor: default; background: none; }
-/* The row shows which one is picked. */
-.ws-review-verdicts input { position: absolute; opacity: 0; pointer-events: none; }
-.ws-review-verdicts label:has([value="approve"]:checked) > :nth-child(2) { color: var(--success); }
-.ws-review-verdicts label:has([value="requestChanges"]:checked) > :nth-child(2) { color: var(--warning); }
-.ws-review-foot { margin-top: 4px; }
-.ws-review-sent > :first-child { color: var(--success); }
 
 /* Add panel → pull request picker, shared by local and cloud conversations. */
 .ws-add-menu { width: 200px; padding: 4px; }

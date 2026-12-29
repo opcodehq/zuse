@@ -273,8 +273,13 @@ impl PullRequestReviews {
                 line,
                 head_ref_oid: head,
                 base_ref_oid: base,
+                misplaced,
             } => {
-                let anchor = match self.patch(&open, &head, &base).await {
+                let patch = match misplaced {
+                    false => self.patch(&open, &head, &base).await,
+                    true => None,
+                };
+                let anchor = match patch {
                     Some(patch) => patch
                         .anchor(&path, side, start_line, line)
                         .ok_or_else(|| other("GitHub doesn't take comments on these lines."))?,
@@ -282,15 +287,27 @@ impl PullRequestReviews {
                     None => Anchor::unread(path, side, start_line, line),
                 };
                 let place = Place::Lines { anchor, head, base };
-                self.change(&open, |saved| saved.write(id, body, place))??;
+                let draft = Draft {
+                    id,
+                    body,
+                    place,
+                    misplaced,
+                };
+                self.change(&open, |saved| saved.write(draft))??;
             }
             ReviewEdit::Reply {
                 id,
                 thread_id: thread,
                 body,
-            } => self.change(&open, |saved| {
-                saved.write(id, body, Place::Reply { thread })
-            })??,
+            } => {
+                let draft = Draft {
+                    id,
+                    body,
+                    place: Place::Reply { thread },
+                    misplaced: false,
+                };
+                self.change(&open, |saved| saved.write(draft))??;
+            }
             ReviewEdit::Text { id, body } => {
                 self.change(&open, |saved| saved.reword(&id, body))??
             }
@@ -457,7 +474,7 @@ impl PullRequestReviews {
                 };
                 let found = if !anchor.is_unread() {
                     patch.place(anchor)
-                } else if head == new_head {
+                } else if head == new_head && !draft.misplaced {
                     patch.anchor(&anchor.path, anchor.side, anchor.start, anchor.line)
                 } else {
                     None
@@ -499,9 +516,6 @@ fn shown(url: &str, saved: &Saved, known: &Known) -> PullRequestReview {
     PullRequestReview {
         url: url.to_owned(),
         revision: saved.revision,
-        head_ref_oid: context
-            .map(|context| context.head.clone())
-            .unwrap_or_default(),
         access: context.map(|context| {
             let mut access = context.access.clone();
             if known.read_only && access.blocked.is_none() {

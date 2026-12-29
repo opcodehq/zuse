@@ -42,12 +42,14 @@ impl Draft {
             id: self.id.clone(),
             body: self.body.clone(),
             place: match &self.place {
-                Place::Lines { anchor, .. } => DraftPlace::Lines(DraftLines {
+                Place::Lines { anchor, head, base } => DraftPlace::Lines(DraftLines {
                     path: anchor.path.clone(),
                     side: anchor.side,
                     start_line: anchor.start,
                     line: anchor.line,
                     code: anchor.code.join("\n"),
+                    head_ref_oid: head.clone(),
+                    base_ref_oid: base.clone(),
                 }),
                 Place::Reply { thread } => DraftPlace::Reply {
                     thread_id: thread.clone(),
@@ -61,6 +63,10 @@ impl Draft {
 /// An attempt to send. Its comments can't change until it has ended.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(super) struct Sending {
+    /// Tells this attempt from any other, also one of an engine that is still
+    /// closing while the next one has started.
+    #[serde(default)]
+    pub attempt: String,
     pub view: ReviewSending,
     pub summary: String,
     /// The review on GitHub that holds the comments until it is submitted.
@@ -113,9 +119,21 @@ impl Saved {
             .is_some_and(|sending| sending.view.verdict.is_some())
     }
 
-    /// GitHub has published what was being sent.
-    pub fn delivered(&mut self, url: String) {
-        let Some(sending) = self.sending.take() else {
+    /// This attempt, while it hasn't ended.
+    pub fn attempt(&mut self, attempt: &str) -> Option<&mut Sending> {
+        self.sending
+            .as_mut()
+            .filter(|sending| sending.attempt == attempt)
+    }
+
+    /// End this attempt. Does nothing when it was ended by someone else.
+    fn end(&mut self, attempt: &str) -> Option<Sending> {
+        self.sending.take_if(|sending| sending.attempt == attempt)
+    }
+
+    /// GitHub has published what this attempt was sending.
+    pub fn delivered(&mut self, attempt: &str, url: String) {
+        let Some(sending) = self.end(attempt) else {
             return;
         };
         self.sent_revision = self.revision;
@@ -134,12 +152,19 @@ impl Saved {
         });
     }
 
-    /// Nothing was published: everything is a draft again.
-    pub fn returned(&mut self, problem: ReviewProblem) {
-        if let Some(sending) = self.sending.take() {
+    /// This attempt published nothing: everything is a draft again.
+    pub fn returned(&mut self, attempt: &str, problem: ReviewProblem) {
+        if let Some(sending) = self.end(attempt) {
             self.leftover = sending.review.or(self.leftover.take());
+            self.problem = Some(problem);
         }
-        self.problem = Some(problem);
+    }
+
+    /// Nobody can say yet whether this attempt arrived.
+    pub fn unconfirmed(&mut self, attempt: &str, problem: ReviewProblem) {
+        if self.attempt(attempt).is_some() {
+            self.problem = Some(problem);
+        }
     }
 
     /// Whether a person started this review on GitHub. One that Zuse left
@@ -155,14 +180,18 @@ impl Saved {
             || self.leftover.is_some()
     }
 
-    pub fn begin(&mut self, verdict: Option<ReviewVerdict>, drafts: Vec<String>) {
+    /// Start an attempt, and return what tells it from the others.
+    pub fn begin(&mut self, verdict: Option<ReviewVerdict>, drafts: Vec<String>) -> String {
+        let attempt = uuid::Uuid::new_v4().to_string();
         self.problem = None;
         self.sending = Some(Sending {
+            attempt: attempt.clone(),
             view: ReviewSending { verdict, drafts },
             summary: verdict.map(|_| self.summary.clone()).unwrap_or_default(),
             review: None,
             submitted: false,
         });
+        attempt
     }
 }
 

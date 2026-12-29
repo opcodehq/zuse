@@ -59,6 +59,22 @@ export function threadCards(threads: readonly DiffThread[] | null | undefined): 
 /** The thread a card stands for. */
 export const threadOf = <T extends DiffThread>(threads: readonly T[] | null | undefined, key: string) => threads?.find((thread) => key === `thread:${thread.id || thread.comments[0]?.id}`);
 
+/** Where a hunk's lines start on each side, and how many there are; as @pierre/diffs parses it. */
+export interface HunkLines {
+  additionStart: number;
+  additionCount: number;
+  deletionStart: number;
+  deletionCount: number;
+}
+
+/** The lines from `from` to `to`, up to the end of the hunk `from` is in: GitHub takes no comment that reaches past it. */
+export function withinHunk(hunks: readonly HunkLines[], side: Side, from: number, to: number): { startLine: number; line: number } {
+  const spans = hunks.map((hunk) => (side === "new" ? [hunk.additionStart, hunk.additionStart + hunk.additionCount - 1] : [hunk.deletionStart, hunk.deletionStart + hunk.deletionCount - 1]) as [number, number]);
+  const [first, last] = spans.find(([start, end]) => from >= start && from <= end) ?? [from, from];
+  const end = Math.min(Math.max(to, first), last);
+  return { startLine: Math.min(from, end), line: Math.max(from, end) };
+}
+
 /** Looks up the cards under one diff line of a file: a context line carries both sides' cards. */
 export function cardIndex(cards: readonly LineCard[] | null | undefined): (path: string, line: LineNumbers) => LineCard[] {
   const map = new Map<string, { order: number; card: LineCard }[]>();

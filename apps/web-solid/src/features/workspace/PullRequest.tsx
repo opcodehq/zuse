@@ -22,7 +22,7 @@ import { threadCards, threadOf, type DiffFocus, type DiffThread } from "./placem
 import { PatchDiff } from "./PatchDiff";
 import { PullRequestReview } from "../reviews/PullRequestReview";
 import { createReviewDesk, DraftCard, ThreadActions, ThreadCard, type ReviewActions } from "./ReviewCards";
-import { ReviewButton, ReviewNotice } from "./ReviewPanel";
+import { ReviewBar, ReviewNotice } from "./ReviewPanel";
 import { Avatar, Banner, DiffStat, Empty, Loading, PrStateIcon, SectionHead } from "./parts";
 import { errorText, linkedPrMetadataFor, linkedPullRequests, linkRoute, liveSubscribe, readErrorText, setWorkspace, workspace, type Target } from "./store";
 import { createFlowRequest, createFlows, createStack, MERGE_METHODS as METHODS, QueueRow, queueItem, StackSection, StartOnTop, type MergeMethod as Method } from "./PullRequestFlows";
@@ -238,13 +238,19 @@ export function PullRequestDetail(props: { target: Target; url: string; own: boo
   const desk = createReviewDesk(() => props.target, props.url, () => read());
   const review: ReviewActions = { desk, post: (id) => { const d = detail(); if (d) void desk().post(id, d.headRefOid); } };
 
-  /** Scroll the diff to a comment being written, or to the thread it answers. */
+  /** The thread to open in the feedback, when its lines are not in the diff anymore. */
+  const [reveal, setReveal] = createSignal<{ id: string } | null>(null);
+  /** Go to a comment being written: its lines in the diff, or the thread it answers. */
   const showDraft = (id: string) => {
     const place = desk().place(id);
     const thread = place?.kind === "reply" ? detail()?.reviewThreads?.find((known) => known.id === place.threadId) : undefined;
     const at = place?.kind === "lines" ? { ...place, line: place.startLine, end: place.line } : thread && threadCards([thread])[0];
-    if (!at) return;
     setReviewOpen(false);
+    if (!at) {
+      if (!thread) return;
+      setReveal({ id: thread.id });
+      return void setTab("overview");
+    }
     setDiffFocus({ path: at.path, side: at.side, line: at.line, end: "end" in at ? at.end : at.line, key: Date.now() });
   };
 
@@ -457,7 +463,6 @@ export function PullRequestDetail(props: { target: Target; url: string; own: boo
                   { value: "files", label: `Files ${d().files.length}` },
                 ]}
               />
-              <Show when={tab() === "files" && desk().review}><div class="ws-grow" /><ReviewButton {...review} open={reviewOpen()} onOpenChange={setReviewOpen} onShow={showDraft} /></Show>
             </div>
             <Show when={!reviewOpen()}><ReviewNotice desk={desk} /></Show>
             <Switch>
@@ -531,7 +536,7 @@ export function PullRequestDetail(props: { target: Target; url: string; own: boo
                       setTab("files");
                     }}
                   />
-                  <FeedbackSection detail={d()} review={review} onAdd={addToChat} />
+                  <FeedbackSection detail={d()} review={review} reveal={reveal()} onAdd={addToChat} />
                 </div>
               </Match>
               <Match when={tab() === "activity"}>
@@ -574,6 +579,7 @@ export function PullRequestDetail(props: { target: Target; url: string; own: boo
                 <Show when={patch() !== null} fallback={<Show when={!patchError()}><Loading label="Loading diff" /></Show>}>
                   <PatchView patch={patch() ?? ""} label={`${plural(d().files.length, "changed file")}`} detail={d()} review={review} focus={diffFocus()} />
                 </Show>
+                <Show when={desk().review}><ReviewBar {...review} files={d().files.map((file) => file.path)} threads={d().reviewThreads} open={reviewOpen()} onOpenChange={setReviewOpen} onShow={showDraft} /></Show>
               </Match>
             </Switch>
           </div>
@@ -590,6 +596,8 @@ function PatchView(props: { patch: string; label: string; detail: ChangeRequestD
   const empty = createMemo(() => parsePatch(props.patch).length === 0);
   const desk = () => props.review.desk();
   const cards = createMemo(() => [...threadCards(props.detail.reviewThreads), ...desk().placed()], { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) });
+  const isDraft = (key: string) => key.startsWith("draft:") || !!desk().replyTo(key.slice("thread:".length));
+  const drafts = (path: string) => cards().filter((card) => card.path === path && isDraft(card.key)).length;
   // An engine from before reviews can't tell GitHub what was viewed, so it lasts as long as the page.
   const [viewed, setViewed] = createSignal<ReadonlySet<string>>(new Set());
   const mark = (path: string, on: boolean) => {
@@ -603,6 +611,7 @@ function PatchView(props: { patch: string; label: string; detail: ChangeRequestD
         label={props.label}
         focus={props.focus}
         cards={cards()}
+        drafts={drafts}
         renderCard={(key) => (
           <Show when={key.startsWith("draft:")} fallback={<Show when={threadOf(props.detail.reviewThreads, key)}>{(thread) => <ThreadCard thread={thread()} {...props.review} />}</Show>}>
             <DraftCard id={key.slice("draft:".length)} {...props.review} />
@@ -751,10 +760,15 @@ function CheckRow(props: { check: ChangeRequestCheck }) {
   );
 }
 
-function FeedbackSection(props: { detail: ChangeRequestDetail; review: ReviewActions; onAdd: (text: string, what: string, replaces?: string[]) => void }) {
+function FeedbackSection(props: { detail: ChangeRequestDetail; review: ReviewActions; reveal: { id: string } | null; onAdd: (text: string, what: string, replaces?: string[]) => void }) {
   const groups = createMemo(() => groupFeedback(props.detail));
   const [open, setOpen] = createSignal(true);
   const [showClosed, setShowClosed] = createSignal(false);
+  createEffect(() => props.reveal, (reveal) => {
+    if (!reveal) return;
+    setOpen(true);
+    if (groups().closed.some((item) => item.id === reveal.id)) setShowClosed(true);
+  });
   return (
     <Show when={groups().open.length || groups().closed.length}>
       <section class="ws-pr-section" aria-label="Feedback">
@@ -766,7 +780,7 @@ function FeedbackSection(props: { detail: ChangeRequestDetail; review: ReviewAct
         <Show when={open()}>
           <Show when={groups().open.length}>
             <div class="ws-fb-list" role="list" aria-label="Open feedback">
-              <For each={groups().open}>{(item) => <FeedbackRow item={item} thread={props.detail.reviewThreads?.find((thread) => thread.id === item.id)} review={props.review} onAdd={(text) => props.onAdd(text, "Comment")} />}</For>
+              <For each={groups().open}>{(item) => <FeedbackRow item={item} thread={props.detail.reviewThreads?.find((thread) => thread.id === item.id)} review={props.review} reveal={props.reveal} onAdd={(text) => props.onAdd(text, "Comment")} />}</For>
             </div>
           </Show>
           <Show when={groups().closed.length}>
@@ -777,7 +791,7 @@ function FeedbackSection(props: { detail: ChangeRequestDetail; review: ReviewAct
             </button>
             <Show when={showClosed()}>
               <div class="ws-fb-list" role="list" aria-label="Resolved feedback">
-                <For each={groups().closed}>{(item) => <FeedbackRow item={item} thread={props.detail.reviewThreads?.find((thread) => thread.id === item.id)} review={props.review} onAdd={(text) => props.onAdd(text, "Comment")} />}</For>
+                <For each={groups().closed}>{(item) => <FeedbackRow item={item} thread={props.detail.reviewThreads?.find((thread) => thread.id === item.id)} review={props.review} reveal={props.reveal} onAdd={(text) => props.onAdd(text, "Comment")} />}</For>
               </div>
             </Show>
           </Show>
@@ -787,13 +801,19 @@ function FeedbackSection(props: { detail: ChangeRequestDetail; review: ReviewAct
   );
 }
 
-function FeedbackRow(props: { item: FeedbackItem; thread?: DiffThread; review: ReviewActions; onAdd: (text: string) => void }) {
+function FeedbackRow(props: { item: FeedbackItem; thread?: DiffThread; review: ReviewActions; reveal: { id: string } | null; onAdd: (text: string) => void }) {
   const [expanded, setExpanded] = createSignal(false);
+  let row!: HTMLElement;
+  createEffect(() => props.reveal, (reveal) => {
+    if (reveal?.id !== props.item.id) return;
+    setExpanded(true);
+    requestAnimationFrame(() => row.scrollIntoView({ block: "center" }));
+  });
   const closed = () => props.item.resolved || props.item.outdated;
   const prompt = () => fixPrompt(props.item);
   const toggle = () => setExpanded(!expanded());
   return (
-    <article class="ws-fb" role="listitem" data-closed={closed() ? "" : undefined} data-expanded={expanded() ? "" : undefined}>
+    <article ref={row} class="ws-fb" role="listitem" data-closed={closed() ? "" : undefined} data-expanded={expanded() ? "" : undefined}>
       <div class="ws-fb-row">
         <button type="button" class="ws-fb-toggle" aria-expanded={expanded() ? "true" : "false"} onClick={toggle}>
           <Show when={closed()} fallback={<Avatar login={props.item.author} />}>

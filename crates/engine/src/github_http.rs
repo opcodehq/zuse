@@ -889,7 +889,9 @@ impl EtagCache {
     }
 
     fn clear_prefix(&mut self, prefix: &str) {
-        self.entries.retain(|k, _| !k.contains(prefix));
+        let prefix = prefix.to_ascii_lowercase();
+        self.entries
+            .retain(|k, _| !k.to_ascii_lowercase().contains(&prefix));
         self.order.retain(|k| self.entries.contains_key(k));
     }
 }

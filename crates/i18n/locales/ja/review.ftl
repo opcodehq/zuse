@@ -1,12 +1,8 @@
-review-button = レビュー
-
 review-title = あなたのレビュー
 
-review-posts_as = { $login } として投稿
+review-posts_as = { $login } として GitHub に投稿
 
 review-checking = アクセス権を確認中…
-
-review-summary_hint = 概要（任意）
 
 review-comment_hint = このコードにコメント
 
@@ -21,8 +17,6 @@ review-verdict_approve = 承認
 review-verdict_request_changes = 変更を依頼
 
 review-send = レビューを送信
-
-review-no_comments = コードへのコメントはありません
 
 review-nothing_yet = 概要を書くか、行にカーソルを合わせて + を押すとコメントできます。
 
@@ -113,8 +107,6 @@ review-disconnected = このレビューを保存しているコンピュータ�
 
 review-disconnected_sending = 投稿を行うコンピューターとの接続が切れました。再接続すると、投稿されたかどうかがここに表示されます。
 
-review-sent_one = コメントを投稿しました
-
 review-sent_comment = レビューを送信しました
 
 review-sent_approve = この変更を承認しました
@@ -122,3 +114,32 @@ review-sent_approve = この変更を承認しました
 review-sent_request_changes = 変更を依頼しました
 
 review-open_on_github = GitHub で開く
+
+review-finish = レビューを仕上げる
+
+review-viewed_count = { $total } 件中 { $viewed } 件を確認済み
+
+review-viewed_all = すべて確認済み
+
+review-next_draft = 次の下書きへ移動
+
+review-done_comment = レビュー済み
+
+review-done_approve = 承認済み
+
+review-done_request_changes = 変更を依頼済み
+
+review-hint_comment = どう思いましたか？
+
+review-hint_approve = よかった点を書く（任意）
+
+review-hint_request_changes = 先に何を変えるべきですか？
+
+review-reply_field = 返信…
+
+review-sent_count_plural =
+    { $count ->
+       *[other] コメント { $count } 件
+    }
+
+review-write_another = もう一つ書く

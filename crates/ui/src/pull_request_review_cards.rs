@@ -2,6 +2,10 @@
 //! being written, with the buttons that answer, resolve and post. Threads in
 //! the Activity tab end in the same buttons.
 use super::code::{StreamRow, line_numbers};
+use super::parts::{
+    AVATAR_SIZE, RADIUS, draft_label, field_box, glyph_button, main_button, not_sent_yet,
+    small_button, speaker,
+};
 use super::placement::{self, Anchor, Card, Focus};
 use super::*;
 use crate::pull_request_review::{PickedLines, ReviewPosted};
@@ -11,12 +15,8 @@ use zuse_protocol::code_review::FindingSide;
 use zuse_protocol::pull_request_review::FileViewed;
 
 const PLUS_SIZE: f32 = 18.0;
-const AVATAR_SIZE: f32 = 16.0;
 /// What someone says starts under their name.
-const UNDER_NAME: f32 = AVATAR_SIZE + 8.0;
-/// Room around a small button's label, taken back where the label lines up
-/// with text above it.
-const BUTTON_PADDING: f32 = 8.0;
+const UNDER_NAME: f32 = AVATAR_SIZE + 10.0;
 
 /// Lines being picked to comment on, while the button is down.
 pub(super) struct Picking {
@@ -25,6 +25,9 @@ pub(super) struct Picking {
     hunk: Range<usize>,
     from: u32,
     lines: Focus,
+    /// The commits on screen when it began, whose lines these are.
+    head: String,
+    base: String,
 }
 
 /// The patch rows of the hunk that `row` belongs to.
@@ -35,10 +38,9 @@ fn hunk_around(rows: &[CodeRow], row: usize) -> Range<usize> {
     row - before..row + after
 }
 
-/// A comment waiting for its author, who may only see it on GitHub.
-fn is_draft_on_github(thread: &ChangeRequestReviewThread) -> bool {
-    let pending = |comment: &zuse_protocol::ChangeRequestComment| comment.state == "PENDING";
-    thread.comments.first().is_some_and(pending)
+/// A comment of a review its author began on GitHub. Only they see it.
+pub(super) fn is_draft_on_github(comment: &zuse_protocol::ChangeRequestComment) -> bool {
+    comment.state == "PENDING"
 }
 
 impl PullRequestDetailPage {
@@ -188,7 +190,9 @@ impl PullRequestDetailPage {
     }
 
     fn pick_from(&mut self, row: usize, side: FindingSide, cx: &mut Context<Self>) {
-        let Some(diff) = &self.diff else { return };
+        let (Some(diff), Some(detail)) = (&self.diff, &self.detail) else {
+            return;
+        };
         let file = diff.files.partition_point(|(_, start)| *start <= row);
         let (Some((path, _)), Some(line)) = (
             file.checked_sub(1).and_then(|file| diff.files.get(file)),
@@ -200,6 +204,8 @@ impl PullRequestDetailPage {
             hunk: hunk_around(&diff.rows, row),
             from: line,
             lines: Focus::new(path.clone(), side, line, line),
+            head: detail.head_ref_oid.clone(),
+            base: detail.base_ref_oid.clone(),
         });
         cx.notify();
     }
@@ -221,7 +227,7 @@ impl PullRequestDetailPage {
 
     /// The button was let go: write a comment on the lines it went over.
     pub(super) fn finish_picking(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(picking), Some(detail)) = (self.review.picking.take(), &self.detail) else {
+        let Some(picking) = self.review.picking.take() else {
             return;
         };
         let lines = PickedLines {
@@ -229,8 +235,8 @@ impl PullRequestDetailPage {
             side: picking.lines.side,
             start: picking.lines.start,
             line: picking.lines.end,
-            head: detail.head_ref_oid.clone(),
-            base: detail.base_ref_oid.clone(),
+            head: picking.head,
+            base: picking.base,
         };
         self.desk
             .update(cx, |desk, cx| desk.comment_on(lines, window, cx));
@@ -261,7 +267,8 @@ impl PullRequestDetailPage {
             .w_full()
             .pl(px(crate::changes::ACCENT_BAR_WIDTH + gutter + marker))
             .pr(px(12.0))
-            .py(px(8.0))
+            .pt(px(8.0))
+            .pb(px(12.0))
             .children(content)
             .into_any_element()
     }
@@ -278,12 +285,14 @@ impl PullRequestDetailPage {
         let detail = self.detail.as_ref()?;
         let thread = detail.review_threads.as_deref()?.get(ix)?;
         let resolved = self.is_resolved(thread, cx);
+        let replying = self.desk.read(cx).reply_to(&thread.id).is_some();
+        let read = self.feedback_expanded.get(&reading(thread)) == Some(&true);
+        if resolved && !read && !replying {
+            return Some(self.resolved_thread(ix, thread, theme, cx));
+        }
         let first = thread_base(detail, ix);
-        let mut comments = div()
-            .flex()
-            .flex_col()
-            .gap(px(12.0))
-            .when(resolved, |el| el.opacity(0.6));
+        let last = thread.comments.len().saturating_sub(1);
+        let mut comments = div().flex().flex_col();
         for (k, comment) in thread.comments.iter().enumerate() {
             let body = match self.activity_bodies.get(first + k) {
                 Some(tree) => rich_text(
@@ -302,53 +311,68 @@ impl PullRequestDetailPage {
                     .child(SensitiveText::new(comment.body.clone()))
                     .into_any_element(),
             };
+            let who = speaker(
+                &comment.author.login,
+                format!("pr-diff-thread-{ix}-{k}"),
+                theme,
+            );
+            let when = if is_draft_on_github(comment) {
+                draft_label(tr(cx, msg::review::draft_on_github), theme)
+            } else {
+                div()
+                    .text_color(theme.text_faint)
+                    .child(activity_time(&comment.created_at))
+            };
             comments = comments.child(
                 div()
+                    .relative()
                     .flex()
                     .flex_col()
-                    .gap(px(4.0))
+                    .gap(px(2.0))
+                    .pb(px(14.0))
+                    // A line from one person to the next, so a thread reads
+                    // as one conversation.
+                    .when(k < last, |el| {
+                        el.child(
+                            div()
+                                .absolute()
+                                .top(px(AVATAR_SIZE + 6.0))
+                                .bottom(px(6.0))
+                                .left(px(AVATAR_SIZE / 2.0 - 0.5))
+                                .w(px(1.0))
+                                .bg(theme.separator()),
+                        )
+                    })
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(8.0))
+                            .gap(px(10.0))
                             .text_size(crate::typography::text_xs())
-                            .children(speaker(
-                                &comment.author.login,
-                                format!("pr-diff-thread-{ix}-{k}"),
-                                theme,
-                            ))
-                            .child(
-                                div()
-                                    .text_color(theme.text_faint)
-                                    .child(activity_time(&comment.created_at)),
-                            )
-                            .when(k == 0 && resolved, |el| {
-                                el.child(
-                                    div()
-                                        .text_color(theme.text_faint)
-                                        .child(tr(cx, msg::review::resolved)),
-                                )
-                            }),
+                            .children(who)
+                            .child(when),
                     )
                     .child(div().min_w_0().pl(px(UNDER_NAME)).child(body)),
             );
         }
-        // A reply being written has a name of its own, level with the others.
-        let replying = self.desk.read(cx).reply_to(&thread.id).is_some();
         Some(
             div()
                 .id(("pr-diff-thread", ix))
                 .debug_selector(move || format!("pr-diff-thread-{ix}"))
                 .flex()
                 .flex_col()
-                .gap(px(8.0))
-                .px(px(14.0))
-                .py(px(12.0))
-                .border_1()
-                .border_color(theme.border)
-                .rounded(px(8.0))
-                .bg(theme.glass())
+                .px(px(16.0))
+                .pt(px(14.0))
+                .pb(px(if replying { 16.0 } else { 14.0 }))
+                .rounded(px(RADIUS))
+                .bg(theme.ink(0.05))
+                .when(resolved, |el| {
+                    el.child(
+                        div()
+                            .mb(px(8.0))
+                            .child(resolved_line(ix, thread, None, theme, cx)),
+                    )
+                })
                 .child(comments)
                 .children(self.thread_actions(ix, thread, theme, cx).map(|actions| {
                     div()
@@ -359,14 +383,47 @@ impl PullRequestDetailPage {
         )
     }
 
+    /// A resolved thread is one quiet line, until someone wants to read it.
+    fn resolved_thread(
+        &self,
+        ix: usize,
+        thread: &ChangeRequestReviewThread,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let said = thread.comments.first().map(|comment| {
+            let words = handoff::plain(&comment.body);
+            format!("{}: {words}", comment.author.login)
+        });
+        div()
+            .id(("pr-diff-thread", ix))
+            .debug_selector(move || format!("pr-diff-thread-{ix}"))
+            .pl(px(16.0))
+            .pr(px(6.0))
+            .py(px(6.0))
+            .rounded(px(RADIUS))
+            .bg(theme.ink(0.05))
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(resolved_line(ix, thread, said, theme, cx)),
+            )
+            .children(self.resolve_button(ix, thread, theme, cx))
+            .into_any_element()
+    }
+
     /// Whether a thread is resolved, counting a press GitHub hasn't shown yet.
     pub(super) fn is_resolved(&self, thread: &ChangeRequestReviewThread, cx: &App) -> bool {
         let pressed = self.desk.read(cx).resolved(&thread.id);
         pressed.unwrap_or(thread.is_resolved)
     }
 
-    /// What can be done with a thread: the reply being written, or the
-    /// buttons to reply, resolve and reopen. None when it's only for reading.
+    /// What can be done with a thread: the reply being written, or where to
+    /// start one, resolve and reopen. None when it's only for reading.
     pub(super) fn thread_actions(
         &self,
         ix: usize,
@@ -374,72 +431,100 @@ impl PullRequestDetailPage {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if is_draft_on_github(thread) {
-            return Some(
-                div()
-                    .flex()
-                    .child(draft_badge(tr(cx, msg::review::draft_on_github), theme))
-                    .into_any_element(),
-            );
-        }
         let desk = self.desk.read(cx);
-        if thread.id.is_empty() || desk.review().is_none() {
+        let on_github = thread.comments.first().is_some_and(is_draft_on_github);
+        if on_github || thread.id.is_empty() || desk.review().is_none() {
             return None;
         }
         if let Some(id) = desk.reply_to(&thread.id) {
             return Some(self.draft_card(&id, None, theme, cx));
         }
         let can_reply = desk.can_comment() && thread.viewer_can_reply != Some(false);
-        let resolved = self.is_resolved(thread, cx);
-        let can_change = if resolved {
-            thread.viewer_can_unresolve
-        } else {
-            thread.viewer_can_resolve
-        } == Some(true);
-        if !can_reply && !can_change {
+        let change = self.resolve_button(ix, thread, theme, cx);
+        if !can_reply && change.is_none() {
             return None;
         }
-        let (reply, change) = (thread.id.clone(), thread.id.clone());
+        let reply = thread.id.clone();
+        // Answering starts in what looks like a field, because it becomes one.
+        let field = can_reply.then(|| {
+            div()
+                .id(SharedString::from(format!("pr-thread-reply-{ix}")))
+                .debug_selector(move || format!("pr-thread-reply-{ix}"))
+                .role(gpui::Role::Button)
+                .aria_label(tr(cx, msg::review::reply))
+                .tab_index(0)
+                .flex_1()
+                .min_w_0()
+                .h(px(32.0))
+                .px(px(12.0))
+                .rounded(px(8.0))
+                .bg(theme.ink(0.05))
+                .border_1()
+                .border_color(gpui::transparent_black())
+                .focus_visible(|style| style.border_color(theme.accent))
+                .hover(|style| style.bg(theme.ink(0.09)))
+                .flex()
+                .items_center()
+                .cursor_text()
+                .text_size(crate::typography::text_sm())
+                .text_color(theme.text_faint)
+                .child(tr(cx, msg::review::reply_field))
+                .on_click(cx.listener(move |page, _, window, cx| {
+                    page.desk
+                        .update(cx, |desk, cx| desk.reply(&reply, window, cx));
+                }))
+        });
         Some(
             div()
                 .flex()
                 .items_center()
-                .gap(px(4.0))
-                .ml(px(-BUTTON_PADDING))
-                .when(can_reply, |el| {
-                    let label = tr(cx, msg::review::reply);
-                    el.child(
-                        small_button(format!("pr-thread-reply-{ix}"), label, theme).on_click(
-                            cx.listener(move |page, _, window, cx| {
-                                page.desk
-                                    .update(cx, |desk, cx| desk.reply(&reply, window, cx));
-                            }),
-                        ),
-                    )
-                })
-                .when(can_change, |el| {
-                    let label = if resolved {
-                        tr(cx, msg::review::reopen)
-                    } else {
-                        tr(cx, msg::review::resolve)
-                    };
-                    el.child(
-                        small_button(format!("pr-thread-resolve-{ix}"), label, theme).on_click(
-                            cx.listener(move |page, _, _, cx| {
-                                let id = change.clone();
-                                page.desk
-                                    .update(cx, |desk, cx| desk.resolve(id, !resolved, cx));
-                            }),
-                        ),
-                    )
-                })
+                .gap(px(6.0))
+                .children(field)
+                .children(change)
                 .into_any_element(),
+        )
+    }
+
+    /// Resolve or reopen, for who may.
+    fn resolve_button(
+        &self,
+        ix: usize,
+        thread: &ChangeRequestReviewThread,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        self.desk.read(cx).review()?;
+        let resolved = self.is_resolved(thread, cx);
+        let allowed = if resolved {
+            thread.viewer_can_unresolve
+        } else {
+            thread.viewer_can_resolve
+        };
+        if allowed != Some(true) {
+            return None;
+        }
+        let label = if resolved {
+            tr(cx, msg::review::reopen)
+        } else {
+            tr(cx, msg::review::resolve)
+        };
+        let (id, read) = (thread.id.clone(), reading(thread));
+        Some(
+            small_button(format!("pr-thread-resolve-{ix}"), label, theme)
+                .debug_selector(move || format!("pr-thread-resolve-{ix}"))
+                .px(px(12.0))
+                .on_click(cx.listener(move |page, _, _, cx| {
+                    page.feedback_expanded.remove(&read);
+                    let id = id.clone();
+                    page.desk
+                        .update(cx, |desk, cx| desk.resolve(id, !resolved, cx));
+                })),
         )
     }
 
     /// A comment being written, or waiting to be sent. It says it is a draft
     /// for as long as it is one. `lines` are the ones it is about; a reply has
-    /// none, and no box either: it belongs to its thread.
+    /// none.
     fn draft_card(
         &self,
         id: &str,
@@ -448,7 +533,7 @@ impl PullRequestDetailPage {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let desk = self.desk.read(cx);
-        let sending = desk.is_sending(Some(id)) || desk.is_sending(None);
+        let sending = desk.is_sending(Some(id));
         let input = desk.editor(id).filter(|_| !sending).cloned();
         let text = desk.text(id, cx);
         let login = desk.access().map(|access| access.login.clone());
@@ -467,21 +552,25 @@ impl PullRequestDetailPage {
                 ))
                 .child(tr(cx, msg::review::posting))
         } else {
-            draft_badge(tr(cx, msg::review::draft), theme)
+            draft_label(tr(cx, msg::review::draft), theme)
         };
         let range = lines.filter(|(start, line)| start < line);
         let range = range.map(|(start, line)| {
             let range = tr(cx, |l| {
                 msg::review::lines(l, line.to_string(), start.to_string())
             });
-            div().text_color(theme.text_faint).child(range)
+            div()
+                .min_w_0()
+                .truncate()
+                .text_color(theme.text_faint)
+                .child(range)
         });
         let name = login.map(|login| speaker(&login, format!("pr-draft-by-{id}"), theme));
         let header = div()
             .min_h(px(24.0))
             .flex()
             .items_center()
-            .gap(px(8.0))
+            .gap(px(10.0))
             .text_size(crate::typography::text_xs())
             .children(name.into_iter().flatten())
             .child(status)
@@ -493,35 +582,42 @@ impl PullRequestDetailPage {
                 .child(div().flex_1())
                 .child(self.closed_draft_actions(id, theme, cx))
         };
+        // While it is written, the card itself is the field.
+        let written = id.to_owned();
         let body = match &input {
             Some(input) => div()
+                .on_key_down(cx.listener(move |page, event: &gpui::KeyDownEvent, _, cx| {
+                    let key = &event.keystroke;
+                    if key.key == "enter" && key.modifiers.secondary() {
+                        page.desk.update(cx, |desk, cx| desk.done(&written, cx));
+                        cx.stop_propagation();
+                    }
+                }))
                 .flex()
                 .flex_col()
                 .gap(px(8.0))
-                .child(writing_box(input, 56.0, theme, cx))
+                .child(field_box(input, 44.0, cx))
                 .child(self.open_draft_actions(id, theme, cx)),
             None => div()
+                .pr(px(6.0))
                 .text_size(crate::typography::text_md())
                 .text_color(theme.text)
-                .child(text),
+                .child(SensitiveText::new(text)),
         };
-        div()
+        not_sent_yet(theme)
             .id(SharedString::from(format!("pr-draft-{id}")))
             .debug_selector(|| "pr-draft".into())
             .w_full()
             .min_w_0()
             .flex()
             .flex_col()
-            .gap(px(4.0))
-            .when(lines.is_some(), |el| {
-                el.pl(px(14.0))
-                    .pr(px(10.0))
-                    .pt(px(8.0))
-                    .pb(px(12.0))
-                    .rounded(px(8.0))
-                    .border_1()
-                    .border_color(theme.warning.opacity(0.35))
-                    .bg(theme.glass())
+            .gap(px(2.0))
+            .pl(px(16.0))
+            .pr(px(10.0))
+            .pt(px(10.0))
+            .pb(px(if input.is_some() { 10.0 } else { 14.0 }))
+            .when(input.is_some(), |el| {
+                el.border_color(theme.warning.opacity(0.6))
             })
             .child(header)
             .child(div().min_w_0().pl(px(UNDER_NAME)).child(body))
@@ -569,14 +665,17 @@ impl PullRequestDetailPage {
         let empty = self.desk.read(cx).text(id, cx).trim().is_empty();
         let (delete, done) = (id.to_owned(), id.to_owned());
         let label = tr(cx, msg::review::delete);
+        let id_of = |name: &str| format!("pr-draft-{name}-{id}");
+        let bin = crate::icons::TRASH_BIN_MINIMALISTIC;
         div()
             .flex()
             .items_center()
             .gap(px(4.0))
             .child(
-                small_button(format!("pr-draft-delete-{id}"), label, theme)
+                glyph_button(id_of("delete"), bin, label, theme)
                     .debug_selector(|| "pr-draft-delete".into())
-                    .ml(px(-BUTTON_PADDING))
+                    // Its icon lines up with the text above it.
+                    .ml(px(-6.0))
                     .on_click(cx.listener(move |page, _, _, cx| {
                         page.desk.update(cx, |desk, cx| desk.discard(&delete, cx));
                     })),
@@ -584,18 +683,13 @@ impl PullRequestDetailPage {
             .child(div().flex_1())
             .children(self.post_now(id, theme, cx))
             .child(
-                main_button(
-                    format!("pr-draft-add-{id}"),
-                    tr(cx, msg::review::add),
-                    !empty,
-                    theme,
-                )
-                .debug_selector(|| "pr-draft-add".into())
-                .on_click(cx.listener(move |page, _, _, cx| {
-                    if !empty {
-                        page.desk.update(cx, |desk, cx| desk.done(&done, cx));
-                    }
-                })),
+                main_button(id_of("add"), tr(cx, msg::review::add), !empty, theme)
+                    .debug_selector(|| "pr-draft-add".into())
+                    .on_click(cx.listener(move |page, _, _, cx| {
+                        if !empty {
+                            page.desk.update(cx, |desk, cx| desk.done(&done, cx));
+                        }
+                    })),
             )
     }
 
@@ -623,26 +717,36 @@ impl PullRequestDetailPage {
         )
     }
 
-    /// Scroll the diff to a comment being written, or to the thread it answers.
+    /// Go to a comment being written, or to the thread it answers: in the
+    /// diff, or in the conversation when that thread has no line there.
     pub(super) fn show_draft(&mut self, id: &str, cx: &mut Context<Self>) {
         let desk = self.desk.read(cx);
-        let placed = desk.placed().into_iter().find(|draft| draft.id == id);
-        let lines = placed
-            .map(|draft| Focus::new(draft.path, draft.side, draft.start, draft.line))
-            .or_else(|| {
-                let threads = self.detail.as_ref()?.review_threads.as_deref()?;
-                let answers = |thread: &ChangeRequestReviewThread| {
-                    desk.reply_to(&thread.id).as_deref() == Some(id)
-                };
-                let card = Card::Thread(threads.iter().position(answers)?);
-                let mut anchors = placement::thread_anchors(threads).into_iter();
-                let anchor = anchors.find(|anchor| anchor.card == card)?;
-                let line = anchor.line;
-                Some(Focus::new(anchor.path, anchor.side, line, line))
-            });
-        if let Some(lines) = lines {
-            self.show_lines(lines, cx);
+        if let Some(draft) = desk.placed().into_iter().find(|draft| draft.id == id) {
+            let lines = Focus::new(draft.path, draft.side, draft.start, draft.line);
+            return self.show_lines(lines, cx);
         }
+        let threads = self
+            .detail
+            .as_ref()
+            .and_then(|d| d.review_threads.as_deref());
+        let threads = threads.unwrap_or_default();
+        let answers =
+            |thread: &ChangeRequestReviewThread| desk.reply_to(&thread.id).as_deref() == Some(id);
+        let Some(ix) = threads.iter().position(answers) else {
+            return;
+        };
+        let mut anchors = placement::thread_anchors(threads).into_iter();
+        if let Some(anchor) = anchors.find(|anchor| anchor.card == Card::Thread(ix)) {
+            let lines = Focus::new(anchor.path, anchor.side, anchor.line, anchor.line);
+            return self.show_lines(lines, cx);
+        }
+        let thread = &threads[ix];
+        let key = (
+            format!("thread-{}", thread.id),
+            self.is_resolved(thread, cx),
+        );
+        self.feedback_expanded.insert(key, true);
+        self.reveal_activity(cx);
     }
 
     /// Post one comment, or the whole review, about the commit on screen.
@@ -652,13 +756,40 @@ impl PullRequestDetailPage {
         self.desk.update(cx, |desk, cx| desk.post(id, head, cx));
     }
 
+    /// The replies being written to threads in the changes, and where those are.
+    pub(super) fn replies_in_diff(&self, cx: &App) -> Vec<(String, &Anchor)> {
+        let detail = self.detail.as_ref();
+        let threads = detail.and_then(|detail| detail.review_threads.as_deref());
+        let desk = self.desk.read(cx);
+        let anchors = self.review.anchors.iter();
+        anchors
+            .filter_map(|anchor| {
+                let Card::Thread(ix) = anchor.card else {
+                    return None;
+                };
+                Some((desk.reply_to(&threads?.get(ix)?.id)?, anchor))
+            })
+            .collect()
+    }
+
     /// How many drafts a file has, for its header while it's folded.
     pub(super) fn file_drafts(&self, path: &str, theme: &Theme, cx: &App) -> Option<AnyElement> {
         let drafts = &self.review.drafts;
-        let count = drafts.iter().filter(|draft| draft.path == path).count();
+        let comments = drafts.iter().filter(|draft| draft.path == path).count();
+        let replies = self.replies_in_diff(cx);
+        let count = comments + replies.iter().filter(|(_, at)| at.path == path).count();
         (count > 0).then(|| {
             let label = tr(cx, |l| msg::review::file_drafts_plural(l, count));
-            draft_badge(label, theme).into_any_element()
+            // The dot already says draft where the file's name needs the room.
+            let shown = if self.is_compact() {
+                count.to_string()
+            } else {
+                label.clone()
+            };
+            draft_label(shown, theme)
+                .id("file-drafts")
+                .aria_label(label)
+                .into_any_element()
         })
     }
 
@@ -690,95 +821,60 @@ impl PullRequestDetailPage {
     }
 }
 
-pub(super) fn draft_badge(label: String, theme: &Theme) -> gpui::Div {
-    crate::card::badge(label, crate::icons::PEN, theme.warning, theme)
+/// Whether someone unfolded this resolved thread in the diff to read it.
+fn reading(thread: &ChangeRequestReviewThread) -> (String, bool) {
+    (format!("diff-{}", thread.id), true)
 }
 
-/// Someone's picture and name, as every comment starts.
-fn speaker(login: &str, id: String, theme: &Theme) -> [AnyElement; 2] {
-    [
-        crate::pull_request_media::avatar(login, id.into(), AVATAR_SIZE, theme),
-        div()
-            .min_w_0()
-            .truncate()
-            .text_color(theme.text)
-            .font_weight(gpui::FontWeight::MEDIUM)
-            .child(login.to_owned())
-            .into_any_element(),
-    ]
-}
-
-/// The box text is written in. A press anywhere in it starts writing.
-pub(super) fn writing_box(
-    input: &Entity<crate::composer::ComposerInput>,
-    min_height: f32,
+/// "Resolved", and while it is folded what it was about. A press folds it or
+/// opens it.
+fn resolved_line(
+    ix: usize,
+    thread: &ChangeRequestReviewThread,
+    folded: Option<String>,
     theme: &Theme,
-    cx: &App,
-) -> gpui::Div {
-    let focus = input.read(cx).focus_handle(cx);
+    cx: &mut Context<PullRequestDetailPage>,
+) -> impl IntoElement + use<> {
+    let (key, open) = (reading(thread), folded.is_none());
     div()
-        .min_h(px(min_height))
-        .px(px(10.0))
-        .py(px(8.0))
-        .rounded(px(6.0))
-        .bg(theme.input_glass_bg())
-        .border_1()
-        .border_color(theme.border)
-        .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
-            window.focus(&focus, cx);
-            cx.stop_propagation();
-        })
-        .child(input.clone())
-}
-
-fn button(face: gpui::Div, id: String, label: String, theme: &Theme) -> gpui::Stateful<gpui::Div> {
-    face.id(SharedString::from(id))
+        .id(SharedString::from(format!("pr-thread-resolved-{ix}")))
+        .debug_selector(move || format!("pr-thread-resolved-{ix}"))
         .role(gpui::Role::Button)
-        .aria_label(label)
+        .aria_expanded(open)
         .tab_index(0)
-        .flex_none()
+        .min_w_0()
+        .h(px(28.0))
+        .flex()
+        .items_center()
+        .gap(px(8.0))
+        .cursor_pointer()
         .text_size(crate::typography::text_xs())
-        .focus_visible(|style| style.border_1().border_color(theme.accent))
-}
-
-pub(super) fn small_button(id: String, label: String, theme: &Theme) -> gpui::Stateful<gpui::Div> {
-    button(widgets::ghost_action(theme), id, label.clone(), theme)
-        .px(px(BUTTON_PADDING))
-        .child(label)
-}
-
-/// A small button that is only an icon, and says what it does when pointed at.
-pub(super) fn glyph_button(
-    id: String,
-    glyph: &'static str,
-    label: String,
-    theme: &Theme,
-) -> gpui::Stateful<gpui::Div> {
-    button(widgets::ghost_action(theme), id, label.clone(), theme)
-        .size(px(24.0))
-        .min_h(px(24.0))
-        .p(px(0.0))
-        .justify_center()
+        .text_color(theme.text_muted)
+        .hover(|style| style.text_color(theme.text))
         .child(
-            crate::icons::icon(glyph)
-                .size(px(13.0))
-                .text_color(theme.text_muted),
+            crate::icons::icon(crate::icons::CHECK_CIRCLE_FILLED)
+                .size(px(15.0))
+                .flex_none()
+                .text_color(theme.success),
         )
-        .tip(label)
-}
-
-/// The one button in a card or panel that moves things along.
-pub(super) fn main_button(
-    id: String,
-    label: String,
-    ready: bool,
-    theme: &Theme,
-) -> gpui::Stateful<gpui::Div> {
-    let face = widgets::action_button(theme, widgets::ActionTone::Solid);
-    button(face, id, label.clone(), theme)
-        .px(px(12.0))
-        .when(!ready, |el| el.opacity(0.5).cursor_default())
-        .child(label)
+        .child(
+            div()
+                .flex_none()
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(theme.text)
+                .child(tr(cx, msg::review::resolved)),
+        )
+        .children(folded.map(|said| {
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .child(SensitiveText::new(said))
+        }))
+        .on_click(cx.listener(move |page, _, _, cx| {
+            page.feedback_expanded.insert(key.clone(), !open);
+            cx.notify();
+        }))
 }
 
 #[cfg(test)]

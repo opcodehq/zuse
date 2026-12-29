@@ -155,7 +155,7 @@ export async function startGithub(root) {
         if (reviews.state.limited && args.includes("--include")) return [false, include("403 Forbidden", JSON.stringify({ message: "API rate limit exceeded" })), "gh: API rate limit exceeded (HTTP 403)"];
         const reply = reviews.graphql(asked.query, asked.variables);
         if (reply?.lost) return [false, "", "unexpected EOF"];
-        return [true, include("200 OK", JSON.stringify(reply ?? { data: graphql(asked.query, asked.variables) }))];
+        return [!reply?.errors, include("200 OK", JSON.stringify(reply ?? { data: graphql(asked.query, asked.variables) }))];
       }
       const reply = api(method, path, stdin ? JSON.parse(stdin) : undefined);
       if (args.some((arg) => arg.includes("github.diff"))) return [true, reply.diff?.() ?? ""];

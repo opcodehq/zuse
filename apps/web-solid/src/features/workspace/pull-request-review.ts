@@ -15,6 +15,9 @@ export interface DraftLines {
   line: number;
   /** The commented code, to recognize it by when it no longer fits. */
   code?: string;
+  /** The commits whose changes the lines are of. */
+  headRefOid?: string;
+  baseRefOid?: string;
 }
 export type DraftPlace = ({ kind: "lines" } & DraftLines) | { kind: "reply"; threadId: string };
 
@@ -43,7 +46,6 @@ export interface PullRequestReview {
   url: string;
   /** Grows whenever the comments or the summary change. */
   revision: number;
-  headRefOid?: string;
   /** Absent until GitHub has said what the signed-in account may do. */
   access?: { login: string; blocked?: Block; verdictBlocked?: Block };
   summary: string;
@@ -63,7 +65,7 @@ export interface ReviewReply {
 }
 
 export type ReviewEdit =
-  | { kind: "comment"; id: string; body: string; path: string; side: Side; startLine: number; line: number; headRefOid: string; baseRefOid: string }
+  | { kind: "comment"; id: string; body: string; path: string; side: Side; startLine: number; line: number; headRefOid: string; baseRefOid: string; misplaced?: boolean }
   | { kind: "reply"; id: string; threadId: string; body: string }
   | { kind: "text"; id: string; body: string }
   | { kind: "remove"; id: string }
@@ -75,6 +77,13 @@ export const VERDICTS: { value: Verdict; label: string; icon: string }[] = [
   { value: "approve", label: "Approve", icon: "check-circle" },
   { value: "requestChanges", label: "Request changes", icon: "pen-new-square" },
 ];
+
+/** What the summary asks for. */
+export const SUMMARY_HINTS: Record<Verdict, string> = {
+  comment: "What do you think of it?",
+  approve: "Say what you liked (optional)",
+  requestChanges: "What has to change first?",
+};
 
 const BLOCKS: Record<Block, string> = {
   ownPullRequest: "GitHub doesn’t let you approve or request changes on your own pull request.",
@@ -92,8 +101,8 @@ const PROBLEMS: Record<string, string> = {
   notAllowed: "GitHub doesn’t let this account do that. Nothing changed there.",
   newCommits: "This pull request has new commits. Nothing was posted. Look at them, then send again.",
   changed: "This review was changed in another window. Nothing was posted. Look it over, then send again.",
-  misplaced: "A comment no longer fits the changes. Nothing was posted. Open Review to see which.",
-  startedOnGithub: "You already started a review on GitHub. Nothing was posted. Open Review to continue it here.",
+  misplaced: "A comment no longer fits the changes. Nothing was posted. Open your review to see which.",
+  startedOnGithub: "You already started a review on GitHub. Nothing was posted. Open your review to continue it here.",
   interrupted: "The connection to GitHub broke. Nothing was posted, and your drafts are still here.",
   unconfirmed: "The connection to GitHub broke at the last step. Zuse is checking whether this arrived, and won’t post it twice.",
 };
@@ -106,18 +115,10 @@ export function problemText(problem: ReviewProblem): string {
 export const DISCONNECTED = "Zuse can’t reach the computer that keeps this review. What you typed isn’t saved yet.";
 export const DISCONNECTED_SENDING = "Zuse lost the computer that posts this. It will show here whether it was posted once it’s back.";
 
-export function sentText(sent: SentReview): string {
-  switch (sent.verdict) {
-    case "approve":
-      return "You approved these changes";
-    case "requestChanges":
-      return "You requested changes";
-    case "comment":
-      return "Review sent";
-    default:
-      return "Comment posted";
-  }
-}
+export const sentText = (verdict: Verdict) => ({ approve: "You approved these changes", requestChanges: "You requested changes", comment: "Review sent" })[verdict];
+
+/** The same in the few words that fit on a button. */
+export const doneText = (verdict: Verdict) => ({ approve: "Approved", requestChanges: "Changes requested", comment: "Reviewed" })[verdict];
 
 /** "src/app.ts:12-14", or that it was a reply. */
 export function placeText(place: DraftPlace): string {

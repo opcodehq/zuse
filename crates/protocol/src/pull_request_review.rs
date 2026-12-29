@@ -26,10 +26,6 @@ pub struct PullRequestReview {
     /// Grows whenever the comments or the summary change. Sending a review
     /// names the one that was on screen.
     pub revision: i64,
-    /// The newest commit GitHub has, which the comments are placed on. Empty
-    /// until GitHub was read.
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub head_ref_oid: String,
     /// What the signed-in account may do. Absent until GitHub has said so.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub access: Option<ReviewAccess>,
@@ -137,6 +133,11 @@ pub struct DraftLines {
     /// The commented code, to recognize it by when it no longer fits.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub code: String,
+    /// The commits whose changes the lines are of.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub head_ref_oid: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub base_ref_oid: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -240,13 +241,16 @@ pub enum ReviewEdit {
         line: u32,
         head_ref_oid: String,
         base_ref_oid: String,
+        /// Its lines are gone already, so only the text is kept.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        misplaced: bool,
     },
     Reply {
         id: String,
         thread_id: String,
         body: String,
     },
-    /// Change a comment that exists. One that was sent or removed stays gone.
+    /// Change a comment that exists. Refused when it was sent or removed.
     Text {
         id: String,
         body: String,

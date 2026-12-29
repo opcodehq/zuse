@@ -46,30 +46,31 @@ impl PullRequestReviews {
             }
             Chosen::Comments(verdict, drafts) => (verdict, drafts),
         };
-        self.change(open, |saved| saved.begin(verdict, drafts))?;
-        let sent = match self.prepare(open, &request.head_ref_oid).await {
-            Ok(review) => self.publish(open, &review).await,
+        let attempt = self.change(open, |saved| saved.begin(verdict, drafts))?;
+        let sent = match self.prepare(open, &attempt, &request.head_ref_oid).await {
+            Ok(review) => self.publish(open, &attempt, &review).await,
             Err(failure) => Err(failure),
         };
         match sent {
             Ok(url) => {
-                self.change(open, |saved| saved.delivered(url))?;
+                self.change(open, |saved| saved.delivered(&attempt, url))?;
                 self.inner.github.retire_pull_request(&open.url).await;
                 Ok(None)
             }
             Err(Failure::Not(why)) => {
-                self.give_back(open, why.clone()).await?;
+                self.give_back(open, &attempt, why.clone()).await?;
                 Ok(Some(why))
             }
             Err(Failure::Unknown) => {
-                let submitted = self.saved(open)?.sending.is_some_and(|s| s.submitted);
+                let mut saved = self.saved(open)?;
+                let submitted = saved.attempt(&attempt).is_some_and(|s| s.submitted);
                 let why = if submitted {
                     let why = problem(Kind::Unconfirmed);
-                    self.change(open, |saved| saved.problem = Some(why.clone()))?;
+                    self.change(open, |saved| saved.unconfirmed(&attempt, why.clone()))?;
                     why
                 } else {
                     let why = problem(Kind::Interrupted);
-                    self.give_back(open, why.clone()).await?;
+                    self.give_back(open, &attempt, why.clone()).await?;
                     why
                 };
                 Ok(Some(why))
@@ -90,20 +91,21 @@ impl PullRequestReviews {
             return Ok(());
         };
         let why = problem(Kind::Interrupted);
+        let attempt = &sending.attempt;
         let Some(review) = sending.review.filter(|_| sending.submitted) else {
-            return self.give_back(open, why).await.map_err(kept);
+            return self.give_back(open, attempt, why).await.map_err(kept);
         };
         for _ in 0..2 {
             let state = self.inner.github.review_state(&review).await;
             match state {
                 Ok(ReviewState::Sent { url }) => {
-                    self.change(open, |saved| saved.delivered(url))
+                    self.change(open, |saved| saved.delivered(attempt, url))
                         .map_err(kept)?;
                     self.inner.github.retire_pull_request(&open.url).await;
                     return Ok(());
                 }
                 Ok(ReviewState::Gone) => {
-                    return self.give_back(open, why).await.map_err(kept);
+                    return self.give_back(open, attempt, why).await.map_err(kept);
                 }
                 Ok(ReviewState::Pending) => {
                     // GitHub doesn't delete one that was published after all,
@@ -111,7 +113,7 @@ impl PullRequestReviews {
                     if self.inner.github.delete_review(&review).await.is_ok() {
                         return self
                             .change(open, |saved| {
-                                saved.returned(why);
+                                saved.returned(attempt, why);
                                 saved.leftover = None;
                             })
                             .map_err(kept);
@@ -121,7 +123,7 @@ impl PullRequestReviews {
             }
         }
         self.change(open, |saved| {
-            saved.problem = Some(problem(Kind::Unconfirmed));
+            saved.unconfirmed(attempt, problem(Kind::Unconfirmed));
         })
         .map_err(kept)?;
         Err(Failure::Unknown)
@@ -168,7 +170,7 @@ impl PullRequestReviews {
     }
 
     /// Put everything in a review nobody else can see, and return its id.
-    async fn prepare(&self, open: &Open, head: &str) -> Result<String, Failure> {
+    async fn prepare(&self, open: &Open, attempt: &str, head: &str) -> Result<String, Failure> {
         let github = &self.inner.github;
         let unwritten = |failure: Failure| Failure::Not(failure.problem());
         let context = self.read(open).await.map_err(unwritten)?;
@@ -182,12 +184,16 @@ impl PullRequestReviews {
         }
         let review = github.start_review(&context.id, &context.head).await?;
         self.change(open, |saved| {
-            saved.leftover = None;
-            if let Some(sending) = &mut saved.sending {
+            let ours = saved.attempt(attempt).map(|sending| {
                 sending.review = Some(review.clone());
-            }
+            });
+            // Ended meanwhile by another engine: this one is only in the way.
+            saved.leftover = ours.is_none().then(|| review.clone());
+            ours
         })
-        .map_err(|_| Failure::Unknown)?;
+        .ok()
+        .flatten()
+        .ok_or(Failure::Unknown)?;
         let (ids, comments): (Vec<_>, Vec<_>) = comments.into_iter().unzip();
         let lost = github.fill_review(&review, &comments).await?;
         if lost.is_empty() {
@@ -205,11 +211,11 @@ impl PullRequestReviews {
     }
 
     /// Publish a prepared review. Asking twice publishes it once.
-    async fn publish(&self, open: &Open, review: &str) -> Result<String, Failure> {
+    async fn publish(&self, open: &Open, attempt: &str, review: &str) -> Result<String, Failure> {
         let github = &self.inner.github;
         let sending = self
             .change(open, |saved| {
-                let sending = saved.sending.as_mut()?;
+                let sending = saved.attempt(attempt)?;
                 sending.submitted = true;
                 Some(sending.clone())
             })
@@ -251,8 +257,13 @@ impl PullRequestReviews {
     }
 
     /// Nothing was published: make everything a draft again.
-    async fn give_back(&self, open: &Open, why: ReviewProblem) -> Result<(), EngineError> {
-        self.change(open, |saved| saved.returned(why))?;
+    async fn give_back(
+        &self,
+        open: &Open,
+        attempt: &str,
+        why: ReviewProblem,
+    ) -> Result<(), EngineError> {
+        self.change(open, |saved| saved.returned(attempt, why))?;
         self.take_back(open).await;
         Ok(())
     }
@@ -299,8 +310,7 @@ fn allowed(
         .iter()
         .filter(|draft| saved.is_sending(&draft.id))
         .collect();
-    let on_lines = |draft: &&Draft| matches!(draft.place, Place::Lines { .. });
-    if context.head != head && (verdict.is_some() || drafts.iter().any(on_lines)) {
+    if context.head != head {
         return Err(Failure::new(Kind::NewCommits));
     }
     if drafts.iter().any(|draft| draft.misplaced) {
@@ -312,7 +322,9 @@ fn allowed(
             let body = draft.body.clone();
             let comment = match &draft.place {
                 // The changes couldn't be read, so where it belongs isn't known.
-                Place::Lines { head, .. } if *head != context.head => {
+                Place::Lines { head, base, .. }
+                    if *head != context.head || *base != context.base =>
+                {
                     return Err(Failure::new(Kind::Offline));
                 }
                 Place::Lines { anchor, .. } => Comment::Lines {

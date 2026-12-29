@@ -8,6 +8,9 @@ import { DISCONNECTED, DISCONNECTED_SENDING, problemText, type DraftPlace, type 
 /** Typing is saved this long after it pauses, or at once when it is sent. */
 const SAVE_AFTER = 300;
 const SAVE_AGAIN = 3_000;
+/** How long the review may take to show what the engine already answered with. */
+const LATEST = 5_000;
+const LOOK_AGAIN = 30;
 
 /** What the summary's text is saved as; comments have ids of their own. */
 const SUMMARY = "";
@@ -20,6 +23,8 @@ export interface PickedLines {
   line: number;
   headRefOid: string;
   baseRefOid: string;
+  /** They are gone already, so only the text is kept. */
+  misplaced?: boolean;
 }
 
 type Place = { kind: "lines"; lines: PickedLines } | { kind: "reply"; threadId: string } | { kind: "kept" };
@@ -74,28 +79,36 @@ export class ReviewDesk {
 
   accept(review: PullRequestReview) {
     // A frame from before the last answer still says what was saved then.
-    const current = review.revision >= this.revision;
     const before = this.review;
     this.review = review;
     this.revision = Math.max(this.revision, review.revision);
-    const summary = this.summaryField;
-    // The other end has it now: sent from here, or changed elsewhere.
-    if (current && this.isSaved(summary) && summary.saved !== review.summary) summary.text = summary.saved = review.summary;
     for (const [path, told] of this.viewedFiles) if (told.confirmed) this.viewedFiles.delete(path);
     for (const field of [...this.fields]) {
       const draft = before?.drafts.find((known) => known.id === field.id);
       if (!draft || this.draft(field.id)) continue;
       this.fields = this.fields.filter((known) => known !== field);
+      if (this.isSaved(field)) continue;
       // Sent or deleted from another window while it was being changed here: what was typed since
       // stays, as a comment of its own.
-      const place = this.isSaved(field) ? null : placeOf(draft, review.headRefOid ?? "");
-      if (place) this.type(this.start(place), field.text);
+      const id = this.start(placeOf(draft));
+      this.notice = null;
+      this.type(id, field.text);
+      if (draft.misplaced) this.done(id);
     }
+    for (const field of [this.summaryField, ...this.fields]) this.catchUp(field);
     if (before && review.sent && before.sent?.at !== review.sent.at) {
       this.verdict = "comment";
       this.host.posted();
     }
     this.host.changed();
+  }
+
+  /** Show what the engine has now, when a field holds nothing it doesn't. */
+  private catchUp(field: Field) {
+    // A frame from before the last answer still says what was saved then.
+    if (!this.review || this.review.revision < this.revision || !this.isSaved(field)) return;
+    const text = field === this.summaryField ? this.review.summary : this.draft(field.id)?.body;
+    if (text !== undefined) field.text = field.saved = text;
   }
 
   draft(id: string): ReviewDraft | undefined {
@@ -132,7 +145,7 @@ export class ReviewDesk {
   placed(): LineCard[] {
     if (!this.review) return [];
     const cards = this.review.drafts.flatMap((draft) => (draft.place.kind === "lines" && !draft.misplaced ? [card(draft.id, draft.place)] : []));
-    for (const field of this.fresh()) if (field.place.kind === "lines") cards.push(card(field.id, field.place.lines));
+    for (const field of this.fresh()) if (field.place.kind === "lines" && !field.place.lines.misplaced) cards.push(card(field.id, field.place.lines));
     return cards;
   }
 
@@ -151,7 +164,8 @@ export class ReviewDesk {
   /** The comments sending the review would post. */
   get ready(): string[] {
     const kept = this.review?.drafts.filter((draft) => !draft.misplaced) ?? [];
-    return [...kept, ...this.fresh()].map((entry) => entry.id).filter((id) => this.text(id).trim());
+    const fresh = this.fresh().filter(({ place }) => place.kind !== "lines" || !place.lines.misplaced);
+    return [...kept, ...fresh].map((entry) => entry.id).filter((id) => this.text(id).trim());
   }
 
   /** The button of this comment, or of the review for `null`, was pressed and hasn't been answered. */
@@ -178,6 +192,7 @@ export class ReviewDesk {
   }
 
   pick(verdict: Verdict) {
+    if (this.busy) return;
     this.verdict = verdict;
     this.host.changed();
   }
@@ -246,26 +261,51 @@ export class ReviewDesk {
   }
 
   /** Continue here the review this account started on GitHub. */
-  continueFromGithub() {
-    void this.run(this.host.call(M.IMPORT_PULL_REQUEST_REVIEW, {}));
+  async continueFromGithub() {
+    // Its comments are drafts here now, and gone from GitHub.
+    if (await this.run(this.host.call(M.IMPORT_PULL_REQUEST_REVIEW, {}))) this.host.posted();
   }
 
   /** Post one comment, or the whole review for `null`. `headRefOid` is the commit on screen. */
   async post(id: string | null, headRefOid: string) {
     // Pressing again before the answer does nothing.
     if (this.busy) return;
+    // What the button said when it was pressed.
+    const verdict = this.verdict;
+    const words = this.words(id);
     this.pressed = { id };
     this.notice = this.dismissed = null;
     this.host.changed();
     try {
       // What is on screen goes out, not what was saved a moment ago.
       if (!(await this.flush())) return;
-      const what = id === null ? { kind: "review", verdict: this.verdict, revision: this.revision } : { kind: "draft", id };
+      if (!(await this.shown())) {
+        this.notice = DISCONNECTED;
+        return;
+      }
+      // Changed somewhere else in the meantime: nobody here has read that yet.
+      if (this.words(id) !== words) {
+        this.notice = problemText({ kind: "changed" });
+        return;
+      }
+      const what = id === null ? { kind: "review", verdict, revision: this.revision } : { kind: "draft", id };
       await this.run(this.host.call(M.SEND_PULL_REQUEST_REVIEW, { headRefOid, what }), DISCONNECTED_SENDING);
     } finally {
       this.pressed = null;
       this.host.changed();
     }
+  }
+
+  /** Wait for the review to show all the engine answered with; whether it does. */
+  private async shown() {
+    const behind = () => (this.review?.revision ?? 0) < this.revision;
+    for (let late = 0; behind() && late < LATEST; late += LOOK_AGAIN) await new Promise((resolve) => setTimeout(resolve, LOOK_AGAIN));
+    return !behind();
+  }
+
+  /** Everything a press would post: one comment, or the whole review for `null`. */
+  private words(id: string | null) {
+    return id === null ? JSON.stringify([this.summary, this.ready.map((ready) => this.text(ready))]) : this.text(id);
   }
 
   resolved(threadId: string): boolean | undefined {
@@ -339,6 +379,7 @@ export class ReviewDesk {
     const task = this.saveUntilDone(field).finally(() => {
       field.saving = false;
       this.saves.delete(field);
+      this.catchUp(field);
       this.settle(field);
     });
     this.saves.set(field, task);
@@ -359,6 +400,8 @@ export class ReviewDesk {
         field.saved = text;
         wait = SAVE_AFTER;
       } catch (error) {
+        // Without its field, the text goes on in another one.
+        if (!this.known(field)) return;
         this.notice = this.host.unanswered(error) ? DISCONNECTED : message(error);
         this.host.changed();
         // The same text would be refused again, and a press must not wait for a lost computer.
@@ -411,6 +454,8 @@ export class ReviewDesk {
       const reply = await request;
       this.revision = Math.max(this.revision, reply?.revision ?? 0);
       this.notice = reply?.problem ? problemText(reply.problem) : null;
+      // It asks to look at them, so they have to be on screen.
+      if (reply?.problem?.kind === "newCommits") this.host.posted();
     } catch (error) {
       this.notice = this.host.unanswered(error) ? disconnected : message(error);
     }
@@ -423,9 +468,8 @@ const message = (error: unknown) => (error instanceof Error ? error.message : St
 const samePlace = (a: PickedLines, b: PickedLines) => a.path === b.path && a.side === b.side && a.startLine === b.startLine && a.line === b.line;
 const card = (id: string, lines: { path: string; side: Side; startLine: number; line: number }): LineCard => ({ key: `draft:${id}`, path: lines.path, side: lines.side, line: lines.line });
 
-function placeOf(draft: ReviewDraft, headRefOid: string): Place | null {
-  if (draft.place.kind === "reply") return { kind: "reply", threadId: draft.place.threadId };
-  if (draft.misplaced) return null;
-  const { path, side, startLine, line } = draft.place;
-  return { kind: "lines", lines: { path, side, startLine, line, headRefOid, baseRefOid: "" } };
+function placeOf({ place, misplaced }: ReviewDraft): Place {
+  if (place.kind === "reply") return { kind: "reply", threadId: place.threadId };
+  const { path, side, startLine, line, headRefOid = "", baseRefOid = "" } = place;
+  return { kind: "lines", lines: { path, side, startLine, line, headRefOid, baseRefOid, ...(misplaced && { misplaced }) } };
 }

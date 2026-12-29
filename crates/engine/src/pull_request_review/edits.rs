@@ -2,28 +2,23 @@
 //! change does nothing, so a client that lost the answer can ask again.
 use super::{
     other,
-    store::{Draft, Place, Saved},
+    store::{Draft, Saved},
 };
 use crate::EngineError;
 use zuse_protocol::pull_request_review::{DraftPlace, ReviewDraft, TEXT_LIMIT};
 
 impl Saved {
     /// Write a comment or a reply, or place it anew.
-    pub fn write(&mut self, id: String, body: String, place: Place) -> Result<(), EngineError> {
+    pub fn write(&mut self, draft: Draft) -> Result<(), EngineError> {
+        let id = &draft.id;
         if id.is_empty() || id.len() > 200 {
             return Err(other("A comment needs an id."));
         }
         // A late retry of one that was sent or removed since.
-        if self.gone.contains(&id) {
+        if self.gone.contains(id) {
             return Ok(());
         }
-        fits(&body)?;
-        let draft = Draft {
-            id,
-            body,
-            place,
-            misplaced: false,
-        };
+        fits(&draft.body)?;
         let known = self.drafts.iter().position(|known| known.id == draft.id);
         match known {
             Some(ix) if self.drafts[ix] == draft => return Ok(()),
@@ -37,10 +32,11 @@ impl Saved {
         Ok(())
     }
 
-    /// Change a comment's text. One that was sent or removed stays gone.
+    /// Change a comment's text. One that was sent or removed stays gone, and
+    /// says so: whoever typed this must not believe it was kept.
     pub fn reword(&mut self, id: &str, body: String) -> Result<(), EngineError> {
         let Some(ix) = self.drafts.iter().position(|draft| draft.id == id) else {
-            return Ok(());
+            return Err(other("This comment was sent or deleted in another window."));
         };
         if self.drafts[ix].body != body {
             self.unlocked(id)?;

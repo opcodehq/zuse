@@ -1,10 +1,9 @@
-//! Reviews against a GitHub that keeps what it is told, and can lose the
-//! answer, refuse, or stop working at any step.
+//! Reviews against a [`github`] that things happen to.
+mod github;
+
 use super::*;
-use crate::source_control::{ProcessOutput, ProcessRequest, ProcessRunError, ProcessRunner};
-use async_trait::async_trait;
+use github::{Fault, GitHub, Review, Site, Step};
 use serde_json::json;
-use std::collections::{BTreeMap, VecDeque};
 use zuse_protocol::{
     code_review::FindingSide,
     pull_request_review::{ReviewSend, ReviewVerdict},
@@ -15,318 +14,6 @@ const HEAD: &str = "1111111111111111111111111111111111111111";
 const NEXT: &str = "2222222222222222222222222222222222222222";
 const BASE: &str = "0000000000000000000000000000000000000000";
 
-/// Which request something happens to.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Step {
-    Read,
-    Start,
-    Fill,
-    Submit,
-    State,
-    Delete,
-    Resolve,
-    Mark,
-    Threads,
-}
-
-#[derive(Clone, Copy, Debug)]
-enum Fault {
-    /// The request never arrived.
-    LostBefore,
-    /// GitHub did it, and the answer was lost.
-    LostAfter,
-    RateLimited,
-    /// A server error in the middle of it.
-    GaveUp,
-    Refused(&'static str),
-}
-
-#[derive(Clone, Debug, Default)]
-struct Review {
-    id: String,
-    /// Absent until it is published.
-    event: Option<String>,
-    body: String,
-    commit: String,
-    comments: Vec<Value>,
-}
-
-struct Site {
-    head: String,
-    diffs: HashMap<String, String>,
-    reviews: Vec<Review>,
-    created: usize,
-    faults: VecDeque<(Step, Fault)>,
-    writes: Vec<Step>,
-    own: bool,
-    archived: bool,
-    locked: bool,
-    permission: &'static str,
-    scopes: Option<&'static str>,
-    viewed: BTreeMap<String, &'static str>,
-    resolved: BTreeMap<String, bool>,
-    /// Lines GitHub doesn't take a comment on, whatever the diff says.
-    closed_lines: Vec<u64>,
-}
-
-impl Site {
-    fn published(&self) -> Vec<&Review> {
-        self.reviews.iter().filter(|r| r.event.is_some()).collect()
-    }
-
-    fn pending(&self) -> Vec<&Review> {
-        self.reviews.iter().filter(|r| r.event.is_none()).collect()
-    }
-
-    fn answer(&mut self, step: Step, vars: &Value) -> Value {
-        let id = vars["id"].as_str().unwrap_or_default().to_owned();
-        let refuse = |message: &str| json!({ "data": null, "errors": [{ "message": message }] });
-        if !matches!(step, Step::Read | Step::State | Step::Threads) {
-            self.writes.push(step);
-        }
-        match step {
-            Step::Read => json!({ "data": {
-                "viewer": { "login": "sam" },
-                "repository": {
-                    "isArchived": self.archived,
-                    "viewerPermission": self.permission,
-                    "pullRequest": {
-                        "id": "PR", "headRefOid": self.head, "baseRefOid": BASE,
-                        "locked": self.locked, "viewerDidAuthor": self.own,
-                        "reviews": { "nodes": self.pending().iter().map(|r| json!({
-                            "id": r.id, "body": r.body, "viewerDidAuthor": true,
-                            "comments": { "totalCount": r.comments.len() },
-                        })).collect::<Vec<_>>() },
-                        "files": {
-                            "pageInfo": { "hasNextPage": false, "endCursor": null },
-                            "nodes": self.viewed.iter().map(|(path, state)| json!({
-                                "path": path, "viewerViewedState": state,
-                            })).collect::<Vec<_>>(),
-                        },
-                    },
-                },
-            } }),
-            Step::Start => {
-                if !self.pending().is_empty() {
-                    return refuse("User can only have one pending review per pull request");
-                }
-                self.created += 1;
-                let id = format!("R{}", self.created);
-                self.reviews.push(Review {
-                    id: id.clone(),
-                    commit: vars["head"].as_str().unwrap().to_owned(),
-                    ..Default::default()
-                });
-                json!({ "data": { "addPullRequestReview": { "pullRequestReview": { "id": id } } } })
-            }
-            Step::Fill => {
-                let mut data = serde_json::Map::new();
-                for ix in 0.. {
-                    let Some(input) = vars.get(format!("i{ix}")) else {
-                        break;
-                    };
-                    let line = input["line"].as_u64();
-                    let placed = if line.is_some_and(|line| self.closed_lines.contains(&line)) {
-                        Value::Null
-                    } else {
-                        let review = self
-                            .reviews
-                            .iter_mut()
-                            .find(|r| input["pullRequestReviewId"] == r.id.as_str())
-                            .unwrap();
-                        assert!(
-                            review.event.is_none(),
-                            "comments go in before it is published"
-                        );
-                        review.comments.push(input.clone());
-                        json!({ "id": "new" })
-                    };
-                    data.insert(format!("c{ix}"), json!({ "placed": placed }));
-                }
-                json!({ "data": data })
-            }
-            Step::Submit => {
-                let review = self.reviews.iter_mut().find(|r| r.id == id).unwrap();
-                if review.event.is_some() {
-                    return refuse("Can not submit a review that was submitted already.");
-                }
-                review.event = vars["event"].as_str().map(str::to_owned);
-                review.body = vars["body"].as_str().unwrap_or_default().to_owned();
-                json!({ "data": { "submitPullRequestReview": { "pullRequestReview": { "url": format!("{URL}#{id}") } } } })
-            }
-            Step::State => {
-                let node = self.reviews.iter().find(|r| r.id == id).map(|r| {
-                    json!({
-                        "state": if r.event.is_some() { "COMMENTED" } else { "PENDING" },
-                        "url": format!("{URL}#{id}"),
-                    })
-                });
-                match node {
-                    Some(node) => json!({ "data": { "node": node } }),
-                    None => json!({ "data": { "node": null }, "errors": [
-                        { "type": "NOT_FOUND", "path": ["node"], "message": "Could not resolve to a node" }
-                    ] }),
-                }
-            }
-            Step::Delete => {
-                if self.published().iter().any(|r| r.id == id) {
-                    return refuse("Can not delete a non-pending pull request review");
-                }
-                self.reviews.retain(|r| r.id != id);
-                json!({ "data": { "deletePullRequestReview": { "pullRequestReview": { "id": id } } } })
-            }
-            Step::Resolve | Step::Mark | Step::Threads => unreachable!(),
-        }
-    }
-}
-
-struct GitHub(Mutex<Site>);
-
-impl GitHub {
-    fn site(&self) -> MutexGuard<'_, Site> {
-        self.0.lock().unwrap()
-    }
-}
-
-fn output(body: Value, scopes: Option<&str>) -> ProcessOutput {
-    let scopes = scopes.map_or_else(String::new, |s| format!("X-Oauth-Scopes: {s}\r\n"));
-    ProcessOutput {
-        success: body["errors"].is_null(),
-        stdout: format!("HTTP/2.0 200 OK\r\n{scopes}\r\n{body}").into_bytes(),
-        stderr: Vec::new(),
-        stdout_truncated: false,
-    }
-}
-
-fn failure(stderr: &str) -> ProcessOutput {
-    ProcessOutput {
-        success: false,
-        stdout: Vec::new(),
-        stderr: stderr.as_bytes().to_vec(),
-        stdout_truncated: false,
-    }
-}
-
-#[async_trait]
-impl ProcessRunner for GitHub {
-    async fn run(&self, request: ProcessRequest) -> Result<ProcessOutput, ProcessRunError> {
-        tokio::task::yield_now().await;
-        let mut site = self.site();
-        if let Some(range) = request
-            .args
-            .iter()
-            .find_map(|arg| arg.split("/compare/").nth(1))
-        {
-            let head = range.split("...").nth(1).unwrap();
-            return Ok(match site.diffs.get(head) {
-                Some(diff) => ProcessOutput {
-                    success: true,
-                    ..failure_with(diff)
-                },
-                None => failure("HTTP 502"),
-            });
-        }
-        let Some(stdin) = &request.stdin else {
-            return Ok(failure("not part of this test"));
-        };
-        let body: Value = serde_json::from_slice(stdin).unwrap();
-        let (query, vars) = (body["query"].as_str().unwrap(), &body["variables"]);
-        let step = [
-            ("viewerPermission", Step::Read),
-            ("addPullRequestReview(", Step::Start),
-            (" c0:", Step::Fill),
-            ("submitPullRequestReview(", Step::Submit),
-            ("deletePullRequestReview(", Step::Delete),
-            ("on PullRequestReview ", Step::State),
-            ("esolveReviewThread(", Step::Resolve),
-            ("arkFileAsViewed(", Step::Mark),
-            ("reviewThreads(", Step::Threads),
-        ]
-        .into_iter()
-        .find_map(|(sign, step)| query.contains(sign).then_some(step))
-        .unwrap_or_else(|| panic!("unexpected request: {query}"));
-        let fault = match site.faults.front() {
-            Some((at, _)) if *at == step => site.faults.pop_front().map(|(_, fault)| fault),
-            _ => None,
-        };
-        match fault {
-            Some(Fault::LostBefore) => return Err(ProcessRunError::Timeout),
-            Some(Fault::RateLimited) => {
-                return Ok(failure("gh: API rate limit exceeded (HTTP 403)"));
-            }
-            Some(Fault::GaveUp) => {
-                return Ok(output(
-                    json!({ "data": null, "errors": [
-                        { "message": "Something went wrong while executing your query." }
-                    ] }),
-                    None,
-                ));
-            }
-            Some(Fault::Refused(message)) => {
-                return Ok(output(
-                    json!({ "data": null, "errors": [{ "type": "FORBIDDEN", "message": message }] }),
-                    None,
-                ));
-            }
-            Some(Fault::LostAfter) | None => {}
-        }
-        let answer = match step {
-            Step::Resolve => {
-                site.writes.push(step);
-                let open = query.contains("unresolve");
-                site.resolved
-                    .insert(vars["id"].as_str().unwrap().to_owned(), !open);
-                json!({ "data": {} })
-            }
-            Step::Mark => {
-                site.writes.push(step);
-                for path in vars.as_object().unwrap().iter() {
-                    if let (true, Some(path)) =
-                        (path.0.starts_with('p') && path.0 != "pull", path.1.as_str())
-                    {
-                        if query.contains("unmark") {
-                            site.viewed.remove(path);
-                        } else {
-                            site.viewed.insert(path.to_owned(), "VIEWED");
-                        }
-                    }
-                }
-                json!({ "data": {} })
-            }
-            Step::Threads => {
-                let nodes: Vec<Value> = site
-                    .pending()
-                    .iter()
-                    .flat_map(|review| &review.comments)
-                    .cloned()
-                    .collect();
-                return Ok(ProcessOutput {
-                    success: true,
-                    ..failure_with(
-                        &json!({ "data": { "repository": { "pullRequest": { "reviewThreads": {
-                            "pageInfo": { "hasNextPage": false, "endCursor": null },
-                            "nodes": nodes,
-                        } } } } })
-                        .to_string(),
-                    )
-                });
-            }
-            step => site.answer(step, vars),
-        };
-        if matches!(fault, Some(Fault::LostAfter)) {
-            return Err(ProcessRunError::Timeout);
-        }
-        Ok(output(answer, site.scopes))
-    }
-}
-
-fn failure_with(stdout: &str) -> ProcessOutput {
-    ProcessOutput {
-        stdout: stdout.as_bytes().to_vec(),
-        ..failure("")
-    }
-}
-
 struct World {
     github: Arc<GitHub>,
     dir: tempfile::TempDir,
@@ -334,22 +21,7 @@ struct World {
 
 impl World {
     fn new() -> Self {
-        let site = Site {
-            head: HEAD.into(),
-            diffs: [(HEAD.into(), diff("aa", 10, SUM))].into(),
-            reviews: Vec::new(),
-            created: 0,
-            faults: VecDeque::new(),
-            writes: Vec::new(),
-            own: false,
-            archived: false,
-            locked: false,
-            permission: "READ",
-            scopes: None,
-            viewed: BTreeMap::new(),
-            resolved: BTreeMap::new(),
-            closed_lines: Vec::new(),
-        };
+        let site = Site::new(HEAD, BASE, diff("aa", 10, SUM));
         Self {
             github: Arc::new(GitHub(Mutex::new(site))),
             dir: tempfile::tempdir().unwrap(),
@@ -422,6 +94,7 @@ impl Desk {
             line,
             head_ref_oid: head.into(),
             base_ref_oid: BASE.into(),
+            misplaced: false,
         })
         .await
     }
@@ -964,4 +637,191 @@ async fn watching_reads_the_pull_request_and_stops_with_the_last_watcher() {
     while *desk.open.followed.lock().unwrap() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn text_for_a_comment_that_is_gone_is_not_called_saved() {
+    let world = World::new();
+    let desk = world.engine();
+    desk.comment("a", 13, 13, "Overflows").await;
+    desk.edit(ReviewEdit::Remove { id: "a".into() })
+        .await
+        .unwrap();
+    let more = ReviewEdit::Text {
+        id: "a".into(),
+        body: "Overflows, and here is why".into(),
+    };
+    assert!(desk.edit(more).await.is_err());
+    assert!(desk.review().drafts.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn text_without_a_place_is_kept_and_never_sent() {
+    let world = World::new();
+    let desk = world.engine();
+    // The line exists, but it isn't the one this was written about.
+    desk.edit(ReviewEdit::Comment {
+        id: "a".into(),
+        body: "Overflows".into(),
+        path: "src/sum.rs".into(),
+        side: FindingSide::New,
+        start_line: 13,
+        line: 13,
+        head_ref_oid: HEAD.into(),
+        base_ref_oid: BASE.into(),
+        misplaced: true,
+    })
+    .await
+    .unwrap();
+    desk.refresh().await;
+    world.push(NEXT, diff("bb", 30, SUM));
+    desk.refresh().await;
+    let review = desk.review();
+    assert!(review.drafts[0].misplaced);
+    assert_eq!(review.drafts[0].body, "Overflows");
+    let now = ReviewSend::Draft { id: "a".into() };
+    assert_eq!(
+        desk.send_what(NEXT, now).await,
+        Some(ReviewProblemKind::Misplaced)
+    );
+    assert!(world.site().writes.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_single_reply_waits_for_the_new_commits_to_be_seen_too() {
+    let world = World::new();
+    let desk = world.engine();
+    desk.edit(ReviewEdit::Reply {
+        id: "a".into(),
+        thread_id: "T1".into(),
+        body: "Agreed".into(),
+    })
+    .await
+    .unwrap();
+    world.push(NEXT, diff("bb", 30, SUM));
+    let now = || ReviewSend::Draft { id: "a".into() };
+    assert_eq!(
+        desk.send_what(HEAD, now()).await,
+        Some(ReviewProblemKind::NewCommits)
+    );
+    assert!(world.site().writes.is_empty());
+    assert_eq!(desk.send_what(NEXT, now()).await, None);
+    assert_eq!(world.site().published().len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_comment_waits_until_the_changes_against_a_new_base_are_read() {
+    let world = World::new();
+    let desk = world.engine();
+    desk.comment("a", 13, 13, "Overflows").await;
+    let changes = {
+        let mut site = world.site();
+        site.base = NEXT.into();
+        site.diffs.remove(HEAD).unwrap()
+    };
+    assert_eq!(
+        desk.send(ReviewVerdict::Comment).await,
+        Some(ReviewProblemKind::Offline)
+    );
+    assert!(world.site().writes.is_empty());
+    world.site().diffs.insert(HEAD.into(), changes);
+    // A diff that couldn't be read isn't asked for again right away, except
+    // by an engine that just started.
+    let desk = world.engine();
+    assert_eq!(desk.send(ReviewVerdict::Comment).await, None);
+    assert_eq!(world.site().published().len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_late_answer_does_not_end_the_send_that_came_after_it() {
+    let world = World::new();
+    let closing = world.engine();
+    closing.comment("a", 13, 13, "First").await;
+    world.fault(Step::Submit, Fault::Late(Duration::from_secs(60)));
+    let first = closing.send(ReviewVerdict::Comment);
+    let second = async {
+        // Another engine takes over, finds the first review on GitHub, and
+        // sends the next one while the first answer is still on its way.
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        let desk = world.engine();
+        desk.refresh().await;
+        assert!(desk.review().drafts.is_empty());
+        desk.comment("b", 14, 14, "Second").await;
+        world.fault(Step::Start, Fault::Late(Duration::from_secs(120)));
+        let answer = desk.send(ReviewVerdict::Comment);
+        let look = async {
+            tokio::time::sleep(Duration::from_secs(90)).await;
+            let review = desk.review();
+            assert_eq!(review.drafts.len(), 1, "the first answer took it");
+            assert!(review.sending.is_some());
+        };
+        tokio::join!(answer, look).0
+    };
+    let (first, second) = tokio::join!(first, second);
+    assert_eq!((first, second), (None, None));
+    let site = world.site();
+    let sent: Vec<_> = site.published().iter().map(|r| r.comments.len()).collect();
+    assert_eq!(sent, [1, 1]);
+    assert_eq!(site.published()[1].comments[0]["body"], "Second");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_change_on_github_while_a_review_is_brought_here_comes_along() {
+    let world = World::new();
+    let pending = |body: &str| {
+        json!({
+            "id": "T1", "path": "src/sum.rs", "line": 13, "diffSide": "RIGHT",
+            "comments": {
+                "pageInfo": { "hasNextPage": false, "endCursor": null },
+                "nodes": [{ "id": "c1", "body": body, "state": "PENDING", "viewerDidAuthor": true }],
+            },
+        })
+    };
+    world.site().reviews.push(Review {
+        id: "theirs".into(),
+        comments: vec![pending("Overflows")],
+        ..Default::default()
+    });
+    world.site().meanwhile = Some(|site| {
+        let comment = &mut site.reviews[0].comments[0]["comments"]["nodes"][0];
+        comment["body"] = json!("Overflows with many items");
+    });
+    let desk = world.engine();
+    let import = || desk.call(methods::IMPORT_PULL_REQUEST_REVIEW, json!({}));
+    world.fault(Step::Delete, Fault::LostBefore);
+    assert!(import().await.unwrap().problem.is_some());
+    assert_eq!(desk.review().drafts[0].body, "Overflows with many items");
+
+    // Deleted here before the second try: it doesn't come back.
+    desk.edit(ReviewEdit::Remove { id: "c1".into() })
+        .await
+        .unwrap();
+    assert_eq!(import().await.unwrap().problem, None);
+    assert!(desk.review().drafts.is_empty());
+    assert!(world.site().reviews.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_change_is_seen_under_every_spelling_of_the_address() {
+    let world = World::new();
+    let desk = world.engine();
+    let github = &desk.work.inner.github;
+    let read = |url: &str| {
+        (
+            format!("detail:{url}"),
+            std::time::Instant::now(),
+            Ok(json!({})),
+        )
+    };
+    github.pr_cache.lock().await.entries.extend([
+        read("https://github.com/Acme/App/pull/7"),
+        read("https://github.com/acme/other/pull/7"),
+    ]);
+    let params = json!({ "threadId": "T1", "resolved": true });
+    desk.call(methods::SET_REVIEW_THREAD_RESOLVED, params)
+        .await
+        .unwrap();
+    let cache = github.pr_cache.lock().await;
+    let kept: Vec<_> = cache.entries.iter().map(|entry| entry.0.as_str()).collect();
+    assert_eq!(kept, ["detail:https://github.com/acme/other/pull/7"]);
 }

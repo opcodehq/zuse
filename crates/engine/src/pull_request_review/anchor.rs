@@ -169,16 +169,14 @@ impl Patch {
     }
 
     fn file_of(&self, anchor: &Anchor) -> Option<&File> {
+        // By the name it has on the base branch first: when it was renamed
+        // since, another file may have taken the name it had.
+        let base = anchor.old_path.as_deref().unwrap_or(&anchor.path);
+        let named = |file: &&File| file.path == anchor.path;
         self.files
             .iter()
-            .find(|file| file.path == anchor.path)
-            .or_else(|| {
-                // Renamed since: by the name it still has on the base branch.
-                let base = anchor.old_path.as_deref().unwrap_or(&anchor.path);
-                self.files
-                    .iter()
-                    .find(|file| file.old_path.as_deref() == Some(base))
-            })
+            .find(|file| file.old_path.as_deref() == Some(base))
+            .or_else(|| self.files.iter().find(named))
     }
 }
 
@@ -288,6 +286,10 @@ fn unquoted(text: &str) -> String {
         return text.to_owned();
     };
     let escapes: HashMap<u8, u8> = [
+        (b'a', 0x07),
+        (b'b', 0x08),
+        (b'f', 0x0c),
+        (b'v', 0x0b),
         (b'n', b'\n'),
         (b't', b'\t'),
         (b'r', b'\r'),
@@ -497,11 +499,30 @@ mod tests {
     }
 
     #[test]
+    fn a_new_file_with_the_old_name_does_not_get_the_comments() {
+        let renamed = |name: &str| {
+            format!(
+                "diff --git a/old.rs b/{name}\nrename from old.rs\nrename to {name}\nindex 1..2 100644\n--- a/old.rs\n+++ b/{name}\n@@ -1,2 +1,3 @@\n first();\n+second();\n third();\n"
+            )
+        };
+        let anchor = Patch::parse(&renamed("app.rs"))
+            .anchor("app.rs", New, 2, 2)
+            .unwrap();
+        let taken = "diff --git a/app.rs b/app.rs\nnew file mode 100644\nindex 0..9\n--- /dev/null\n+++ b/app.rs\n@@ -0,0 +1,3 @@\n+first();\n+second();\n+third();\n";
+        let after = Patch::parse(&format!("{taken}{}", renamed("core.rs")));
+        assert_eq!(after.place(&anchor).unwrap().path, "core.rs");
+    }
+
+    #[test]
     fn quoted_paths_are_read_as_written() {
         assert_eq!(
             unquoted("\"a/caf\\303\\251 \\\"x\\\".rs\""),
             "a/café \"x\".rs"
         );
         assert_eq!(side_path("b/with space.rs\t").unwrap(), "with space.rs");
+        assert_eq!(
+            unquoted(r#""a/\a\b\t\n\v\f\r.rs""#),
+            "a/\x07\x08\t\n\x0b\x0c\r.rs"
+        );
     }
 }

@@ -1,17 +1,11 @@
-# Context: Code tab toolbar: opens the panel that sends a review.
-review-button = Review
-
 # Context: Heading of the review panel.
 review-title = Your review
 
 # Context: Review panel. $login (string): the GitHub account comments are posted as.
-review-posts_as = Posts as { $login }
+review-posts_as = Posts to GitHub as { $login }
 
 # Context: Review panel, while GitHub is asked what this account may do.
 review-checking = Checking your access…
-
-# Context: Placeholder of the review's summary.
-review-summary_hint = Summary (optional)
 
 # Context: Placeholder of a comment on lines of code.
 review-comment_hint = Comment on this code
@@ -33,9 +27,6 @@ review-verdict_request_changes = Request changes
 
 # Context: Button that sends a review with the verdict Comment.
 review-send = Send review
-
-# Context: Review panel, where the comments that go with the review are listed, when there are none.
-review-no_comments = No comments on the code
 
 # Context: Review panel, where the comments that go with the review are listed, when nothing is written yet.
 review-nothing_yet = Write a summary, or point at a line and press + to comment on it.
@@ -146,10 +137,10 @@ review-problem_new_commits = This pull request has new commits. Nothing was post
 review-problem_changed = This review was changed in another window. Nothing was posted. Look it over, then send again.
 
 # Context: A review wasn't sent because the lines of a comment are gone.
-review-problem_misplaced = A comment no longer fits the changes. Nothing was posted. Open Review to see which.
+review-problem_misplaced = A comment no longer fits the changes. Nothing was posted. Open your review to see which.
 
 # Context: A review wasn't sent because another one is open on GitHub.
-review-problem_started_on_github = You already started a review on GitHub. Nothing was posted. Open Review to continue it here.
+review-problem_started_on_github = You already started a review on GitHub. Nothing was posted. Open your review to continue it here.
 
 # Context: The connection broke while sending, and it is certain that nothing arrived.
 review-problem_interrupted = The connection to GitHub broke. Nothing was posted, and your drafts are still here.
@@ -169,9 +160,6 @@ review-disconnected = Zuse can’t reach the computer that keeps this review. Wh
 # Context: The computer that sends the review went away while sending.
 review-disconnected_sending = Zuse lost the computer that posts this. It will show here whether it was posted once it’s back.
 
-# Context: Confirmation after posting a single comment.
-review-sent_one = Comment posted
-
 # Context: Confirmation after sending a review.
 review-sent_comment = Review sent
 
@@ -183,3 +171,46 @@ review-sent_request_changes = You requested changes
 
 # Context: Link to what was sent.
 review-open_on_github = Open on GitHub
+
+# Context: Bar under the changes: opens the sheet where a review gets its verdict and is sent.
+review-finish = Finish review
+
+# Context: Bar under the changes. $viewed, $total (string): files marked as viewed, and all files.
+review-viewed_count = { $viewed } of { $total } viewed
+
+# Context: Bar under the changes, once every file is marked as viewed.
+review-viewed_all = All viewed
+
+# Context: Tooltip of the number of drafts: a press goes to the next one in the changes.
+review-next_draft = Go to the next draft
+
+# Context: Button that opens the review, after sending it with the verdict Comment.
+review-done_comment = Reviewed
+
+# Context: Button that opens the review, after approving.
+review-done_approve = Approved
+
+# Context: Button that opens the review, after requesting changes.
+review-done_request_changes = Changes requested
+
+# Context: Placeholder of the summary, with the verdict Comment.
+review-hint_comment = What do you think of it?
+
+# Context: Placeholder of the summary, with the verdict Approve.
+review-hint_approve = Say what you liked (optional)
+
+# Context: Placeholder of the summary, with the verdict Request changes.
+review-hint_request_changes = What has to change first?
+
+# Context: What looks like a text field under a review thread. A press starts a reply.
+review-reply_field = Reply…
+
+# Context: After sending a review. $count (number): the comments that went with it.
+review-sent_count_plural =
+    { $count ->
+        [one] 1 comment
+       *[other] { $count } comments
+    }
+
+# Context: Button after sending a review: start another one.
+review-write_another = Write another

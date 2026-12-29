@@ -16,6 +16,7 @@ import { CAPABILITY, type PullRequestReview, type ReviewReply } from "./pull-req
 import { ReviewDesk } from "./review-desk";
 import { liveSubscribe, type Target } from "./store";
 import { timeAgo } from "./util";
+import "./review.css";
 
 /** The review of one pull request on the engine that hosts it. Reading it follows every change. */
 export function createReviewDesk(target: () => Target, url: string, onPosted: () => void): Accessor<ReviewDesk> {
@@ -48,67 +49,79 @@ export interface ReviewActions {
   post: (id: string | null) => void;
 }
 
-const isDraftOnGithub = (thread: DiffThread) => thread.comments[0]?.state === "PENDING";
+const isDraftOnGithub = (comment?: DiffThread["comments"][number]) => comment?.state === "PENDING";
 
-/** A review thread under the line it comments on, as GitHub shows it. */
+/** A review thread under the line it comments on. Once resolved it is one line, until someone reads it. */
 export function ThreadCard(props: { thread: DiffThread } & ReviewActions) {
-  const resolved = () => props.desk().resolved(props.thread.id) ?? props.thread.isResolved;
+  const desk = () => props.desk();
+  const resolved = createMemo(() => desk().resolved(props.thread.id) ?? props.thread.isResolved);
+  const [reading, setReading] = createSignal(false);
+  createEffect(resolved, () => void setReading(false), { defer: true });
+  const folded = () => resolved() && !reading() && !desk().replyTo(props.thread.id);
+  const first = () => props.thread.comments[0];
   return (
-    <div class="ws-diff-thread">
-      <div data-resolved={resolved() ? "" : undefined}>
+    <div class="ws-diff-thread" data-folded={folded() ? "" : undefined}>
+      <Show when={resolved()}>
+        <div class="ws-thread-resolved">
+          <button type="button" aria-expanded={folded() ? "false" : "true"} onClick={() => setReading(folded())}>
+            <Icon name="check-circle" size={15} />
+            <strong>Resolved</strong>
+            <Show when={folded()}><span class="ws-truncate">{first()?.author.login}: {cleanBody(first()?.body ?? "").replace(/\s+/g, " ")}</span></Show>
+          </button>
+          <Show when={folded()}><ResolveButton thread={props.thread} desk={props.desk} /></Show>
+        </div>
+      </Show>
+      <Show when={!folded()}>
         <For each={props.thread.comments}>
-          {(comment, index) => (
+          {(comment) => (
             <article class="ws-diff-comment">
               <header>
                 <Avatar login={comment.author.login} />
                 <strong>{comment.author.login}</strong>
-                <span class="ws-faint">{timeAgo(comment.createdAt)}</span>
-                <Show when={resolved() && index() === 0}>
-                  <span class="ws-faint">· Resolved</span>
-                </Show>
+                <Show when={!isDraftOnGithub(comment)} fallback={<DraftBadge label="Draft on GitHub" />}><time>{timeAgo(comment.createdAt)}</time></Show>
               </header>
               {/* eslint-disable-next-line solid/no-innerhtml -- providerMarkdownHtml output is DOMPurify-sanitized */}
               <div class="ws-markdown" innerHTML={providerMarkdownHtml(cleanBody(comment.body))} />
             </article>
           )}
         </For>
-      </div>
-      <ThreadActions {...props} />
+        <ThreadActions {...props} />
+      </Show>
     </div>
   );
+}
+
+function ResolveButton(props: { thread: DiffThread; desk: Accessor<ReviewDesk> }) {
+  const resolved = () => props.desk().resolved(props.thread.id) ?? props.thread.isResolved;
+  const can = () => !!props.desk().review && (resolved() ? props.thread.viewerCanUnresolve : props.thread.viewerCanResolve) === true;
+  return <Show when={can()}><Button size="sm" variant="ghost" onClick={() => void props.desk().resolve(props.thread.id, !resolved())}>{resolved() ? "Reopen" : "Resolve"}</Button></Show>;
 }
 
 /** What can be done with a thread: the reply being written, or the buttons to reply, resolve and reopen. */
 export function ThreadActions(props: { thread: DiffThread } & ReviewActions) {
   const desk = () => props.desk();
-  const resolved = () => desk().resolved(props.thread.id) ?? props.thread.isResolved;
   const canReply = () => desk().canComment && props.thread.viewerCanReply !== false;
-  const canChange = () => (resolved() ? props.thread.viewerCanUnresolve : props.thread.viewerCanResolve) === true;
   const draft = () => desk().replyTo(props.thread.id);
   return (
-    <Show when={!isDraftOnGithub(props.thread)} fallback={<div class="ws-review-actions"><DraftBadge label="Draft on GitHub" /></div>}>
-      <Show when={desk().review && props.thread.id}>
-        <Show
-          when={draft()}
-          keyed
-          fallback={
-            <Show when={canReply() || canChange()}>
-              <div class="ws-review-actions">
-                <Show when={canReply()}><Button size="sm" variant="ghost" onClick={() => desk().reply(props.thread.id)}>Reply</Button></Show>
-                <Show when={canChange()}><Button size="sm" variant="ghost" onClick={() => void desk().resolve(props.thread.id, !resolved())}>{resolved() ? "Reopen" : "Resolve"}</Button></Show>
-              </div>
-            </Show>
-          }
-        >
-          {(id) => <DraftCard id={id} desk={props.desk} post={props.post} />}
-        </Show>
+    <Show when={desk().review && props.thread.id && !isDraftOnGithub(props.thread.comments[0])}>
+      <Show
+        when={draft()}
+        keyed
+        fallback={
+          <div class="ws-thread-actions">
+            <Show when={canReply()}><button type="button" class="ws-thread-reply" onClick={() => desk().reply(props.thread.id)}>Reply…</button></Show>
+            <ResolveButton thread={props.thread} desk={props.desk} />
+          </div>
+        }
+      >
+        {(id) => <DraftCard id={id} desk={props.desk} post={props.post} />}
       </Show>
     </Show>
   );
 }
 
-export function DraftBadge(props: { label: string }) {
-  return <span class="ws-review-draft-badge"><Icon name="pen" size={11} />{props.label}</span>;
+function DraftBadge(props: { label: string }) {
+  return <span class="ws-review-draft-badge">{props.label}</span>;
 }
 
 /** A comment being written, or waiting to be sent. It says it is a draft for as long as it is one. */
@@ -123,8 +136,9 @@ export function DraftCard(props: { id: string } & ReviewActions) {
   };
   const author = () => desk().review?.access?.login;
   const postNow = () => <Button size="sm" variant="ghost" title="Posts only this comment to GitHub" disabled={!text().trim() || desk().busy} onClick={() => props.post(props.id)}>Post now</Button>;
+  const remove = () => <IconButton icon="trash-bin-minimalistic" label="Delete" size="sm" iconSize={14} onClick={() => desk().discard(props.id)} />;
   return (
-    <div class="ws-review-draft" data-draft={props.id}>
+    <div class="ws-review-draft" data-draft={props.id} data-open={open() ? "" : undefined}>
       <div class="ws-review-draft-head">
         <Show when={author()}>{(login) => <><Avatar login={login()} /><strong>{login()}</strong></>}</Show>
         <Show when={!sending()} fallback={<><TerminalSpinner size={12} label="Posting" /><span class="ws-muted">Posting…</span></>}>
@@ -134,8 +148,8 @@ export function DraftCard(props: { id: string } & ReviewActions) {
         <Show when={!open() && !sending()}>
           <span class="ws-grow" />
           {postNow()}
-          <IconButton icon="pen" label="Edit" size="sm" iconSize={13} onClick={() => desk().change(props.id)} />
-          <IconButton icon="trash-bin-minimalistic" label="Delete" size="sm" iconSize={13} onClick={() => desk().discard(props.id)} />
+          <IconButton icon="pen" label="Edit" size="sm" iconSize={14} onClick={() => desk().change(props.id)} />
+          {remove()}
         </Show>
       </div>
       <Show
@@ -144,8 +158,8 @@ export function DraftCard(props: { id: string } & ReviewActions) {
         fallback={<div class="ws-markdown" innerHTML={providerMarkdownHtml(text())} />}
       >
         <textarea
-          class="field ws-textarea"
-          rows={3}
+          class="ws-review-write"
+          rows={2}
           aria-label="Comment"
           placeholder={lines() ? "Comment on this code" : "Write a reply"}
           value={text()}
@@ -158,10 +172,8 @@ export function DraftCard(props: { id: string } & ReviewActions) {
             }
           }}
         />
-      </Show>
-      <Show when={open()}>
-        <div class="ws-review-actions">
-          <Button size="sm" variant="ghost" onClick={() => desk().discard(props.id)}>Delete</Button>
+        <div class="ws-review-draft-foot">
+          {remove()}
           <span class="ws-grow" />
           {postNow()}
           <Button size="sm" variant="primary" disabled={!text().trim()} onClick={() => desk().done(props.id)}>Add to review</Button>

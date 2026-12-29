@@ -1,36 +1,44 @@
-//! The Review panel in the Code tab's toolbar: the summary, the verdict and
-//! the button that sends the review, and what stands in the way of it. Also
-//! the one line that says why something didn't reach GitHub.
-use super::cards::{glyph_button, main_button, small_button, writing_box};
+//! The sheet that finishes a review: the verdict, the summary and the button
+//! that sends it, or what stands in the way. Once sent, it says so. Also the
+//! one line that says why something didn't reach GitHub.
+use super::parts::{
+    RADIUS, draft_dot, field_box, glyph_button, main_button, not_sent_yet, small_button,
+};
 use super::*;
 use crate::pull_request_review::ReviewNotice;
 use zuse_i18n::Localizer;
 use zuse_i18n::messages::review as text;
 use zuse_protocol::pull_request_review::{
-    DraftPlace, PullRequestReview, ReviewBlock, ReviewDraft, ReviewProblem, ReviewProblemKind,
-    ReviewVerdict, SentReview,
+    DraftPlace, ReviewBlock, ReviewDraft, ReviewProblem, ReviewProblemKind, ReviewVerdict,
+    SentReview,
 };
 
-const PANEL_WIDTH: f32 = 360.0;
+const SHEET_WIDTH: f32 = 400.0;
+const SHEET_HEIGHT: f32 = 640.0;
 /// Rows reach past the text on both sides, so their text lines up with
 /// everything else.
 const ROW_PADDING: f32 = 8.0;
+const SEAL_SIZE: f32 = 64.0;
 
-/// Whether the panel is open, and where the press that closed it landed: the
-/// same press on the button leaves it closed.
-#[derive(Default)]
-pub(super) struct ReviewPanel {
-    open: bool,
-    closed_at: Option<gpui::Point<gpui::Pixels>>,
+/// How a verdict looks wherever it is shown.
+pub(super) struct Tone {
+    pub color: gpui::Hsla,
+    pub glyph: &'static str,
+    /// Its name in element ids.
+    id: &'static str,
 }
 
-impl ReviewPanel {
-    pub(super) fn is_open(&self) -> bool {
-        self.open
-    }
+pub(super) fn tone(verdict: ReviewVerdict, theme: &Theme) -> Tone {
+    use crate::icons;
+    let (color, glyph, id) = match verdict {
+        ReviewVerdict::Comment => (theme.text, icons::CHAT_ROUND_LINE, "comment"),
+        ReviewVerdict::Approve => (theme.success, icons::CHECK_CIRCLE_FILLED, "approve"),
+        ReviewVerdict::RequestChanges => (theme.danger, icons::PEN_NEW_SQUARE, "request-changes"),
+    };
+    Tone { color, glyph, id }
 }
 
-fn blocked(l: &Localizer, block: ReviewBlock) -> String {
+pub(super) fn blocked(l: &Localizer, block: ReviewBlock) -> String {
     match block {
         ReviewBlock::OwnPullRequest => text::blocked_own(l),
         ReviewBlock::Locked => text::blocked_locked(l),
@@ -74,12 +82,11 @@ fn verdict_label(l: &Localizer, verdict: ReviewVerdict) -> String {
     }
 }
 
-fn sent_label(l: &Localizer, sent: &SentReview) -> String {
-    match sent.verdict {
-        None => text::sent_one(l),
-        Some(ReviewVerdict::Comment) => text::sent_comment(l),
-        Some(ReviewVerdict::Approve) => text::sent_approve(l),
-        Some(ReviewVerdict::RequestChanges) => text::sent_request_changes(l),
+fn sent_label(l: &Localizer, verdict: ReviewVerdict) -> String {
+    match verdict {
+        ReviewVerdict::Comment => text::sent_comment(l),
+        ReviewVerdict::Approve => text::sent_approve(l),
+        ReviewVerdict::RequestChanges => text::sent_request_changes(l),
     }
 }
 
@@ -99,239 +106,193 @@ fn small_text(label: String, theme: &Theme) -> gpui::Div {
         .child(label)
 }
 
+fn heading(label: String, theme: &Theme) -> gpui::Div {
+    div()
+        .text_size(crate::typography::text_lg())
+        .text_color(theme.text)
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .child(label)
+}
+
 impl PullRequestDetailPage {
-    /// The toolbar's Review button with the number of comments waiting, and
-    /// the panel it opens.
-    pub(super) fn review_button(
-        &self,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    /// The sheet over the bar.
+    pub(super) fn review_sheet(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let desk = self.desk.read(cx);
-        let review = desk.review()?.clone();
-        let waiting = desk.ready(cx).len() + desk.misplaced().count();
-        let open = self.review_panel.open;
-        let panel = open.then(|| self.panel_body(&review, theme, cx));
-        Some(
-            div()
-                .relative()
-                .flex_none()
-                .child(
-                    small_button("pr-review".into(), tr(cx, text::button), theme)
-                        .debug_selector(|| "pr-review".into())
-                        .aria_expanded(open)
-                        .bg(theme.glass_hover())
-                        .text_color(theme.text)
-                        .when(waiting > 0, |el| {
-                            el.child(
-                                div()
-                                    .debug_selector(|| "pr-review-count".into())
-                                    .px(px(6.0))
-                                    .rounded_full()
-                                    .bg(theme.tint(theme.warning))
-                                    .text_color(theme.warning)
-                                    .child(waiting.to_string()),
-                            )
-                        })
-                        .on_click(cx.listener(|page, event: &gpui::ClickEvent, window, cx| {
-                            let pressed_at = match event {
-                                gpui::ClickEvent::Mouse(click) => click.down.position,
-                                _ => event.position(),
-                            };
-                            let panel = &mut page.review_panel;
-                            if panel.closed_at.take() != Some(pressed_at) {
-                                panel.open = !panel.open;
-                            }
-                            // Ready to write, and Escape closes it.
-                            if panel.open {
-                                let summary = page.desk.read(cx).summary().clone();
-                                window.focus(&summary.read(cx).focus_handle(cx), cx);
-                            }
-                            page.files_expanded = false;
-                            page.commits_open = false;
-                            cx.notify();
-                        })),
-                )
-                .children(panel.map(|panel| {
-                    gpui::deferred(
-                        crate::popover::popover_card(theme)
-                            .id("pr-review-panel")
-                            .debug_selector(|| "pr-review-panel".into())
-                            .absolute()
-                            .top_full()
-                            .right_0()
-                            .mt(px(6.0))
-                            .w(px(PANEL_WIDTH))
-                            .max_h(px(600.0))
-                            .overflow_y_scroll()
-                            .p(px(16.0))
-                            .bg(crate::popover::surface_bg(theme))
-                            .occlude()
-                            .on_mouse_down_out(cx.listener(
-                                |page, event: &gpui::MouseDownEvent, _, cx| {
-                                    page.review_panel = ReviewPanel {
-                                        open: false,
-                                        closed_at: Some(event.position),
-                                    };
-                                    cx.notify();
-                                },
-                            ))
-                            .on_key_down(cx.listener(|page, event: &gpui::KeyDownEvent, _, cx| {
-                                if event.keystroke.key == "escape" {
-                                    page.review_panel.open = false;
-                                    cx.stop_propagation();
-                                    cx.notify();
-                                }
-                            }))
-                            .child(panel),
-                    )
-                }))
-                .into_any_element(),
-        )
+        let finished = desk.finished(cx).filter(|_| !self.review_panel.again);
+        let finished = finished.map(|(verdict, sent)| (verdict, sent.clone()));
+        let body = match finished {
+            Some((verdict, sent)) => self.sent_card(verdict, &sent, theme, cx),
+            None => self.review_form(theme, cx),
+        };
+        let sheet = crate::popover::popover_card(theme)
+            .id("pr-review-sheet")
+            .debug_selector(|| "pr-review-sheet".into())
+            .w(px(SHEET_WIDTH))
+            .max_h(px(SHEET_HEIGHT))
+            .overflow_y_scroll()
+            .p(px(18.0))
+            .rounded(px(18.0))
+            .bg(crate::popover::surface_bg(theme))
+            .occlude()
+            .on_mouse_down_out(cx.listener(|page, event: &gpui::MouseDownEvent, _, cx| {
+                page.close_review(Some(event.position), cx);
+            }))
+            .on_key_down(cx.listener(|page, event: &gpui::KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" {
+                    page.close_review(None, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .child(body);
+        crate::popover::anchored_menu_above_end("pr-review-sheet", sheet.into_any_element(), None)
     }
 
-    fn panel_body(
-        &self,
-        review: &PullRequestReview,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    /// From the verdict to the button that sends it, with what stands in the way.
+    fn review_form(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let desk = self.desk.read(cx);
+        let Some(review) = desk.review() else {
+            return gpui::Empty.into_any_element();
+        };
+        let started_on_github = review.started_on_github;
         let access = desk.access().cloned();
+        let block = access.as_ref().and_then(|access| access.blocked);
+        let verdict_block = access.as_ref().and_then(|access| access.verdict_blocked);
         let misplaced: Vec<ReviewDraft> = desk.misplaced().cloned().collect();
-        let mut panel = div()
+        let going = self.drafts_in_order(cx);
+        let mut sheet = div()
             .flex()
             .flex_col()
-            .gap(px(12.0))
+            .gap(px(14.0))
             .text_size(crate::typography::text_sm())
-            .child(
-                div()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(tr(cx, text::title)),
-            );
-        if let Some(sent) = &review.sent {
-            panel = panel.child(self.sent_line(sent, theme, cx));
+            .child(heading(tr(cx, text::title), theme))
+            .children(self.review_notice(theme, cx));
+        if let Some(block) = block {
+            let why = tr(cx, |l| blocked(l, block));
+            sheet = sheet.child(widgets::inline_warning(theme, why));
         }
-        panel = panel.children(self.review_notice(theme, cx));
-        if let Some(block) = access.as_ref().and_then(|access| access.blocked) {
-            panel = panel.child(widgets::inline_warning(
-                theme,
-                tr(cx, |l| blocked(l, block)),
-            ));
-        }
-        if let Some(count) = review.started_on_github {
+        if let Some(count) = started_on_github {
             let label = tr(cx, |l| text::started_on_github_plural(l, count));
             let import = small_button("pr-review-import".into(), tr(cx, text::import), theme)
                 .debug_selector(|| "pr-review-import".into())
+                .bg(theme.ink(0.08))
+                .text_color(theme.text)
                 .on_click(cx.listener(|page, _, _, cx| {
                     page.desk.update(cx, |desk, cx| desk.import(cx));
                 }));
-            panel = panel
+            sheet = sheet
                 .child(widgets::inline_warning(theme, label))
-                .child(div().flex().ml(px(11.0)).child(import));
+                .child(div().flex().ml(px(19.0)).mt(px(-6.0)).child(import));
+        }
+        if block.is_none() {
+            let why = verdict_block.map(|block| small_text(tr(cx, |l| blocked(l, block)), theme));
+            sheet = sheet
+                .child(self.verdicts(verdict_block.is_some(), theme, cx))
+                .children(why)
+                .child(self.summary_field(theme, cx));
+            if !going.is_empty() {
+                sheet = sheet.child(self.going_comments(&going, theme, cx));
+            }
         }
         if !misplaced.is_empty() {
-            panel = panel.child(self.misplaced_comments(&misplaced, theme, cx));
+            sheet = sheet.child(self.misplaced_comments(&misplaced, theme, cx));
         }
-        if access.is_none_or(|access| access.blocked.is_none()) {
-            panel = panel.child(self.review_form(review, theme, cx));
+        if block.is_none() {
+            let free = started_on_github.is_none();
+            sheet = sheet.child(self.send_button(free, theme, cx));
         }
-        panel.into_any_element()
+        sheet.into_any_element()
     }
 
-    /// The summary, the verdict and the button that sends it all.
-    fn review_form(
-        &self,
-        review: &PullRequestReview,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    /// What the verdict is about. It is only for reading while it's on its way.
+    fn summary_field(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let desk = self.desk.read(cx);
-        let verdict_blocked = desk.access().and_then(|access| access.verdict_blocked);
-        let picked = if verdict_blocked.is_some() {
-            ReviewVerdict::Comment
-        } else {
-            desk.verdict
-        };
-        let going = desk.ready(cx);
-        let sending = desk.is_sending(None);
-        let busy = desk.is_busy();
         let summary = desk.summary().clone();
-        let who = match desk.access() {
+        if desk.is_sending(None) {
+            let words = summary.read(cx).text().to_owned();
+            return div()
+                .when(!words.is_empty(), |el| {
+                    el.max_h(px(96.0))
+                        .overflow_hidden()
+                        .text_color(theme.text_muted)
+                        .child(SensitiveText::new(words))
+                })
+                .into_any_element();
+        }
+        field_box(&summary, 84.0, cx)
+            .id("pr-review-summary")
+            .debug_selector(|| "pr-review-summary".into())
+            .px(px(14.0))
+            .py(px(12.0))
+            .rounded(px(RADIUS))
+            .bg(theme.ink(0.05))
+            .into_any_element()
+    }
+
+    /// The one button that sends the review, and under it where that goes, or
+    /// what is still missing.
+    fn send_button(&self, free: bool, theme: &Theme, cx: &mut Context<Self>) -> gpui::Div {
+        let desk = self.desk.read(cx);
+        let verdict = desk.verdict();
+        let written = !desk.summary().read(cx).text().trim().is_empty();
+        let sendable = verdict == ReviewVerdict::Approve || written || !desk.ready(cx).is_empty();
+        let sending = desk.is_sending(None);
+        let ready = sendable && free && !desk.is_busy();
+        let under = match desk.access() {
+            None => tr(cx, text::checking),
+            Some(_) if !sendable => tr(cx, text::nothing_yet),
             Some(access) => {
                 let login = access.login.clone();
                 tr(cx, |l| text::posts_as(l, login))
             }
-            None => tr(cx, text::checking),
         };
-        let written = !summary.read(cx).text().trim().is_empty();
-        let sendable = picked == ReviewVerdict::Approve || written || !going.is_empty();
-        let ready = sendable && !busy && review.started_on_github.is_none();
-        let comments = if !going.is_empty() {
-            Some(self.going_comments(&going, theme, cx))
-        } else if review.sent.is_some() {
-            // What was sent says enough.
-            None
+        let label = tr(cx, |l| match verdict {
+            _ if sending => text::posting(l),
+            ReviewVerdict::Comment => text::send(l),
+            verdict => verdict_label(l, verdict),
+        });
+        let id = "pr-review-send".to_owned();
+        let face = if sendable {
+            main_button(id, label, ready || sending, theme)
         } else {
-            let hint = if sendable {
-                text::no_comments
-            } else {
-                text::nothing_yet
-            };
-            Some(small_text(tr(cx, hint), theme).into_any_element())
+            small_button(id, label, theme)
+                .bg(theme.ink(0.08))
+                .cursor_default()
         };
-        let send = if sending {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(6.0))
-                .text_color(theme.text_muted)
-                .child(crate::loaders::mini_glyph_spinner(
-                    "pr-review-sending",
-                    1.5,
-                    theme.loader_glyph(),
-                    cx.entity_id(),
-                    cx,
-                ))
-                .child(tr(cx, text::posting))
-                .into_any_element()
-        } else {
-            let label = tr(cx, |l| match picked {
-                ReviewVerdict::Comment => text::send(l),
-                verdict => verdict_label(l, verdict),
-            });
-            main_button("pr-review-send".into(), label, ready, theme)
-                .debug_selector(|| "pr-review-send".into())
-                .on_click(cx.listener(move |page, _, _, cx| {
-                    if ready {
-                        page.desk.update(cx, |desk, _| desk.verdict = picked);
-                        page.post(None, cx);
-                    }
-                }))
-                .into_any_element()
-        };
+        let spinner = sending.then(|| {
+            crate::loaders::mini_glyph_spinner(
+                "pr-review-sending",
+                1.5,
+                theme.loader_glyph(),
+                cx.entity_id(),
+                cx,
+            )
+        });
         div()
             .flex()
             .flex_col()
-            .gap(px(12.0))
-            .children(comments)
+            .gap(px(10.0))
             .child(
-                writing_box(&summary, 72.0, theme, cx)
-                    .id("pr-review-summary")
-                    .debug_selector(|| "pr-review-summary".into()),
+                face.debug_selector(|| "pr-review-send".into())
+                    .w_full()
+                    .h(px(40.0))
+                    .rounded(px(RADIUS))
+                    .flex_row_reverse()
+                    .justify_center()
+                    .gap(px(8.0))
+                    .text_size(crate::typography::text_md())
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .children(spinner)
+                    .on_click(cx.listener(move |page, _, _, cx| {
+                        if ready {
+                            page.post(None, cx);
+                        }
+                    })),
             )
-            .child(self.verdicts(picked, verdict_blocked.is_some(), theme, cx))
-            .children(verdict_blocked.map(|block| small_text(tr(cx, |l| blocked(l, block)), theme)))
             .child(
-                div()
-                    .mt(px(4.0))
-                    .flex()
-                    .items_center()
-                    .gap(px(12.0))
-                    .child(small_text(who, theme).flex_1().min_w_0())
-                    .child(send),
+                small_text(under, theme)
+                    .text_center()
+                    .text_color(theme.text_faint),
             )
-            .into_any_element()
     }
 
     /// The comments that go with the review, one line each. A press goes to
@@ -355,10 +316,10 @@ impl PullRequestDetailPage {
             .collect();
         div()
             .id("pr-review-comments")
-            .max_h(px(168.0))
+            .max_h(px(180.0))
             .overflow_y_scroll()
             .mx(px(-ROW_PADDING))
-            .my(px(-4.0))
+            .my(px(-2.0))
             .flex()
             .flex_col()
             .children(rows.into_iter().map(|(id, body, place)| {
@@ -370,15 +331,22 @@ impl PullRequestDetailPage {
                     .aria_label(format!("{first_line}, {place}"))
                     .tab_index(0)
                     .flex_none()
-                    .h(px(28.0))
+                    .h(px(30.0))
                     .px(px(ROW_PADDING))
-                    .rounded(px(6.0))
+                    .rounded(px(8.0))
                     .flex()
                     .items_center()
-                    .gap(px(16.0))
+                    .gap(px(10.0))
                     .cursor_pointer()
                     .hover(|style| style.bg(theme.glass_hover()))
-                    .child(div().flex_1().min_w_0().truncate().child(first_line))
+                    .child(draft_dot(theme))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(SensitiveText::new(first_line)),
+                    )
                     .child(
                         div()
                             .flex_none()
@@ -390,93 +358,83 @@ impl PullRequestDetailPage {
                             .child(place),
                     )
                     .on_click(cx.listener(move |page, _, _, cx| {
-                        page.review_panel.open = false;
+                        page.close_review(None, cx);
                         page.show_draft(&id, cx);
-                        cx.notify();
                     }))
             }))
             .into_any_element()
     }
 
-    /// Comment, approve or request changes.
-    fn verdicts(
-        &self,
-        picked: ReviewVerdict,
-        only_comment: bool,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> gpui::Div {
-        use crate::icons;
+    /// Comment, approve or request changes: one tile each.
+    fn verdicts(&self, only_comment: bool, theme: &Theme, cx: &mut Context<Self>) -> gpui::Div {
+        let desk = self.desk.read(cx);
+        let (picked, busy) = (desk.verdict(), desk.is_busy());
         let choices = [
-            (
-                ReviewVerdict::Comment,
-                "comment",
-                icons::CHAT_ROUND_LINE,
-                theme.text,
-            ),
-            (
-                ReviewVerdict::Approve,
-                "approve",
-                icons::CHECK_CIRCLE_FILLED,
-                theme.success,
-            ),
-            (
-                ReviewVerdict::RequestChanges,
-                "request-changes",
-                icons::PEN_NEW_SQUARE,
-                theme.warning,
-            ),
+            ReviewVerdict::Comment,
+            ReviewVerdict::Approve,
+            ReviewVerdict::RequestChanges,
         ];
-        div()
-            .mx(px(-ROW_PADDING))
-            .flex()
-            .flex_col()
-            .gap(px(2.0))
-            .children(choices.map(|(verdict, name, glyph, color)| {
-                let off = only_comment && verdict != ReviewVerdict::Comment;
-                let on = picked == verdict;
-                let id = SharedString::from(format!("pr-verdict-{name}"));
-                div()
-                    .id(id.clone())
-                    .debug_selector(move || id.to_string())
-                    .role(gpui::Role::RadioButton)
-                    .aria_selected(on)
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .h(px(30.0))
-                    .px(px(ROW_PADDING))
-                    .rounded(px(6.0))
-                    .text_color(if on { theme.text } else { theme.text_muted })
-                    .when(on, |el| el.bg(crate::theme::card_selected_bg()))
-                    .child(
-                        icons::icon(glyph)
-                            .size(px(15.0))
-                            .flex_none()
-                            .text_color(if on { color } else { theme.text_muted }),
-                    )
-                    .child(div().flex_1().child(tr(cx, |l| verdict_label(l, verdict))))
-                    .when(on, |el| {
-                        el.child(
-                            icons::icon(icons::CHECK)
-                                .size(px(13.0))
-                                .flex_none()
-                                .text_color(theme.text),
-                        )
-                    })
-                    .when(off, |el| el.opacity(0.45))
-                    .when(!off, |el| {
-                        el.tab_index(0)
-                            .cursor_pointer()
-                            .when(!on, |el| el.hover(|style| style.bg(theme.glass_hover())))
-                            .on_click(cx.listener(move |page, _, _, cx| {
-                                page.desk.update(cx, |desk, cx| {
-                                    desk.verdict = verdict;
-                                    cx.notify();
-                                });
-                            }))
-                    })
-            }))
+        div().flex().gap(px(8.0)).children(choices.map(|verdict| {
+            let Tone { color, glyph, id } = tone(verdict, theme);
+            let on = picked == verdict;
+            let off = busy || only_comment && verdict != ReviewVerdict::Comment;
+            let id = SharedString::from(format!("pr-verdict-{id}"));
+            let label = tr(cx, |l| verdict_label(l, verdict));
+            div()
+                .id(id.clone())
+                .debug_selector(move || id.to_string())
+                .role(gpui::Role::RadioButton)
+                .aria_label(label.clone())
+                .aria_selected(on)
+                .flex_1()
+                .min_w_0()
+                .min_h(px(76.0))
+                .px(px(6.0))
+                .py(px(10.0))
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(8.0))
+                .rounded(px(RADIUS))
+                .border_1()
+                .border_color(if on {
+                    color.opacity(0.6)
+                } else {
+                    gpui::transparent_black()
+                })
+                .bg(if on {
+                    color.opacity(0.12)
+                } else {
+                    theme.ink(0.05)
+                })
+                .text_size(crate::typography::text_xs())
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_center()
+                .text_color(if on { theme.text } else { theme.text_muted })
+                .child(
+                    crate::icons::icon(glyph)
+                        .size(px(20.0))
+                        .flex_none()
+                        .text_color(if on { color } else { theme.text_muted }),
+                )
+                .child(label)
+                .when(off, |el| el.opacity(if on { 0.7 } else { 0.4 }))
+                .when(!off, |el| {
+                    el.tab_index(0)
+                        .cursor_pointer()
+                        .focus_visible(|style| style.border_color(theme.accent))
+                        .when(!on, |el| el.hover(|style| style.bg(theme.ink(0.09))))
+                        .on_click(cx.listener(move |page, event, window, cx| {
+                            page.desk.update(cx, |desk, cx| desk.pick(verdict, cx));
+                            // The next thing to do with the mouse is to write.
+                            if matches!(event, gpui::ClickEvent::Mouse(_)) {
+                                let summary = page.desk.read(cx).summary().clone();
+                                window.focus(&summary.read(cx).focus_handle(cx), cx);
+                            }
+                        }))
+                })
+        }))
     }
 
     /// Comments whose code is gone: their text, and what to do with it.
@@ -500,13 +458,10 @@ impl PullRequestDetailPage {
             };
             let copied = draft.body.clone();
             let (moved, deleted) = (draft.id.clone(), draft.id.clone());
-            div()
+            not_sent_yet(theme)
                 .px(px(14.0))
                 .pt(px(12.0))
                 .pb(px(6.0))
-                .rounded(px(8.0))
-                .border_1()
-                .border_color(theme.warning.opacity(0.35))
                 .flex()
                 .flex_col()
                 .gap(px(6.0))
@@ -516,9 +471,9 @@ impl PullRequestDetailPage {
                         .text_size(px(11.0))
                         .text_color(theme.text_faint)
                         .truncate()
-                        .child(short_location(&place)),
+                        .child(SensitiveText::new(short_location(&place))),
                 )
-                .child(div().child(draft.body.clone()))
+                .child(div().child(SensitiveText::new(draft.body.clone())))
                 .child(
                     div()
                         .ml(px(-ROW_PADDING))
@@ -558,27 +513,70 @@ impl PullRequestDetailPage {
             .into_any_element()
     }
 
-    /// What was sent last, with the way to it.
-    fn sent_line(&self, sent: &SentReview, theme: &Theme, cx: &Context<Self>) -> AnyElement {
-        let url = sent.url.clone();
-        div()
-            .debug_selector(|| "pr-review-sent".into())
+    /// What was sent, and the way to it. The one thing to look at.
+    fn sent_card(
+        &self,
+        verdict: ReviewVerdict,
+        sent: &SentReview,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Tone { color, glyph, .. } = tone(verdict, theme);
+        let (url, comments) = (sent.url.clone(), sent.comments as usize);
+        let button = |id: &str, label: String| {
+            small_button(id.to_owned(), label, theme)
+                .h(px(34.0))
+                .px(px(14.0))
+                .rounded(px(10.0))
+                .text_size(crate::typography::text_sm())
+        };
+        let seal = div()
+            .size(px(SEAL_SIZE))
+            .rounded_full()
+            .bg(theme.tint(color))
             .flex()
             .items_center()
-            .gap(px(6.0))
-            .child(
-                crate::icons::icon(crate::icons::CHECK_CIRCLE_FILLED)
-                    .size(px(14.0))
-                    .text_color(theme.success),
-            )
-            .child(div().flex_1().child(tr(cx, |l| sent_label(l, sent))))
-            .when(!url.is_empty(), |el| {
-                let label = tr(cx, text::open_on_github);
-                el.child(
-                    small_button("pr-review-open-sent".into(), label, theme)
-                        .on_click(move |_, _, cx| cx.open_url(&url)),
-                )
+            .justify_center()
+            .child(crate::icons::icon(glyph).size(px(30.0)).text_color(color));
+        div()
+            .debug_selector(|| "pr-review-sent".into())
+            .pt(px(22.0))
+            .pb(px(4.0))
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(4.0))
+            .text_center()
+            .child(crate::motion::settle_down("pr-review-seal", seal))
+            .child(heading(tr(cx, |l| sent_label(l, verdict)), theme).mt(px(14.0)))
+            .when(comments > 0, |el| {
+                let label = tr(cx, |l| text::sent_count_plural(l, comments));
+                el.child(div().text_color(theme.text_muted).child(label))
             })
+            .child(
+                div()
+                    .mt(px(18.0))
+                    .flex()
+                    .gap(px(8.0))
+                    .when(!url.is_empty(), |el| {
+                        el.child(
+                            button("pr-review-open-sent", tr(cx, text::open_on_github))
+                                .bg(theme.ink(0.08))
+                                .text_color(theme.text)
+                                .on_click(move |_, _, cx| cx.open_url(&url)),
+                        )
+                    })
+                    .child(
+                        button("pr-review-again", tr(cx, text::write_another))
+                            .debug_selector(|| "pr-review-again".into())
+                            .on_click(cx.listener(|page, _, window, cx| {
+                                page.review_panel.again = true;
+                                let summary = page.desk.read(cx).summary().clone();
+                                window.focus(&summary.read(cx).focus_handle(cx), cx);
+                                cx.notify();
+                            })),
+                    ),
+            )
             .into_any_element()
     }
 

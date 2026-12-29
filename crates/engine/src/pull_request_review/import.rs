@@ -23,18 +23,28 @@ impl PullRequestReviews {
             Ok(context) => context,
             Err(failure) => return Ok(Some(failure.problem())),
         };
+        let offline = || Ok(Some(problem(ReviewProblemKind::Offline)));
+        let Some(patch) = self.patch(open, &context.head, &context.base).await else {
+            return offline();
+        };
+        // GitHub has no way to take a review only if it is still the same one,
+        // so what gets deleted is read last, right before that.
+        let (head, base) = (context.head, context.base);
+        let context = match github.review_context(&open.url).await {
+            Ok(context) => context,
+            Err(failure) => return Ok(Some(failure.problem())),
+        };
+        if (&context.head, &context.base) != (&head, &base) {
+            return offline();
+        }
         let saved = self.saved(open)?;
         let Some(pending) = context.pending.filter(|pending| saved.is_foreign(pending)) else {
             return Ok(None);
         };
-        let offline = || Ok(Some(problem(ReviewProblemKind::Offline)));
         let Ok(threads) = github.fetch_review_threads(&open.url).await else {
             return offline();
         };
-        let Some(patch) = self.patch(open, &context.head, &context.base).await else {
-            return offline();
-        };
-        let found = drafts(&threads, &patch, &context.head, &context.base);
+        let found = drafts(&threads, &patch, &head, &base);
         let count: usize = found.iter().map(|found| found.comments).sum();
         if count != pending.comments as usize {
             // GitHub is still catching up with itself; deleting now would lose some.
@@ -125,8 +135,10 @@ fn drafts(
 
 fn adopt(saved: &mut Saved, found: Vec<Found>, pending: &Pending) {
     for found in found {
-        // An earlier try got this far, and the text may have changed since.
-        if !saved.drafts.iter().any(|draft| draft.id == found.id) {
+        // An earlier try got this far, and it may have been changed or deleted
+        // here since.
+        let known = saved.drafts.iter().any(|draft| draft.id == found.id);
+        if !known && !saved.gone.contains(&found.id) {
             saved.drafts.push(super::Draft {
                 id: found.id,
                 body: found.body,

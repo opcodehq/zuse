@@ -13,14 +13,16 @@ use zuse_i18n::messages::review as msg;
 use zuse_protocol::code_review::FindingSide;
 use zuse_protocol::pull_request_review::{
     CAPABILITY, DraftPlace, EditPullRequestReview, FileViewed, PullRequestReview, ReviewAccess,
-    ReviewDraft, ReviewEdit, ReviewProblem, ReviewReply, ReviewSend, ReviewVerdict,
+    ReviewDraft, ReviewEdit, ReviewProblem, ReviewProblemKind, ReviewReply, ReviewSend,
+    ReviewVerdict, SentReview,
 };
 use zuse_rpc::methods;
 
-/// Typing is saved this long after it pauses, or sooner when it is sent.
-const SAVE_AFTER: Duration = Duration::from_millis(300);
-const SAVE_AGAIN: Duration = Duration::from_secs(3);
-const LOOK_AGAIN: Duration = Duration::from_millis(30);
+mod saving;
+use saving::{Editor, LOOK_AGAIN, Place, SUMMARY, Typing};
+
+/// How long a review may take to show what the engine already answered with.
+const LATEST: Duration = Duration::from_secs(5);
 
 /// Something on GitHub changed, so the page has to be read again.
 pub(crate) struct ReviewPosted;
@@ -34,40 +36,6 @@ pub(crate) struct PickedLines {
     pub line: u32,
     pub head: String,
     pub base: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Place {
-    Lines(PickedLines),
-    Reply(String),
-    /// It exists already; only its text changes.
-    Kept,
-}
-
-/// Text on its way to the engine, one request at a time and in order.
-struct Typing {
-    input: Entity<ComposerInput>,
-    saved: String,
-    task: Option<Task<()>>,
-    _events: Subscription,
-}
-
-impl Typing {
-    fn text(&self, cx: &App) -> String {
-        self.input.read(cx).text().to_owned()
-    }
-
-    fn is_saved(&self, cx: &App) -> bool {
-        self.task.is_none() && self.input.read(cx).text() == self.saved
-    }
-}
-
-struct Editor {
-    id: String,
-    place: Place,
-    /// Being written. One that is done stays only until it is saved.
-    open: bool,
-    typing: Typing,
 }
 
 /// Something GitHub was told that this page hasn't read back yet.
@@ -111,7 +79,7 @@ pub(crate) struct ReviewDesk {
     revision: i64,
     editors: Vec<Editor>,
     summary: Typing,
-    pub(crate) verdict: ReviewVerdict,
+    verdict: ReviewVerdict,
     /// A press on a button that posts, until its answer: the comment, or
     /// `None` for the whole review.
     pressed: Option<Option<String>>,
@@ -121,13 +89,10 @@ pub(crate) struct ReviewDesk {
     notice: Option<ReviewNotice>,
     dismissed: Option<ReviewNotice>,
     watch: Option<Task<()>>,
-    _state: Subscription,
+    state_changes: Subscription,
 }
 
 impl EventEmitter<ReviewPosted> for ReviewDesk {}
-
-/// What the summary's text is saved as; comments have ids of their own.
-const SUMMARY: &str = "";
 
 impl ReviewDesk {
     pub(crate) fn new(
@@ -136,15 +101,14 @@ impl ReviewDesk {
         target: Option<String>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let hint = tr(cx, msg::summary_hint);
         let input = cx.new(|cx| {
-            ComposerInput::new(hint, cx)
+            ComposerInput::new("", cx)
                 .with_text_metrics(13.0, 20.0)
                 .with_viewport_height(96.0)
                 .with_enter_newline()
                 .with_tab_stop()
         });
-        let observe = cx.observe(&state, |desk: &mut Self, _, cx| desk.connect(cx));
+        let state_changes = cx.observe(&state, |desk: &mut Self, _, cx| desk.connect(cx));
         cx.on_release(|desk, cx| desk.save_the_rest(cx)).detach();
         let mut desk = Self {
             state,
@@ -163,32 +127,11 @@ impl ReviewDesk {
             notice: None,
             dismissed: None,
             watch: None,
-            _state: observe,
+            state_changes,
         };
+        desk.ask(cx);
         desk.connect(cx);
         desk
-    }
-
-    fn typing(
-        id: String,
-        input: Entity<ComposerInput>,
-        saved: String,
-        cx: &mut Context<Self>,
-    ) -> Typing {
-        let events = cx.subscribe(&input, move |desk: &mut Self, _, event, cx| match event {
-            ComposerInputEvent::Edited => {
-                desk.save(&id, cx);
-                cx.notify();
-            }
-            ComposerInputEvent::ModifiedSubmitted if id != SUMMARY => desk.done(&id, cx),
-            _ => {}
-        });
-        Typing {
-            input,
-            saved,
-            task: None,
-            _events: events,
-        }
     }
 
     /// Follow the engine that hosts this pull request, and only that one: a
@@ -211,6 +154,8 @@ impl ReviewDesk {
             return;
         }
         self.engine = engine.clone();
+        // The first frame of a connection is never an old one.
+        self.revision = 0;
         let Some(engine) = engine else {
             self.watch = None;
             return;
@@ -242,70 +187,56 @@ impl ReviewDesk {
         }));
     }
 
+    /// Go on with what is being written over another connection to the host.
+    pub(crate) fn rebind(&mut self, state: Entity<AppState>, cx: &mut Context<Self>) {
+        self.state_changes = cx.observe(&state, |desk: &mut Self, _, cx| desk.connect(cx));
+        self.state = state;
+        self.connect(cx);
+        cx.notify();
+    }
+
     fn accept(&mut self, review: PullRequestReview, cx: &mut Context<Self>) {
-        // A frame from before the last answer still says what was saved then.
-        let current = review.revision >= self.revision;
-        let before = self.review.replace(review);
-        let Some(review) = &self.review else { return };
         self.revision = self.revision.max(review.revision);
-        let posted = before
-            .as_ref()
-            .is_some_and(|before| review.sent.is_some() && before.sent != review.sent);
-        // The other end has it now: sent from here, or changed elsewhere.
-        if current && self.summary.is_saved(cx) && self.summary.saved != review.summary {
-            let summary = review.summary.clone();
-            self.summary.saved.clone_from(&summary);
-            self.summary
-                .input
-                .update(cx, |input, cx| input.set_text(summary, cx));
-        }
         self.viewed.retain(|_, told| !told.confirmed);
-        let review = review.clone();
-        let gone = |editor: &Editor| {
-            before
-                .as_ref()
-                .is_some_and(|b| b.draft(&editor.id).is_some())
-                && review.draft(&editor.id).is_none()
-        };
-        let (gone, kept): (Vec<_>, Vec<_>) = self.editors.drain(..).partition(gone);
-        self.editors = kept;
-        for editor in gone {
-            // Sent or deleted from another window while it was being changed
-            // here: what was typed since stays, as a comment of its own.
-            if editor.typing.is_saved(cx) {
-                continue;
-            }
-            if let Some(draft) = before.as_ref().and_then(|b| b.draft(&editor.id)) {
-                let place = self.place_of(draft, &review.head_ref_oid);
-                let text = editor.typing.text(cx);
-                if let Some(place) = place {
-                    let id = self.start(place, String::new(), cx);
-                    if let Some(editor) = self.editors.iter().find(|editor| editor.id == id) {
-                        let input = editor.typing.input.clone();
-                        input.update(cx, |input, cx| input.set_text(text, cx));
-                    }
-                }
-            }
+        let before = self.review.replace(review);
+        let posted = before.as_ref().is_some_and(|before| {
+            let sent = self.review.as_ref().and_then(|review| review.sent.as_ref());
+            sent.is_some() && before.sent.as_ref() != sent
+        });
+        for draft in before.into_iter().flat_map(|before| before.drafts) {
+            self.outlive(&draft, cx);
         }
+        self.catch_up_all(cx);
         if posted {
             self.verdict = ReviewVerdict::Comment;
             cx.emit(ReviewPosted);
         }
+        self.ask(cx);
         cx.notify();
     }
 
-    fn place_of(&self, draft: &ReviewDraft, head: &str) -> Option<Place> {
-        match &draft.place {
-            DraftPlace::Reply { thread_id } => Some(Place::Reply(thread_id.clone())),
-            DraftPlace::Lines(lines) if !draft.misplaced => Some(Place::Lines(PickedLines {
-                path: lines.path.clone(),
-                side: lines.side,
-                start: lines.start_line,
-                line: lines.line,
-                head: head.to_owned(),
-                base: String::new(),
-            })),
-            DraftPlace::Lines(_) => None,
+    /// Sent or deleted from another window while it was being changed here:
+    /// what was typed since stays, as a comment of its own.
+    fn outlive(&mut self, draft: &ReviewDraft, cx: &mut Context<Self>) {
+        let there = |review: &PullRequestReview| review.draft(&draft.id).is_some();
+        if self.review.as_ref().is_some_and(there) {
+            return;
+        }
+        let Some(ix) = self.editors.iter().position(|e| e.id == draft.id) else {
+            return;
+        };
+        let editor = self.editors.remove(ix);
+        if editor.typing.is_saved(cx) {
+            return;
+        }
+        self.notice = None;
+        let id = self.start(Place::of(draft), cx);
+        if let Some(input) = self.editor(&id).cloned() {
+            let text = editor.typing.text(cx);
+            input.update(cx, |input, cx| input.set_text(text, cx));
+        }
+        if draft.misplaced {
+            self.done(&id, cx);
         }
     }
 
@@ -349,146 +280,6 @@ impl ReviewDesk {
         )
     }
 
-    fn typing_of(&mut self, id: &str) -> Option<&mut Typing> {
-        if id == SUMMARY {
-            return Some(&mut self.summary);
-        }
-        self.editors
-            .iter_mut()
-            .find(|editor| editor.id == id)
-            .map(|editor| &mut editor.typing)
-    }
-
-    /// The request that saves `text`, or nothing when there's nothing to keep.
-    fn edit_for(&self, id: &str, text: String) -> Option<ReviewEdit> {
-        if id == SUMMARY {
-            return Some(ReviewEdit::Summary { body: text });
-        }
-        let id = id.to_owned();
-        let editor = self.editors.iter().find(|editor| editor.id == id)?;
-        let new = editor.typing.saved.is_empty();
-        let blank = text.trim().is_empty();
-        match &editor.place {
-            Place::Lines(lines) if new && !blank => Some(ReviewEdit::Comment {
-                id,
-                body: text,
-                path: lines.path.clone(),
-                side: lines.side,
-                start_line: lines.start,
-                line: lines.line,
-                head_ref_oid: lines.head.clone(),
-                base_ref_oid: lines.base.clone(),
-            }),
-            Place::Reply(thread_id) if new && !blank => Some(ReviewEdit::Reply {
-                id,
-                thread_id: thread_id.clone(),
-                body: text,
-            }),
-            place => (!new || *place == Place::Kept).then_some(ReviewEdit::Text { id, body: text }),
-        }
-    }
-
-    /// Keep saving one field until what is typed is what is saved.
-    fn save(&mut self, id: &str, cx: &mut Context<Self>) {
-        let idle = |typing: &mut Typing| typing.task.is_none();
-        if !self.typing_of(id).is_some_and(idle) {
-            return;
-        }
-        let field = id.to_owned();
-        let task = cx.spawn(async move |this, cx| {
-            let mut wait = SAVE_AFTER;
-            loop {
-                let mut waited = Duration::ZERO;
-                while waited < wait && !this.read_with(cx, |desk, _| desk.hurry).unwrap_or(true) {
-                    cx.background_executor().timer(LOOK_AGAIN).await;
-                    waited += LOOK_AGAIN;
-                }
-                let next = this.update(cx, |desk, cx| {
-                    let next = desk.unsaved(&field, cx);
-                    if next.is_none() {
-                        desk.settle(&field, cx);
-                    }
-                    next.map(|(edit, text)| (desk.edit(edit), text))
-                });
-                let Ok(Some((request, text))) = next else {
-                    return;
-                };
-                let result = match request {
-                    Some(request) => request.await,
-                    None => Err(ReviewNotice::Disconnected { sending: false }),
-                };
-                let again = this.update(cx, |desk, cx| desk.saved(&field, text, result, cx));
-                match again {
-                    Ok(Some(after)) => wait = after,
-                    _ => return,
-                }
-            }
-        });
-        if let Some(typing) = self.typing_of(id) {
-            typing.task = Some(task);
-        }
-    }
-
-    /// The engine answered a save. Returns when to look for the next one.
-    fn saved(
-        &mut self,
-        id: &str,
-        text: String,
-        result: Result<ReviewReply, ReviewNotice>,
-        cx: &mut Context<Self>,
-    ) -> Option<Duration> {
-        cx.notify();
-        let refused = matches!(result, Err(ReviewNotice::Said(_)));
-        match result {
-            Ok(reply) => {
-                self.revision = self.revision.max(reply.revision);
-                self.notice = None;
-                self.typing_of(id)?.saved = text;
-                Some(SAVE_AFTER)
-            }
-            Err(notice) => {
-                self.notice = Some(notice);
-                if refused {
-                    // The same text would be refused again.
-                    self.typing_of(id)?.task = None;
-                    return None;
-                }
-                Some(SAVE_AGAIN)
-            }
-        }
-    }
-
-    fn unsaved(&mut self, id: &str, cx: &App) -> Option<(ReviewEdit, String)> {
-        let typing = self.typing_of(id)?;
-        let text = typing.text(cx);
-        if text == typing.saved {
-            return None;
-        }
-        Some((self.edit_for(id, text.clone())?, text))
-    }
-
-    /// Nothing of this field is on its way anymore.
-    fn settle(&mut self, id: &str, cx: &mut Context<Self>) {
-        if let Some(typing) = self.typing_of(id) {
-            typing.task = None;
-        }
-        self.editors.retain(|editor| editor.open || editor.id != id);
-        cx.notify();
-    }
-
-    /// The page is closing: what was typed in the last moment still counts.
-    fn save_the_rest(&mut self, cx: &mut App) {
-        let fields: Vec<String> = std::iter::once(SUMMARY.to_owned())
-            .chain(self.editors.iter().map(|editor| editor.id.clone()))
-            .collect();
-        for id in fields {
-            let edit = self.unsaved(&id, cx);
-            if let Some(request) = edit.and_then(|(edit, _)| self.edit(edit)) {
-                cx.spawn(async move |_| request.await).detach();
-            }
-        }
-    }
-
     /// The host keeps reviews and has answered.
     pub(crate) fn review(&self) -> Option<&PullRequestReview> {
         self.review.as_ref().filter(|_| self.engine.is_some())
@@ -501,6 +292,36 @@ impl ReviewDesk {
     /// Whether to offer writing a comment at all.
     pub(crate) fn can_comment(&self) -> bool {
         self.review().is_some() && self.access().is_none_or(|access| access.blocked.is_none())
+    }
+
+    /// The verdict to send: only a comment when GitHub doesn't take more
+    /// from this account.
+    pub(crate) fn verdict(&self) -> ReviewVerdict {
+        match self.access().and_then(|access| access.verdict_blocked) {
+            Some(_) => ReviewVerdict::Comment,
+            None => self.verdict,
+        }
+    }
+
+    /// Pick a verdict. One that is on its way stays what the button said.
+    pub(crate) fn pick(&mut self, verdict: ReviewVerdict, cx: &mut Context<Self>) {
+        if !self.is_busy() {
+            self.verdict = verdict;
+            self.ask(cx);
+            cx.notify();
+        }
+    }
+
+    /// The empty summary asks for what its verdict needs.
+    fn ask(&self, cx: &mut Context<Self>) {
+        let verdict = self.verdict();
+        let hint = tr(cx, |l| match verdict {
+            ReviewVerdict::Comment => msg::hint_comment(l),
+            ReviewVerdict::Approve => msg::hint_approve(l),
+            ReviewVerdict::RequestChanges => msg::hint_request_changes(l),
+        });
+        let summary = &self.summary.input;
+        summary.update(cx, |input, cx| input.set_placeholder(hint, cx));
     }
 
     pub(crate) fn summary(&self) -> &Entity<ComposerInput> {
@@ -606,6 +427,7 @@ impl ReviewDesk {
         let new = self
             .editors
             .iter()
+            .filter(|editor| !matches!(editor.place, Place::Gone(_)))
             .filter(|editor| review.draft(&editor.id).is_none());
         kept.map(|draft| &draft.id)
             .chain(new.map(|editor| &editor.id))
@@ -615,24 +437,32 @@ impl ReviewDesk {
     }
 
     /// The button of this comment, or of the review for `None`, was pressed
-    /// and hasn't been answered.
+    /// and hasn't been answered. The review takes every comment along.
     pub(crate) fn is_sending(&self, id: Option<&str>) -> bool {
-        if self
-            .pressed
-            .as_ref()
-            .is_some_and(|what| what.as_deref() == id)
-        {
+        let pressed = self.pressed.as_ref().map(Option::as_deref);
+        if pressed.is_some_and(|what| what.is_none() || what == id) {
             return true;
         }
         let sending = self.review().and_then(|review| review.sending.as_ref());
-        sending.is_some_and(|sending| match id {
-            Some(id) => sending.drafts.iter().any(|draft| draft == id),
-            None => sending.verdict.is_some(),
+        sending.is_some_and(|sending| {
+            sending.verdict.is_some()
+                || id.is_some_and(|id| sending.drafts.iter().any(|draft| draft == id))
         })
     }
 
     pub(crate) fn is_busy(&self) -> bool {
         self.pressed.is_some() || self.review().is_some_and(|review| review.sending.is_some())
+    }
+
+    /// The review that was sent, while nothing new has been written.
+    pub(crate) fn finished(&self, cx: &App) -> Option<(ReviewVerdict, &SentReview)> {
+        let sent = self.review()?.sent.as_ref()?;
+        let nothing_new = self.ready(cx).is_empty()
+            && self.misplaced().next().is_none()
+            && self.summary.text(cx).trim().is_empty()
+            && self.notice().is_none()
+            && !self.is_busy();
+        Some((sent.verdict.filter(|_| nothing_new)?, sent))
     }
 
     /// Open a field for a comment on these lines.
@@ -647,7 +477,7 @@ impl ReviewDesk {
             .iter()
             .find(|editor| editor.open && editor.place == Place::Lines(lines.clone()))
             .map(|editor| editor.id.clone());
-        let id = there.unwrap_or_else(|| self.start(Place::Lines(lines), String::new(), cx));
+        let id = there.unwrap_or_else(|| self.start(Place::Lines(lines), cx));
         self.focus(&id, window, cx);
     }
 
@@ -656,7 +486,7 @@ impl ReviewDesk {
         match self.reply_to(thread) {
             Some(id) => self.change(&id, window, cx),
             None => {
-                let id = self.start(Place::Reply(thread.to_owned()), String::new(), cx);
+                let id = self.start(Place::Reply(thread.to_owned()), cx);
                 self.focus(&id, window, cx);
             }
         }
@@ -676,9 +506,9 @@ impl ReviewDesk {
         self.focus(id, window, cx);
     }
 
-    fn start(&mut self, place: Place, text: String, cx: &mut Context<Self>) -> String {
+    fn start(&mut self, place: Place, cx: &mut Context<Self>) -> String {
         let id = uuid::Uuid::new_v4().to_string();
-        self.open_editor(id.clone(), place, text, cx);
+        self.open_editor(id.clone(), place, String::new(), cx);
         id
     }
 
@@ -758,7 +588,17 @@ impl ReviewDesk {
     /// Continue here the review this account started on GitHub.
     pub(crate) fn import(&mut self, cx: &mut Context<Self>) {
         let request = self.call(methods::IMPORT_PULL_REQUEST_REVIEW, serde_json::json!({}));
-        self.run(request, cx);
+        let Some(request) = request else { return };
+        cx.spawn(async move |this, cx| {
+            let result = request.await;
+            let _ = this.update(cx, |desk, cx| {
+                if desk.answer(result, cx) {
+                    // Its comments are drafts here now, and gone from GitHub.
+                    cx.emit(ReviewPosted);
+                }
+            });
+        })
+        .detach();
     }
 
     /// Ask for something whose result arrives with the review.
@@ -788,6 +628,12 @@ impl ReviewDesk {
             }
             Err(notice) => Some(notice),
         };
+        if let Some(ReviewNotice::Problem(problem)) = &self.notice
+            && problem.kind == ReviewProblemKind::NewCommits
+        {
+            // It asks to look at them, so they have to be on screen.
+            cx.emit(ReviewPosted);
+        }
         cx.notify();
         self.notice.is_none()
     }
@@ -799,33 +645,55 @@ impl ReviewDesk {
             return;
         }
         self.pressed = Some(id.clone());
-        self.hurry = true;
         self.notice = None;
         self.dismissed = None;
+        // What the button said when it was pressed.
+        let verdict = self.verdict();
+        let words = self.words(id.as_deref(), cx);
+        self.save_now(cx);
         cx.spawn(async move |this, cx| {
             // What is on screen goes out, not what was saved a moment ago.
-            let ready = loop {
-                match this.read_with(cx, |desk, cx| desk.is_saved(cx)) {
-                    Ok(Some(ready)) => break ready,
-                    Ok(None) => cx.background_executor().timer(LOOK_AGAIN).await,
+            let mut late = Duration::ZERO;
+            let saved = loop {
+                let look = |desk: &Self, cx: &App| (desk.is_saved(cx), desk.is_behind());
+                match this.read_with(cx, look) {
+                    Ok((Some(saved), behind)) if !saved || !behind => break saved,
+                    Ok((Some(_), _)) if late > LATEST => break false,
+                    Ok((saved, _)) => {
+                        cx.background_executor().timer(LOOK_AGAIN).await;
+                        if saved.is_some() {
+                            late += LOOK_AGAIN;
+                        }
+                    }
                     Err(_) => return,
                 }
             };
-            let request = this.update(cx, |desk, _| {
+            let request = this.update(cx, |desk, cx| {
                 desk.hurry = false;
+                if !saved {
+                    let lost = ReviewNotice::Disconnected { sending: false };
+                    desk.notice.get_or_insert(lost);
+                    return None;
+                }
+                // Changed somewhere else in the meantime: nobody here has
+                // read that yet.
+                if desk.words(id.as_deref(), cx) != words {
+                    let kind = ReviewProblemKind::Changed;
+                    let problem = ReviewProblem { kind, detail: None };
+                    desk.notice = Some(ReviewNotice::Problem(problem));
+                    return None;
+                }
                 let what = match id {
                     Some(id) => ReviewSend::Draft { id },
                     None => ReviewSend::Review {
-                        verdict: desk.verdict,
+                        verdict,
                         revision: desk.revision,
                     },
                 };
-                ready.then(|| {
-                    desk.call(
-                        methods::SEND_PULL_REQUEST_REVIEW,
-                        serde_json::json!({ "headRefOid": head, "what": what }),
-                    )
-                })?
+                desk.call(
+                    methods::SEND_PULL_REQUEST_REVIEW,
+                    serde_json::json!({ "headRefOid": head, "what": what }),
+                )
             });
             let result = match request {
                 Ok(Some(request)) => Some(request.await),
@@ -844,23 +712,21 @@ impl ReviewDesk {
         cx.notify();
     }
 
-    /// Whether everything typed is saved; `None` while it is being saved.
-    fn is_saved(&self, cx: &App) -> Option<bool> {
-        let mut fields = self
-            .editors
-            .iter()
-            .map(|editor| &editor.typing)
-            .chain([&self.summary]);
-        let blank = |typing: &Typing| typing.saved.is_empty() && typing.text(cx).trim().is_empty();
-        let unsaved = |typing: &&Typing| !typing.is_saved(cx) && !blank(typing);
-        match fields.find(unsaved) {
-            None => Some(true),
-            Some(typing) if typing.task.is_none() => Some(false),
-            Some(_) => match self.notice {
-                Some(ReviewNotice::Disconnected { .. }) => Some(false),
-                _ => None,
-            },
+    /// The engine has answered with a newer review than is on screen.
+    fn is_behind(&self) -> bool {
+        let shown = self.review.as_ref().map_or(0, |review| review.revision);
+        shown < self.revision
+    }
+
+    /// Everything a press would post: one comment, or the whole review.
+    fn words(&self, id: Option<&str>, cx: &App) -> Vec<String> {
+        if let Some(id) = id {
+            return vec![self.text(id, cx)];
         }
+        let comments = self.ready(cx);
+        std::iter::once(self.summary.text(cx))
+            .chain(comments.iter().map(|id| self.text(id, cx)))
+            .collect()
     }
 
     pub(crate) fn resolved(&self, thread: &str) -> Option<bool> {

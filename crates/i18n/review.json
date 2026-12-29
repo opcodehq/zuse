@@ -2850,11 +2850,9 @@
     "providers-accounts_use": "0cfbf0c91d53c450780fae53be2ded839ca30de4a9ef23aef565f6577b9a2f35",
     "providers-accounts_selected": "57fd7a0cf33f2666eede69e44f8857159653f2f28e4fd7482a5e16d4af628d2a",
     "providers-model_picker_unavailable_selection": "1ee782af973ab97630265b7dfbc4bb1f9db066aa5698e0ba75f1cdbd54fd6b9b",
-    "review-button": "aff0766a5290e117b8433c351bae7b7b23bed682b2369bd822d88a647cc58512",
     "review-title": "44237ef936d0a92c3a2c5f18746e7c88151c165038bcaa41dc3e2b68c2296b44",
-    "review-posts_as": "1cce7d04473129e831c9eb7adb7c5032b5307279faf4989750b5cce61fcddbd0",
+    "review-posts_as": "33dd27b6f33bdf93b7b73bcde4027da5172c2c69b8b44360b5b6818859351672",
     "review-checking": "89dbeec5640836e3bab765b96e0d38e4bbc8c7f51a68eff27b091d681f93c52c",
-    "review-summary_hint": "c6c89937391d6ba91e6d67afb74fb467c39a416c9f8aa6e35f6dab01736b7717",
     "review-comment_hint": "ff60d688230177e4b0de1ef89493acfd7f772e1bb89d8b3175b8f71581441de7",
     "review-reply_hint": "0a12b376811957a23b797ed7992c848c041e2fee539f223586b57a45ba2225c7",
     "review-comment_on_line": "8ee642043bfc28c2f0a2be86cba5032f01cedf815f8733e08d41b8e004a77d44",
@@ -2862,7 +2860,6 @@
     "review-verdict_approve": "6007acbe30b2cd98703e83350ea665c06009fcd51f26dd73b309294235f45f21",
     "review-verdict_request_changes": "cb5d9f9878037cd9b3e044179289cab8dbe1b81945991910540939c4779879f3",
     "review-send": "e61e3577a764cbf8ca5dd8f2f726c579a4e6c85721388c4fcce9cbc464dca341",
-    "review-no_comments": "62e118f4904db40201bdc052bb14a5d049d725474d09e3d13fee2966c54ba48d",
     "review-nothing_yet": "7de8f31fbdaa145aa625763cbe6c046039a5d27573a55bb057a4ca073f7afb07",
     "review-draft": "ebf12ef47cf575b3ba9a3cc019c5310146fdac88f6d1be6618d6e91158c2f174",
     "review-draft_on_github": "42d4ffe89925a1e36640761b60bd6deb9647d91225bca30a841e37b920d9415a",
@@ -2895,19 +2892,31 @@
     "review-problem_not_allowed": "5f8981eb059b9ce428d43900b3c4430d912a8d7bf0d24051d0845955b70fe72c",
     "review-problem_new_commits": "ffa34dc89dd1f62bbb3819f111e9bb1c283fc69578f51be32daf2ed8e7814662",
     "review-problem_changed": "42082c262fed7580650f5cb91104eabc69cc871e187f72fc0a386c74ac52fca1",
-    "review-problem_misplaced": "daae3c379a40210a8afbf03402cc2d274c75e77e5debc080ab5a93310d72a72e",
-    "review-problem_started_on_github": "8f2071b413d4fc2124fcac049d786ad14da3bb23e37289df2cd9ee3ff7c1814c",
+    "review-problem_misplaced": "c0bdff7832ce8afcb97c22a3f23fe4cfc75b8debd8cc79e867d68a4aa67f57b2",
+    "review-problem_started_on_github": "46f9024c2c77d9b8cbbdd0bcddb19a1a3d15f8674ac65327c527503e7e51e6c4",
     "review-problem_interrupted": "fcfbeff00fc640b8fb2378a2edd1fba0a2d76e354ba8fd0d0caee04f1c92d95b",
     "review-problem_unconfirmed": "636167a7e1ad642671208b731965785f4072ccc35f3744f00055864fb1414a53",
     "review-problem_refused": "96ea54efed0b2a51e182bd820b24029e3929d80e11eb74e1d0c6d66402db3246",
     "review-problem_refused_with": "0b004c8d2cb12c5134d8c739614da5e8703637f1fa55a5177ba073f7699942b3",
     "review-disconnected": "1f2b02f2950f9860c9b5ccf175c01f1017562041e89338ed8e3844a7c882b8f9",
     "review-disconnected_sending": "275ff867a072e9944f7fa84c5550d18872127c8907d54233d64d245f9967ef2c",
-    "review-sent_one": "f79769ccaac844f7fa59e34b04a381a0e88c5c402b9ff7c597e2a2f10d2a7c08",
     "review-sent_comment": "f85b4fdd262591217c12e97f8aa7c2277dff755b1f45f42ae566d3aac14f4bf5",
     "review-sent_approve": "1a7e223b5d7f55c7d4ceac1aa57edd843c7e878b70697a858c28961cddfc2e03",
     "review-sent_request_changes": "8c07965c85f4f0baad0f884f32c6e5373eed55c3ede36df536b81eec549cef16",
     "review-open_on_github": "03f69885814b5b7aa5e4758e46733da443a237e2ec63488bddd230f501ff166a",
+    "review-finish": "83e0427dfae293af7a7cae2e17af001fdf14bed785baf97636a2df9b6f6d2550",
+    "review-viewed_count": "0205b477b429d5e4977bf7ddd4574ed95bba3de34644f1b84b30716f8e78421e",
+    "review-viewed_all": "ef01c62dad8419ebed52915205d0ad381095ade36f3ed08d4bcb9a285fb419a1",
+    "review-next_draft": "1425fef72f5b4dc8d5024f3e7e0615c7ab978ad9824fca2a760943fb1bc7f797",
+    "review-done_comment": "fad6057bb5403e59709e79e0679965bd362af5fc0841b06c08f48efa21fc588b",
+    "review-done_approve": "87b42e40c2a290e01d87b721bf381c3c5e259d1eb0a4660e41fdbf8bc73f7ddd",
+    "review-done_request_changes": "10a92a8ad3ee5891bd0733ce52bd7c8d94825077fa79a593f711cba61e768478",
+    "review-hint_comment": "3286eba0679d36ff0d825f8c724465656fcda49a91c61afc31291f5a7a5594d4",
+    "review-hint_approve": "aa3a18d624977054cd281c8048d9786dcca595cde1f4ae68b5176d45fe8c971f",
+    "review-hint_request_changes": "351e0fdf1c9f35b3da2245d96cd7548b04770170c539bb90e4ad0214db03fd7d",
+    "review-reply_field": "1d627af010c02edc925b7b1728137ad404934d128245ae3fd188ffe8f42b7a16",
+    "review-sent_count_plural": "ae2d458ed342ccd8f0de49ea672dd60258e0f1c4fddeea06d5bf405c96088714",
+    "review-write_another": "b2577b45e20c86269f6c93a0b61903cb9b6340c8c3d500c3606d6d5e4f877292",
     "secrets-reference_idle": "6cbe53316d47239b4dc6896956a3baaf6adb802787a61bf58f37b5948f56df2e",
     "secrets-reference_check": "9d60841e0a7891df0fd55b24d5c883a5d92ae544808675c2ec84537c12589c49",
     "secrets-reference_checking": "601aeb3833ec01fa529928bd30f99ab13d19f2ea2da70ff8f3ccbab409638fa7",
@@ -4716,6 +4725,18 @@
       "cli-local_only": {
         "status": "needs-review",
         "sourceHash": "b5f85c26352cb0f0bf59cae3f1c4666e48ec4df6956e6de00da1d324e777d661"
+      },
+      "review-problem_misplaced": {
+        "status": "needs-review",
+        "sourceHash": "daae3c379a40210a8afbf03402cc2d274c75e77e5debc080ab5a93310d72a72e"
+      },
+      "review-problem_started_on_github": {
+        "status": "needs-review",
+        "sourceHash": "8f2071b413d4fc2124fcac049d786ad14da3bb23e37289df2cd9ee3ff7c1814c"
+      },
+      "review-posts_as": {
+        "status": "needs-review",
+        "sourceHash": "1cce7d04473129e831c9eb7adb7c5032b5307279faf4989750b5cce61fcddbd0"
       }
     },
     "zh-Hant": {
@@ -4818,6 +4839,18 @@
       "cli-local_only": {
         "status": "needs-review",
         "sourceHash": "b5f85c26352cb0f0bf59cae3f1c4666e48ec4df6956e6de00da1d324e777d661"
+      },
+      "review-problem_misplaced": {
+        "status": "needs-review",
+        "sourceHash": "daae3c379a40210a8afbf03402cc2d274c75e77e5debc080ab5a93310d72a72e"
+      },
+      "review-problem_started_on_github": {
+        "status": "needs-review",
+        "sourceHash": "8f2071b413d4fc2124fcac049d786ad14da3bb23e37289df2cd9ee3ff7c1814c"
+      },
+      "review-posts_as": {
+        "status": "needs-review",
+        "sourceHash": "1cce7d04473129e831c9eb7adb7c5032b5307279faf4989750b5cce61fcddbd0"
       }
     },
     "ja": {
@@ -4920,6 +4953,18 @@
       "cli-local_only": {
         "status": "needs-review",
         "sourceHash": "b5f85c26352cb0f0bf59cae3f1c4666e48ec4df6956e6de00da1d324e777d661"
+      },
+      "review-problem_misplaced": {
+        "status": "needs-review",
+        "sourceHash": "daae3c379a40210a8afbf03402cc2d274c75e77e5debc080ab5a93310d72a72e"
+      },
+      "review-problem_started_on_github": {
+        "status": "needs-review",
+        "sourceHash": "8f2071b413d4fc2124fcac049d786ad14da3bb23e37289df2cd9ee3ff7c1814c"
+      },
+      "review-posts_as": {
+        "status": "needs-review",
+        "sourceHash": "1cce7d04473129e831c9eb7adb7c5032b5307279faf4989750b5cce61fcddbd0"
       }
     },
     "de": {
@@ -5022,6 +5067,18 @@
       "cli-local_only": {
         "status": "needs-review",
         "sourceHash": "b5f85c26352cb0f0bf59cae3f1c4666e48ec4df6956e6de00da1d324e777d661"
+      },
+      "review-problem_misplaced": {
+        "status": "needs-review",
+        "sourceHash": "daae3c379a40210a8afbf03402cc2d274c75e77e5debc080ab5a93310d72a72e"
+      },
+      "review-problem_started_on_github": {
+        "status": "needs-review",
+        "sourceHash": "8f2071b413d4fc2124fcac049d786ad14da3bb23e37289df2cd9ee3ff7c1814c"
+      },
+      "review-posts_as": {
+        "status": "needs-review",
+        "sourceHash": "1cce7d04473129e831c9eb7adb7c5032b5307279faf4989750b5cce61fcddbd0"
       }
     },
     "ko": {
@@ -5124,6 +5181,18 @@
       "cli-local_only": {
         "status": "needs-review",
         "sourceHash": "b5f85c26352cb0f0bf59cae3f1c4666e48ec4df6956e6de00da1d324e777d661"
+      },
+      "review-problem_misplaced": {
+        "status": "needs-review",
+        "sourceHash": "daae3c379a40210a8afbf03402cc2d274c75e77e5debc080ab5a93310d72a72e"
+      },
+      "review-problem_started_on_github": {
+        "status": "needs-review",
+        "sourceHash": "8f2071b413d4fc2124fcac049d786ad14da3bb23e37289df2cd9ee3ff7c1814c"
+      },
+      "review-posts_as": {
+        "status": "needs-review",
+        "sourceHash": "1cce7d04473129e831c9eb7adb7c5032b5307279faf4989750b5cce61fcddbd0"
       }
     },
     "fr": {
@@ -5226,6 +5295,18 @@
       "cli-local_only": {
         "status": "needs-review",
         "sourceHash": "b5f85c26352cb0f0bf59cae3f1c4666e48ec4df6956e6de00da1d324e777d661"
+      },
+      "review-problem_misplaced": {
+        "status": "needs-review",
+        "sourceHash": "daae3c379a40210a8afbf03402cc2d274c75e77e5debc080ab5a93310d72a72e"
+      },
+      "review-problem_started_on_github": {
+        "status": "needs-review",
+        "sourceHash": "8f2071b413d4fc2124fcac049d786ad14da3bb23e37289df2cd9ee3ff7c1814c"
+      },
+      "review-posts_as": {
+        "status": "needs-review",
+        "sourceHash": "1cce7d04473129e831c9eb7adb7c5032b5307279faf4989750b5cce61fcddbd0"
       }
     }
   }

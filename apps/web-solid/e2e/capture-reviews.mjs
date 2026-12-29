@@ -32,7 +32,7 @@ const reload = async () => {
   await page.waitFor(`!window.__old && window.__zuse?.state.workspaceSynced && !!document.querySelector('[data-chat-id="chat-52"] .sb-row-open')`, 30_000);
 };
 const PANEL = ".ws-review-panel";
-const openReview = async () => { if (!(await page.eval(`!!document.querySelector('${PANEL}')`))) await pressText("Review", ".ws-pr-detail"); await page.waitFor(`!!document.querySelector('${PANEL}')`); };
+const openReview = async () => { if (!(await page.eval(`!!document.querySelector('${PANEL}')`))) await press(".ws-review-open"); await page.waitFor(`!!document.querySelector('${PANEL}')`); };
 const closeReview = async () => { if (await page.eval(`!!document.querySelector('${PANEL}')`)) await page.key("Escape", "Escape", 27); await page.waitFor(`!document.querySelector('${PANEL}')`); };
 /** Where a line's number is on screen, looking through the diff's shadow roots. */
 const lineAt = async (path, line) => {
@@ -115,8 +115,9 @@ try {
   await shot("checking-access");
   github.reviews.hold = null;
   answer();
-  await says("Posts as alex", PANEL);
+  await says("Write a summary, or point at a line", PANEL);
   await shot("nothing-written");
+  assert.equal(await page.eval(`document.querySelector('.ws-review-progress').innerText.trim()`), "1 of 3 viewed");
   await closeReview();
   await says("Does this one run out in September?", ".pd-scroll");
   await page.waitFor(`document.querySelector('[aria-label="Mark README.md as viewed"]')?.getAttribute('aria-checked') === 'true'`);
@@ -136,6 +137,7 @@ try {
   await shot("two-drafts");
   await theme("light");
   await shot("two-drafts-light");
+  await pressText("2 drafts", ".ws-review-bar");
   await openReview();
   await page.eval(`document.querySelector('${PANEL} textarea').focus()`);
   await page.type("Nice and small. Two things before this goes in.");
@@ -193,7 +195,11 @@ try {
   assert.equal(others.reviews.length, 1);
   assert.equal((await review(52)).drafts.length, 0);
   await shot("sent");
+  await theme("light");
+  await shot("sent-light");
+  await theme("dark");
   await closeReview();
+  await says("Changes requested", ".ws-review-bar");
   await says("Please leave the code out of this event", ".pd-scroll");
   await page.waitFor(`${drafts} === 0`);
 
@@ -203,6 +209,7 @@ try {
   await pressText("Reply", "#talk");
   await page.waitFor(`document.activeElement?.matches('[data-draft] textarea')`);
   await page.type("Thanks, that's enough for me.");
+  await page.waitFor(`[...document.querySelectorAll('.pd-marks')].some(e => e.innerText.includes("1 draft"))`);
   await shot("reply");
   await pressText("Post now", "[data-draft]");
   for (let i = 0; i < 100 && talk.comments.at(-1).body !== "Thanks, that's enough for me."; i++) await wait(100);
@@ -248,13 +255,13 @@ try {
   await page.waitFor(`${drafts} === 1`, 30_000);
   for (let i = 0; i < 100 && world.prs.get(53).reviews.length; i++) await wait(100);
   assert.equal(world.prs.get(53).reviews.length, 0, "it is taken off GitHub once Zuse has it");
+  await page.waitFor(`![...document.querySelectorAll('.ws-diff-thread')].some(e => e.innerText.includes("Draft on GitHub"))`, 30_000);
 
   // Where nobody new may comment, there is nothing to write in.
   assert.ok(locked.locked);
   world.prs.get(54).archived = true;
   await openFiles(54);
-  await openReview();
-  await page.waitFor(`!!document.querySelector('${PANEL} [data-tone="warning"]') && !document.querySelector('${PANEL} textarea')`);
+  await page.waitFor(`!!document.querySelector('.ws-review-cannot') && !document.querySelector('.ws-review-open')`);
   await shot("cannot-review");
 
   assert.deepEqual(page.errors, []);

@@ -18,6 +18,8 @@ struct Host {
     posted: Mutex<Vec<ReviewSend>>,
     /// Refuse to save, in these words.
     refuse: Mutex<Option<String>>,
+    /// Someone writes this summary in another window right before the next edit.
+    meanwhile: Mutex<Option<String>>,
 }
 
 impl Host {
@@ -35,6 +37,7 @@ impl Host {
             review: watch::Sender::new(review),
             posted: Mutex::default(),
             refuse: Mutex::default(),
+            meanwhile: Mutex::default(),
         })
     }
 
@@ -62,7 +65,9 @@ impl Host {
                 side,
                 start_line,
                 line,
-                ..
+                head_ref_oid,
+                base_ref_oid,
+                misplaced,
             } => review.drafts.push(ReviewDraft {
                 id,
                 body,
@@ -72,8 +77,10 @@ impl Host {
                     start_line,
                     line,
                     code: String::new(),
+                    head_ref_oid,
+                    base_ref_oid,
                 }),
-                misplaced: false,
+                misplaced,
             }),
             ReviewEdit::Text { id, body } => {
                 for draft in review.drafts.iter_mut().filter(|draft| draft.id == id) {
@@ -94,11 +101,16 @@ impl Host {
     }
 
     fn post(&self, what: ReviewSend) -> ReviewReply {
+        let verdict = match &what {
+            ReviewSend::Review { verdict, .. } => Some(*verdict),
+            ReviewSend::Draft { .. } => None,
+        };
         self.posted.lock().unwrap().push(what);
         self.change(|review| {
             review.drafts.clear();
             review.summary.clear();
             review.sent = Some(SentReview {
+                verdict,
                 comments: 1,
                 at: review.revision + 1,
                 ..Default::default()
@@ -121,6 +133,14 @@ impl RpcService for Host {
                     return Err(RpcError::Failed(why));
                 }
                 let request: EditPullRequestReview = serde_json::from_value(params).unwrap();
+                if let Some(body) = self.meanwhile.lock().unwrap().take() {
+                    self.edit(ReviewEdit::Summary { body });
+                }
+                if let ReviewEdit::Text { id, .. } = &request.edit
+                    && self.review().draft(id).is_none()
+                {
+                    return Err(RpcError::Failed("It was sent or deleted.".into()));
+                }
                 RpcReply::value(&self.edit(request.edit))
             }
             methods::SEND_PULL_REQUEST_REVIEW => {
@@ -177,13 +197,25 @@ impl gpui::Render for Holder {
 }
 
 fn desk(host: &Arc<Host>, cx: &mut App) -> Entity<ReviewDesk> {
+    let state = connected(host, cx);
+    cx.new(|cx| ReviewDesk::new(state, URL.into(), None, cx))
+}
+
+fn connected(host: &Arc<Host>, cx: &mut App) -> Entity<AppState> {
     let state = fixture::state(cx, None);
     state.update(cx, |state, _| {
         let client = zuse_rpc::memory_client(host.clone());
         let engine = EngineHandle::from_test_client(client);
         state.set_test_engine(engine.with_test_capabilities(&[CAPABILITY]));
     });
-    cx.new(|cx| ReviewDesk::new(state, URL.into(), None, cx))
+    state
+}
+
+fn retype(desk: &Entity<ReviewDesk>, id: &str, text: &str, cx: &mut gpui::VisualTestContext) {
+    desk.update(cx, |desk, cx| {
+        let input = desk.editor(id).unwrap().clone();
+        input.update(cx, |input, cx| input.set_text(text, cx));
+    });
 }
 
 fn on_line(line: u32) -> PickedLines {
@@ -233,10 +265,7 @@ fn a_comment_is_kept_as_it_is_typed_and_is_there_on_the_next_visit(cx: &mut Test
     });
 
     // The last words are typed just before the page goes away.
-    open.update(cx, |desk, cx| {
-        let input = desk.editor(&id).unwrap().clone();
-        input.update(cx, |input, cx| input.set_text("Round this down", cx));
-    });
+    retype(&open, &id, "Round this down", cx);
     drop(open);
     holder.update(cx, |holder, _| holder.0 = None);
     until(cx, &runtime, |_| {
@@ -274,13 +303,15 @@ fn a_double_press_posts_once_with_the_words_on_screen(cx: &mut TestAppContext) {
 
     write(&desk, 4, "Round this", cx);
     desk.update(cx, |desk, cx| {
-        desk.verdict = ReviewVerdict::RequestChanges;
+        desk.pick(ReviewVerdict::RequestChanges, cx);
         let summary = desk.summary().clone();
         summary.update(cx, |input, cx| input.set_text("One thing", cx));
         // Before either was saved.
         desk.post(None, "head".into(), cx);
         desk.post(None, "head".into(), cx);
         assert!(desk.is_busy() && desk.is_sending(None));
+        // Too late: the button said something else.
+        desk.pick(ReviewVerdict::Approve, cx);
     });
     until(cx, &runtime, |cx| desk.read_with(cx, |d, _| !d.is_busy()));
 
@@ -295,7 +326,9 @@ fn a_double_press_posts_once_with_the_words_on_screen(cx: &mut TestAppContext) {
     desk.read_with(cx, |desk, cx| {
         assert!(desk.placed().is_empty());
         assert_eq!(desk.summary().read(cx).text(), "");
-        assert_eq!(desk.verdict, ReviewVerdict::Comment);
+        assert_eq!(desk.verdict(), ReviewVerdict::Comment);
+        let finished = desk.finished(cx).map(|(verdict, _)| verdict);
+        assert_eq!(finished, Some(ReviewVerdict::RequestChanges));
         assert_eq!(desk.notice(), None);
     });
 }
@@ -347,10 +380,7 @@ fn text_being_changed_here_outlives_a_comment_deleted_elsewhere(cx: &mut TestApp
         })
     });
 
-    desk.update(cx, |desk, cx| {
-        let input = desk.editor(&id).unwrap().clone();
-        input.update(cx, |input, cx| input.set_text("Round this down", cx));
-    });
+    retype(&desk, &id, "Round this down", cx);
     host.edit(ReviewEdit::Remove { id: id.clone() });
     until(cx, &runtime, |_| {
         let drafts = host.review().drafts;
@@ -400,4 +430,158 @@ fn a_file_marked_here_still_shows_what_github_says_later(cx: &mut TestAppContext
     });
     host.set_files(std::slice::from_ref(&path), FileViewed::Changed);
     until(cx, &runtime, |cx| shown(cx) == Some(FileViewed::Changed));
+}
+
+#[gpui::test]
+fn every_refused_text_is_tried_again_when_the_review_is_sent(cx: &mut TestAppContext) {
+    let runtime = fixture::runtime();
+    let _guard = runtime.enter();
+    fixture::init(cx);
+    let host = Host::new();
+    let (desk, cx) = cx.add_window_view(|_, cx| Holder(Some(desk(&host, cx))));
+    let desk = desk.read_with(cx, |holder, _| holder.0.clone().unwrap());
+    until(cx, &runtime, |cx| {
+        desk.read_with(cx, |d, _| d.can_comment())
+    });
+    *host.refuse.lock().unwrap() = Some("The disk is full.".into());
+    write(&desk, 4, "Round this", cx);
+    write(&desk, 8, "And this", cx);
+    until(cx, &runtime, |cx| {
+        desk.read_with(cx, |desk, cx| {
+            desk.notice().is_some() && desk.is_saved(cx) == Some(false)
+        })
+    });
+
+    *host.refuse.lock().unwrap() = None;
+    desk.update(cx, |desk, cx| desk.post(None, "head".into(), cx));
+    until(cx, &runtime, |cx| desk.read_with(cx, |d, _| !d.is_busy()));
+    // Both were saved before it went out.
+    assert_eq!(
+        *host.posted.lock().unwrap(),
+        [ReviewSend::Review {
+            verdict: ReviewVerdict::Comment,
+            revision: 2,
+        }]
+    );
+    assert_eq!(desk.read_with(cx, |desk, _| desk.notice()), None);
+}
+
+#[gpui::test]
+fn words_nobody_here_has_read_are_not_posted(cx: &mut TestAppContext) {
+    let runtime = fixture::runtime();
+    let _guard = runtime.enter();
+    fixture::init(cx);
+    let host = Host::new();
+    let (desk, cx) = cx.add_window_view(|_, cx| Holder(Some(desk(&host, cx))));
+    let desk = desk.read_with(cx, |holder, _| holder.0.clone().unwrap());
+    until(cx, &runtime, |cx| {
+        desk.read_with(cx, |d, _| d.can_comment())
+    });
+    write(&desk, 4, "Round this", cx);
+    *host.meanwhile.lock().unwrap() = Some("Written elsewhere".into());
+    desk.update(cx, |desk, cx| desk.post(None, "head".into(), cx));
+    until(cx, &runtime, |cx| desk.read_with(cx, |d, _| !d.is_busy()));
+
+    assert!(host.posted.lock().unwrap().is_empty());
+    desk.read_with(cx, |desk, cx| {
+        let changed = ReviewProblem {
+            kind: ReviewProblemKind::Changed,
+            detail: None,
+        };
+        assert_eq!(desk.notice(), Some(ReviewNotice::Problem(changed)));
+        // It is on screen now, to be read.
+        assert_eq!(desk.summary().read(cx).text(), "Written elsewhere");
+    });
+}
+
+#[gpui::test]
+fn an_open_text_shows_what_another_window_made_of_it(cx: &mut TestAppContext) {
+    let runtime = fixture::runtime();
+    let _guard = runtime.enter();
+    fixture::init(cx);
+    let host = Host::new();
+    let (desk, cx) = cx.add_window_view(|_, cx| Holder(Some(desk(&host, cx))));
+    let desk = desk.read_with(cx, |holder, _| holder.0.clone().unwrap());
+    until(cx, &runtime, |cx| {
+        desk.read_with(cx, |d, _| d.can_comment())
+    });
+    let id = write(&desk, 4, "Round this", cx);
+    until(cx, &runtime, |cx| {
+        desk.read_with(cx, |desk, cx| !desk.has_unsaved(cx))
+    });
+    let body = "Round this down".to_owned();
+    host.edit(ReviewEdit::Text {
+        id: id.clone(),
+        body: body.clone(),
+    });
+    until(cx, &runtime, |cx| {
+        desk.read_with(cx, |desk, cx| {
+            desk.editor(&id).unwrap().read(cx).text() == body
+        })
+    });
+}
+
+#[gpui::test]
+fn text_without_a_place_left_is_still_kept(cx: &mut TestAppContext) {
+    let runtime = fixture::runtime();
+    let _guard = runtime.enter();
+    fixture::init(cx);
+    let host = Host::new();
+    let (desk, cx) = cx.add_window_view(|_, cx| Holder(Some(desk(&host, cx))));
+    let desk = desk.read_with(cx, |holder, _| holder.0.clone().unwrap());
+    until(cx, &runtime, |cx| {
+        desk.read_with(cx, |d, _| d.can_comment())
+    });
+    let id = write(&desk, 4, "Round this", cx);
+    until(cx, &runtime, |cx| {
+        desk.read_with(cx, |desk, cx| !desk.has_unsaved(cx))
+    });
+    host.change(|review| review.drafts[0].misplaced = true);
+    until(cx, &runtime, |cx| {
+        desk.read_with(cx, |desk, _| desk.misplaced().count() == 1)
+    });
+
+    retype(&desk, &id, "Round this down", cx);
+    host.edit(ReviewEdit::Remove { id: id.clone() });
+    until(cx, &runtime, |_| {
+        let drafts = host.review().drafts;
+        drafts.len() == 1 && drafts[0].id != id
+    });
+    let draft = host.review().drafts.remove(0);
+    assert_eq!(
+        (draft.body.as_str(), draft.misplaced),
+        ("Round this down", true)
+    );
+    let DraftPlace::Lines(lines) = draft.place else {
+        panic!("it was on a line");
+    };
+    assert_eq!((lines.line, lines.head_ref_oid.as_str()), (4, "head"));
+    until(cx, &runtime, |cx| {
+        desk.read_with(cx, |desk, cx| {
+            desk.misplaced().count() == 1 && desk.ready(cx).is_empty()
+        })
+    });
+}
+
+#[gpui::test]
+fn what_is_being_written_goes_on_over_a_new_connection(cx: &mut TestAppContext) {
+    let runtime = fixture::runtime();
+    let _guard = runtime.enter();
+    fixture::init(cx);
+    let host = Host::new();
+    let (desk, cx) = cx.add_window_view(|_, cx| Holder(Some(desk(&host, cx))));
+    let desk = desk.read_with(cx, |holder, _| holder.0.clone().unwrap());
+    until(cx, &runtime, |cx| {
+        desk.read_with(cx, |d, _| d.can_comment())
+    });
+    let id = write(&desk, 4, "Round this", cx);
+    let state = cx.update(|_, cx| connected(&host, cx));
+    desk.update(cx, |desk, cx| desk.rebind(state, cx));
+    desk.read_with(cx, |desk, cx| {
+        assert_eq!(desk.editor(&id).unwrap().read(cx).text(), "Round this");
+    });
+    until(cx, &runtime, |_| {
+        let drafts = host.review().drafts;
+        drafts.len() == 1 && drafts[0].body == "Round this"
+    });
 }

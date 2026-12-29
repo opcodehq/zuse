@@ -10,8 +10,10 @@ function linesOf(diff) {
   const lines = new Set();
   let path = "", old = 0, now = 0;
   for (const row of diff.split("\n")) {
-    if (row.startsWith("+++ ")) path = row.slice(6);
-    else if (row.startsWith("--- ") || row.startsWith("diff ") || row.startsWith("index ")) continue;
+    if (row.startsWith("--- ")) path = row.slice(6);
+    // A deleted file keeps its old name.
+    else if (row.startsWith("+++ ")) path = row === "+++ /dev/null" ? path : row.slice(6);
+    else if (row.startsWith("diff ") || row.startsWith("index ")) continue;
     else if (row.startsWith("@@")) [, old, now] = row.match(/-(\d+)(?:,\d+)? \+(\d+)/).map(Number);
     else {
       if (row[0] === "-" || row[0] === " ") lines.add(`LEFT:${path}:${old++}`);
@@ -88,6 +90,7 @@ export function createReviews({ login, prs, diff, files, head, url, writes }) {
       }
       if (query.includes("deletePullRequestReview")) {
         const { pr, review } = find(variables.id);
+        if (review.state !== "PENDING") return { data: { deletePullRequestReview: null }, errors: [{ message: "Can not delete a non-pending pull request review" }] };
         pr.reviews = reviewsOf(pr).filter((known) => known !== review);
         for (const row of threadsOf(pr)) row.comments = row.comments.filter((entry) => entry.review !== review.id);
         pr.threads = threadsOf(pr).filter((row) => row.comments.length);
