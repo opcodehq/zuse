@@ -431,7 +431,7 @@ private enum VisualWords {
   }
 }
 
-private func fontWeight(_ weight: Int) -> Font.Weight {
+private func glyphWeight(_ weight: Int) -> Font.Weight {
   weight >= 700 ? .bold : weight >= 600 ? .semibold : weight >= 500 ? .medium : .regular
 }
 
@@ -444,7 +444,7 @@ private struct VisualTextView: View {
     text.spans.reduce(into: AttributedString()) { all, span in
       var part = AttributedString(span.text)
       let font = Font.system(
-        size: span.style.size, weight: fontWeight(span.style.weight),
+        size: span.style.size, weight: glyphWeight(span.style.weight),
         design: span.style.mono ? .monospaced : .default)
       part.font = span.style.italic ? font.italic() : font
       if let color = span.style.color { part.foregroundColor = scope.color(color) }
@@ -911,7 +911,7 @@ private struct VisualCanvasView: View {
         Text(label.text)
           .font(
             .system(
-              size: label.size, weight: fontWeight(label.weight),
+              size: label.size, weight: glyphWeight(label.weight),
               design: label.mono ? .monospaced : .default)
           )
           .foregroundStyle(scope.color(label.color)), at: label.at,
