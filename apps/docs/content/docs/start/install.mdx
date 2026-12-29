@@ -86,6 +86,8 @@ sudo dnf install ./zuse-VERSION-linux-ARCH.rpm
 
 The packages install under `/opt/zuse`, add the `zuse` command, and register the desktop entry. Remove them with `sudo apt remove zuse` or `sudo dnf remove zuse`; your profile stays in place.
 
+Zuse downloads updates in the background and installs them when you choose **Restart** or quit the app. It doesn't need your password: each update goes into `~/.local/share/zuse/system`, and Zuse opens the newest version there. Installing a newer DEB or RPM works too. After removing the package, you can delete that folder.
+
 To install for the current user without `sudo`, use the terminal installer from the release:
 
 ```bash

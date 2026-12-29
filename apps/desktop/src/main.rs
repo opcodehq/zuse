@@ -68,7 +68,10 @@ fn main() -> anyhow::Result<()> {
         unsafe { std::env::remove_var("ZUSE_LANGUAGE") };
     }
     #[cfg(target_os = "linux")]
-    repair_desktop_entry();
+    {
+        zuse_update::continue_in_update();
+        repair_desktop_entry();
+    }
     let arguments = std::env::args_os().collect::<Vec<_>>();
     let l10n = zuse_commands::localizer(&arguments);
     let cli: Cli = zuse_commands::parse(arguments, &l10n);

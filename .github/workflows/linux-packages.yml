@@ -1,0 +1,75 @@
+# The DEB and RPM on real systems, updating without administrator rights:
+# scripts/test-linux-packages.py.
+name: Linux packages
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/linux-packages.yml
+      - crates/commands/src/daemon/unix.rs
+      - crates/commands/src/update.rs
+      - crates/update/src/linux.rs
+      - crates/update/src/linux_system.rs
+      - scripts/distribution.py
+      - scripts/install-linux.py
+      - scripts/test-linux-packages.py
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-packages-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+      - run: python3 scripts/cargo_dev.py --github-env
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: linux-packages
+          cache-on-failure: true
+      - run: bash scripts/ci-apt-install.sh ~/apt-debs cmake clang lld libclang-dev libasound2-dev
+      - run: cargo build --locked --profile ci -p zuse-cli
+      - run: strip target/ci/zuse-cli
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zuse-cli
+          path: target/ci/zuse-cli
+          retention-days: 1
+
+  update:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - kind: deb
+            image: ubuntu:24.04
+            prepare: apt-get update && apt-get install -y python3
+          - kind: rpm
+            image: fedora:latest
+            prepare: dnf install -y python3 rpm-build
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: zuse-cli
+          path: program
+      - name: Install, update, replace and remove the ${{ matrix.kind }}
+        run: |
+          chmod +x program/zuse-cli
+          docker run --rm -v "$PWD:/source:ro" -e PYTHONDONTWRITEBYTECODE=1 ${{ matrix.image }} \
+            sh -ec '(${{ matrix.prepare }}) >/dev/null; python3 /source/scripts/test-linux-packages.py /source/program/zuse-cli ${{ matrix.kind }}'
