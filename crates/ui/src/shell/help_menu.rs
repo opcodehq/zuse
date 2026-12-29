@@ -19,7 +19,7 @@ const DOCS_URL: &str = "https://docs.zuse.sh/start";
 const CONTACTS: [Contact; 3] = [
     Contact {
         id: "help-discord",
-        glyph: icons::DISCORD_MARK,
+        glyph: icons::CONTACT_DISCORD,
         label: "Join our Discord",
         detail: None,
         url: "https://discord.gg/wzTGEwnDX2",
@@ -35,7 +35,7 @@ const CONTACTS: [Contact; 3] = [
     },
     Contact {
         id: "help-x",
-        glyph: icons::SITE_X,
+        glyph: icons::CONTACT_X,
         label: "Message us on X",
         detail: Some("@zuse_sh"),
         url: "https://x.com/zuse_sh",
@@ -232,7 +232,7 @@ impl Shell {
                 )
             }))
             .child(
-                help_row("help-bug", icons::SITE_GITHUB, "Report a bug", None, theme).on_click(
+                help_row("help-bug", icons::ACTION_DEBUG, "Report a bug", None, theme).on_click(
                     cx.listener(|this, _, _, cx| {
                         this.close_help_menu(cx);
                         this.open_bug_report(cx);

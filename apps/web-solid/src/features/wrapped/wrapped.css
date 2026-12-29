@@ -1,0 +1,93 @@
+/* The page is neither the paper nor the ink of a card, so that both show. */
+.wr {
+  --wr-ink: #fff;
+  --wr-muted: rgb(255 255 255 / 0.72);
+  --wr-line: rgb(255 255 255 / 0.2);
+  --wr-quiet: rgb(255 255 255 / 0.1);
+  --wr-main: #e6f451;
+  --wr-main-ink: #10110c;
+  /* As tall as the page allows, unless that makes it wider than the page. */
+  --wr-height: max(120px, min(100dvh - 222px, 100vw));
+  --wr-width: calc(var(--wr-height) * 0.8);
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  overflow: hidden;
+  background: #1f1f1f;
+  color: var(--wr-ink);
+  font-family: var(--font-sans);
+  outline: none;
+  touch-action: pan-y;
+  user-select: none;
+}
+[data-theme="light"] .wr {
+  --wr-ink: #10110c;
+  --wr-muted: rgb(16 17 12 / 0.72);
+  --wr-line: rgb(16 17 12 / 0.2);
+  --wr-quiet: rgb(16 17 12 / 0.1);
+  --wr-main: #10110c;
+  --wr-main-ink: #fff;
+  background: #e2e2de;
+}
+.wr h2, .wr p { margin: 0; }
+.wr button { border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+.wr button:focus-visible { outline: 2px solid var(--wr-ink); outline-offset: 2px; }
+
+.wr-head { box-sizing: border-box; display: flex; align-items: center; gap: 20px; width: 100%; max-width: 760px; height: 60px; flex: none; margin-top: env(safe-area-inset-top); padding: 0 32px; }
+/* Without cards there are no bars, and the way out is in the corner. */
+.wr-head:has(.wr-bars:empty) { max-width: none; }
+.wr-bars { flex: 1; display: flex; gap: 5px; }
+.wr-bars span { flex: 1; height: 3px; border-radius: 2px; background: var(--wr-line); }
+.wr-bars span[data-told] { background: var(--wr-ink); }
+.wr .wr-round { display: grid; place-items: center; flex: none; width: 40px; height: 40px; border-radius: 50%; }
+.wr .wr-round:hover { background: var(--wr-line); }
+.wr .wr-round:disabled { visibility: hidden; }
+
+.wr-stage { position: relative; flex: 1; width: 100%; min-height: 0; display: grid; place-items: center; }
+.wr-deck { position: relative; isolation: isolate; width: var(--wr-width); height: var(--wr-height); }
+.wr-deck img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border-radius: calc(var(--wr-width) * 0.045);
+  box-shadow: 0 18px 48px rgb(0 0 0 / calc(0.28 * (1 - var(--far))));
+  opacity: calc(1 - 0.55 * var(--far));
+  transform: translateX(calc(var(--away) * (var(--wr-width) * 0.93 + 32px))) scale(calc(1 - 0.14 * var(--far)));
+  transition: transform 520ms cubic-bezier(0.16, 1, 0.3, 1), opacity 520ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+.wr-deck img[data-hidden] { visibility: hidden; }
+@keyframes wr-deal { from { opacity: 0; transform: translateX(var(--wr-width)); } }
+.wr-deck { animation: wr-deal 620ms cubic-bezier(0.16, 1, 0.3, 1) backwards; }
+[data-reduce-motion="on"] .wr-deck img { transition: none; }
+[data-reduce-motion="on"] .wr-deck { animation: none; }
+
+.wr-foot { box-sizing: border-box; display: flex; flex-direction: column; align-items: center; gap: 14px; width: 100%; flex: none; padding: 20px 32px calc(16px + env(safe-area-inset-bottom)); }
+.wr-actions { display: flex; align-items: center; justify-content: center; gap: 8px; }
+.wr .wr-button { flex: none; height: 40px; padding: 0 18px; border-radius: 20px; background: var(--wr-quiet); font-size: 14px; font-weight: 500; }
+.wr .wr-button[data-main] { background: var(--wr-main); color: var(--wr-main-ink); }
+.wr .wr-button:hover { opacity: 0.86; }
+.wr-print { max-width: 680px; height: 54px; color: var(--wr-muted); font-size: 13px; line-height: 18px; text-align: center; text-wrap: balance; }
+.wr .wr-print button { padding: 0; text-decoration: underline; text-underline-offset: 2px; }
+.wr .wr-print button:hover { color: var(--wr-ink); }
+.wr-print[data-outcome] { color: var(--wr-ink); }
+.wr-print[data-outcome="failed"] { color: var(--danger); }
+
+.wr-message { display: flex; flex-direction: column; align-items: center; gap: 20px; padding: 0 40px; text-align: center; }
+.wr-cast { display: flex; }
+.wr-message h2 { font-size: 36px; font-weight: 500; line-height: 42px; letter-spacing: -0.03em; text-wrap: balance; }
+.wr-message > p { max-width: 480px; color: var(--wr-muted); font-size: 16px; line-height: 25px; }
+
+@media (max-width: 560px) {
+  .wr { --wr-height: max(120px, min(100dvh - 262px, 100vw)); }
+  .wr-head { padding: 0 16px; }
+  .wr-foot { padding-inline: 16px; }
+  .wr-actions { gap: 6px; }
+  /* A swipe does the same, and the buttons need the room. */
+  .wr-actions .wr-round { display: none; }
+  .wr-print { height: 94px; }
+  .wr-cast > * { zoom: 0.75; }
+}

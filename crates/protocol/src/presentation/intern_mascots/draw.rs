@@ -74,6 +74,13 @@ impl Layer {
         (focus, (r - l + b - t) * 0.43)
     }
 
+    /// The 3D style for renderers with round gradients: its middle, its radius
+    /// and its colours from there outward. Nothing for a flat layer.
+    pub fn gradient(&self) -> Option<(Point, f64, [(f64, u32); 4])> {
+        let (focus, reach) = self.lit.then(|| self.light())?;
+        Some((focus, reach, LIGHT.map(|(at, _)| (at, lit(self.color, at)))))
+    }
+
     /// The 3D style for renderers without round gradients: this layer as
     /// nested flat ones, each a step closer to the light.
     pub fn shaded(self) -> Vec<Layer> {

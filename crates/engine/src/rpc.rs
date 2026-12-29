@@ -83,6 +83,7 @@ mod visuals;
 mod voice_chat;
 mod voice_remote;
 mod workspace_authority;
+mod wrapped;
 use async_trait::async_trait;
 use base64::Engine as _;
 use futures::StreamExt;
@@ -3997,7 +3998,9 @@ impl EngineRpc {
                             .map_err(failed)?;
                     }
                 }
-                RpcReply::value(&rules.snapshot(&project, chat).map_err(failed)?)
+                let mut snapshot = rules.snapshot(&project, chat).map_err(failed)?;
+                snapshot.running_access = self.sessions.running_access(chat);
+                RpcReply::value(&snapshot)
             }
 
             zuse_protocol::external_chat::LIST | zuse_protocol::external_chat::IMPORT => {
@@ -4017,6 +4020,8 @@ impl EngineRpc {
                 let request = parse_params(params)?;
                 RpcReply::value(&self.intern_usage(request).await?)
             }
+            zuse_protocol::wrapped::YEAR => self.wrapped_year(parse_params(params)?).await,
+            zuse_protocol::wrapped::STORY => self.wrapped_story(parse_params(params)?).await,
             zuse_protocol::usage::SUMMARY => {
                 let scope: zuse_protocol::usage::SummaryRequest = parse_params(params)?;
                 if scope
@@ -4080,6 +4085,13 @@ impl EngineRpc {
                     partial,
                     chrono::Utc::now(),
                 ))
+            }
+            zuse_protocol::usage_prices::SET_PRICE => {
+                let usage = self.usage.as_ref().ok_or_else(|| {
+                    RpcError::Failed("Recorded usage is unavailable on this host.".into())
+                })?;
+                usage.set_price(parse_params(params)?).await?;
+                RpcReply::value(&())
             }
             zuse_protocol::usage::OVERVIEW | zuse_protocol::usage::SESSIONS => {
                 let usage = self.usage.as_ref().ok_or_else(|| {

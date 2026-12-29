@@ -347,6 +347,7 @@ enum Command {
     PrevWorkspace,
     /// Replays the guided tour of the app.
     Tour,
+    Wrapped(zuse_protocol::wrapped::Edition),
 }
 
 impl Command {
@@ -355,13 +356,17 @@ impl Command {
             Self::Workspace { name, .. } => format!("Switch to workspace {name}").into(),
             Self::NextWorkspace => settings::keybindings::Command::NextWorkspace.label().into(),
             Self::PrevWorkspace => settings::keybindings::Command::PrevWorkspace.label().into(),
+            Self::Wrapped(edition) => format!("Open Wrapped {}", edition.year).into(),
             other => other.fixed_label().into(),
         }
     }
 
     fn fixed_label(&self) -> &'static str {
         match self {
-            Self::Workspace { .. } | Self::NextWorkspace | Self::PrevWorkspace => "",
+            Self::Workspace { .. }
+            | Self::NextWorkspace
+            | Self::PrevWorkspace
+            | Self::Wrapped(_) => "",
             Self::NewChat => "New chat",
             Self::NewProject => "New project",
             Self::Settings => "Open settings",
@@ -388,6 +393,7 @@ impl Command {
             Self::ArchiveThread => icons::ARCHIVE_MINIMALISTIC,
             Self::CopyPromptLink { .. } => icons::BROWSER_LINK,
             Self::Tour => icons::MAGIC_STICK_3,
+            Self::Wrapped(_) => icons::CALENDAR,
             Self::Workspace { .. } | Self::NextWorkspace | Self::PrevWorkspace => icons::FOLDER,
         }
     }
@@ -488,6 +494,7 @@ fn commands_for(
     can_archive: bool,
     has_draft: bool,
     workspaces: Vec<Command>,
+    wrapped: zuse_protocol::wrapped::Edition,
 ) -> Vec<Command> {
     let step = !workspaces.is_empty() && !query.trim().is_empty();
     [
@@ -517,6 +524,7 @@ fn commands_for(
     )
     // Found by searching ("tour"), never in the default list.
     .chain((!query.trim().is_empty()).then_some(Command::Tour))
+    .chain((wrapped.announced || !query.trim().is_empty()).then_some(Command::Wrapped(wrapped)))
     .filter(|command| matches_query(query, &command.label()))
     .collect()
 }
@@ -989,6 +997,7 @@ impl Shell {
                     can_archive,
                     has_draft,
                     workspaces.clone(),
+                    Self::wrapped_edition(),
                 )
                 .into_iter()
                 .map(RowKind::Command),
@@ -1346,6 +1355,7 @@ impl Shell {
                 | Command::NextWorkspace
                 | Command::PrevWorkspace
                 | Command::HideSensitiveText(_)
+                | Command::Wrapped(_)
                 | Command::CopyPromptLink { .. },
             ) => None,
             RowKind::Chat(_) | RowKind::ComputerChat(_) | RowKind::Message(_) => {
@@ -1388,6 +1398,7 @@ impl Shell {
             }
             RowKind::Command(Command::CopyPromptLink { run }) => self.copy_draft_link(run, cx),
             RowKind::Command(Command::Tour) => self.start_tour(false, cx),
+            RowKind::Command(Command::Wrapped(_)) => self.open_wrapped(window, cx),
             RowKind::Chat(id) => self.open_chat(id, cx),
             RowKind::ComputerChat(target) => self.open_computer_chat(target, cx),
             RowKind::File { path, is_dir } => {
@@ -1483,7 +1494,10 @@ impl Shell {
             Command::HideSensitiveText(_) => {
                 ShortcutId::Desktop(settings::keybindings::Command::ToggleSensitiveText)
             }
-            Command::Theme(_) | Command::Tour | Command::CopyPromptLink { .. } => return None,
+            Command::Theme(_)
+            | Command::Tour
+            | Command::Wrapped(_)
+            | Command::CopyPromptLink { .. } => return None,
         };
         let combo = self.settings.keymap.get(id);
         let valid = Keystroke::parse(&platform_combo(combo)).is_ok();

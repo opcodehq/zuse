@@ -31,6 +31,8 @@ pub struct ApprovalRequest {
     pub tool: String,
     pub input: Value,
     pub path: Option<PathBuf>,
+    /// It reaches keys or passwords, also through a patch, which has no `path`.
+    pub sensitive: bool,
 }
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct PlanStep {
@@ -331,6 +333,7 @@ impl NativeTools {
                             tool: name.into(),
                             input: input.clone(),
                             path: path.clone(),
+                            sensitive,
                         },
                         context.clone(),
                     )

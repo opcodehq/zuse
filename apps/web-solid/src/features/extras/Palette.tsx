@@ -14,6 +14,8 @@ import { navigate, openChat, setView, view } from "@/core/view";
 import { newProject } from "@/features/sidebar/actions";
 import { copyDraftLink, linkableDraft, preparePromptLinks } from "@/features/prompt-links/copy";
 import { startTour } from "@/features/tour/Tour";
+import { edition } from "@/features/wrapped/model";
+import { openWrapped } from "@/features/wrapped/state";
 import { FileIcon } from "@/features/workspace/parts";
 import { resolvedTheme } from "@/shell/theme";
 import { Icon } from "@/ui/Icon";
@@ -231,6 +233,8 @@ export function Palette() {
     if (hostedBrowser()) list.push({ id: "tour", label: "Take the tour", icon: "global", run: () => startTour() });
     else list.push({ id: "import", label: "Import chat", icon: "history", run: () => openOverlay("import") });
     list.push({ id: "shortcuts", label: "Keyboard shortcuts", icon: "keyboard", shortcutLabel: "Show keyboard shortcuts", run: () => openOverlay("shortcuts") });
+    const wrapped = edition(new Date());
+    if (!hostedBrowser() && (wrapped.announced || query().trim())) list.push({ id: "wrapped", label: `Open Wrapped ${wrapped.year}`, icon: "calendar", run: openWrapped });
     // Voice runs on a computer.
     if (!hostedBrowser()) list.push(
       live

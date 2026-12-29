@@ -289,3 +289,29 @@ usage-usage_limits_load_failed = Could not load limits: try again
 
 # Source key: usage:usage_limits_no_data
 usage-usage_limits_no_data = No usage data available
+
+# Prices people set for a model themselves. Prices are US dollars per million tokens.
+usage-prices_title = Model prices
+usage-prices_detail = Used to estimate past and new usage. Costs your agents reported stay as they are.
+usage-prices_none = No price
+usage-prices_rates = ${ $input } in · ${ $output } out
+usage-prices_same_as = Same as { $model }
+usage-prices_own = Set a price
+usage-prices_same = Same as another model
+usage-prices_input = Input
+usage-prices_output = Output
+usage-prices_cached = Cached input
+usage-prices_unit = US dollars per million tokens. Leave cached input empty if it costs the same as input.
+usage-prices_other = Model name
+usage-prices_saving = Saving…
+usage-prices_saved = Saved. Your totals and history use it now.
+usage-prices_computers = Saved on every computer that is online.
+usage-prices_remove = Remove price
+usage-prices_set = Set price
+usage-prices_edit = Your prices
+usage-prices_yours = { $model } · your price
+usage-prices_outdated = Update Zuse on { $computer } to set prices there.
+usage-prices_some_missing = Some models are unpriced
+usage-prices_all_missing = Pricing unavailable
+usage-prices_estimated = Estimated from local usage
+usage-prices_total = Estimated from local usage at published rates and your own prices. Actual billing may vary.

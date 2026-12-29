@@ -148,6 +148,8 @@ pub mod running;
 pub mod storage;
 pub mod telemetry;
 pub mod usage;
+pub mod usage_format;
+pub mod wrapped;
 
 pub mod keybindings;
 pub mod list_delta;
@@ -167,3 +169,4 @@ pub use attention::{
 
 pub mod publications;
 pub mod usage_limit;
+pub mod usage_prices;

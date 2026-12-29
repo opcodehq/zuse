@@ -3,7 +3,7 @@
 use crate::localization::message as tr;
 use std::cell::Cell;
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 use zuse_i18n::messages as msg;
@@ -4299,17 +4299,7 @@ impl AppearancePage {
             return;
         };
         let filename = format!("{}.zuse-theme.json", slug(&family.name));
-        // A Finder-launched app's working directory is `/`; start somewhere
-        // the user can write.
-        let directory = std::env::var_os("HOME")
-            .or_else(|| std::env::var_os("USERPROFILE"))
-            .filter(|home| !home.is_empty())
-            .map(PathBuf::from)
-            .map(|home| {
-                let downloads = home.join("Downloads");
-                if downloads.is_dir() { downloads } else { home }
-            })
-            .unwrap_or_default();
+        let directory = crate::files::download::downloads_directory();
         let receiver = cx.prompt_for_new_path(&directory, Some(&filename));
         cx.spawn(async move |page, cx| {
             let outcome = match receiver.await {

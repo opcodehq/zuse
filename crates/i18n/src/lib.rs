@@ -165,6 +165,8 @@ fn bundle(locale: Locale) -> Arc<Bundle> {
 struct Presentation {
     number: icu_decimal::DecimalFormatter,
     date: icu_datetime::DateTimeFormatter<icu_datetime::fieldsets::YMD>,
+    month_day: icu_datetime::DateTimeFormatter<icu_datetime::fieldsets::MD>,
+    month: icu_datetime::DateTimeFormatter<icu_datetime::fieldsets::M>,
 }
 fn presentation(locale: Locale) -> Arc<Presentation> {
     static CACHE: OnceLock<Mutex<HashMap<Locale, Arc<Presentation>>>> = OnceLock::new();
@@ -183,8 +185,18 @@ fn presentation(locale: Locale) -> Arc<Presentation> {
                 )
                 .expect("bundled decimal data"),
                 date: icu_datetime::DateTimeFormatter::try_new(
-                    locale.into(),
+                    locale.clone().into(),
                     icu_datetime::fieldsets::YMD::medium(),
+                )
+                .expect("bundled date data"),
+                month_day: icu_datetime::DateTimeFormatter::try_new(
+                    locale.clone().into(),
+                    icu_datetime::fieldsets::MD::long(),
+                )
+                .expect("bundled date data"),
+                month: icu_datetime::DateTimeFormatter::try_new(
+                    locale.into(),
+                    icu_datetime::fieldsets::M::long(),
                 )
                 .expect("bundled date data"),
             })
@@ -293,6 +305,34 @@ impl Localizer {
         Some(
             self.presentation
                 .date
+                .format(&date)
+                .write_to_string()
+                .into_owned(),
+        )
+    }
+
+    /// The day within a year both sides already know, such as "March 14".
+    pub fn month_day(&self, year: i32, month: u8, day: u8) -> Option<String> {
+        use icu_datetime::input::Date;
+        use writeable::Writeable;
+        let date = Date::try_new_iso(year, month, day).ok()?;
+        Some(
+            self.presentation
+                .month_day
+                .format(&date)
+                .write_to_string()
+                .into_owned(),
+        )
+    }
+
+    /// A month by itself, such as "March".
+    pub fn month(&self, year: i32, month: u8) -> Option<String> {
+        use icu_datetime::input::Date;
+        use writeable::Writeable;
+        let date = Date::try_new_iso(year, month, 1).ok()?;
+        Some(
+            self.presentation
+                .month
                 .format(&date)
                 .write_to_string()
                 .into_owned(),

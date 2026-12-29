@@ -152,7 +152,11 @@ fn main() -> anyhow::Result<()> {
         );
     }
     let cwd = directory.canonicalize()?.to_string_lossy().into_owned();
-    let runtime = tokio::runtime::Runtime::new()?;
+    // Debug builds carry large engine futures; give workers room for them.
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .thread_stack_size(32 << 20)
+        .build()?;
     let _guard = runtime.enter();
     let registry = Arc::new(zuse_engine::HarnessRegistry::new());
     registry.register(Arc::new(ScriptedApproval));
@@ -242,7 +246,7 @@ fn main() -> anyhow::Result<()> {
             state
         });
         let window=cx.open_window(WindowOptions {window_background:theme::Theme::of(cx).window_background_appearance(),window_bounds:Some(WindowBounds::Windowed(Bounds::new(gpui::point(px(0.),px(0.)),size(px(1200.),px(820.))))),..Default::default()},|_,cx|cx.new(|cx|shell::Shell::new(state.clone(),boot,cx))).unwrap();
-        let controls=window.update(cx,|shell,_,_|shell.fixture_appshots_composer()).unwrap();
+        let controls=window.update(cx,|shell,_,cx|shell.fixture_appshots_composer(cx)).unwrap();
         state.update(cx,|_,cx|cx.notify()); cx.activate(true);
         cx.spawn(async move |cx| {
             let run: anyhow::Result<()> = async {
@@ -252,6 +256,8 @@ fn main() -> anyhow::Result<()> {
                     {"id":"approval","role":"assistant","parts":[{"kind":"text","id":"summary","text":"I’ll update the permission checks. This requires permission to write the file."},{"kind":"input","id":"approval-card","requestId":request_id,"questions":questions,"resolved":false}],"createdAt":at+1,"deviceId":device,"status":"streaming"}
                 ])).unwrap()},cx).unwrap();cx.notify();});
                 pause(cx,700).await; capture(window.into(),cx,output.join("approval-prompt-dark.png")).await?;
+                window.update(cx,|_,window,cx|controls.update(cx,|composer,cx|composer.fixture_open_permission_menu(window,cx)))?;
+                pause(cx,500).await; capture(window.into(),cx,output.join("approval-menu-dark.png")).await?;
                 controls.update(cx,|composer,cx|composer.fixture_allow_project(cx));
                 let mut snapshot = rules.snapshot(&project,CHAT)?;
                 for _ in 0..40 { if !snapshot.rules.is_empty() {break;} pause(cx,100).await; snapshot = rules.snapshot(&project,CHAT)?; }

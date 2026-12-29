@@ -182,6 +182,31 @@ cli-desktop_missing = L’application de bureau Zuse n’est pas installée ici,
 
 cli-status_remote = Accès à distance
 
+cli-usage_about = Afficher les tokens, le coût et les limites de forfait de cet ordinateur
+cli-usage_since = Premier jour à compter, au format AAAA-MM-JJ. Sans cette option, la semaine qui se termine le dernier jour
+cli-usage_until = Dernier jour à compter, au format AAAA-MM-JJ. Sans cette option, aujourd’hui
+cli-usage_json = Afficher du JSON, pour les scripts
+cli-usage_backwards = --since ne doit pas être postérieur à --until.
+cli-usage_no_engine = Zuse n’est pas en cours d’exécution sur cet ordinateur : rien ne répond sur le port { $port }. Ouvrez Zuse ou démarrez zuse serve, puis réessayez. Si son moteur utilise un autre port, indiquez --ipc-port.
+cli-usage_heading = Utilisation sur cet ordinateur du { $since } au { $until }
+cli-usage_empty = Aucune utilisation enregistrée sur cet ordinateur du { $since } au { $until }.
+cli-usage_agent = Agent
+cli-usage_model = Modèle
+cli-usage_tokens = Tokens
+cli-usage_input = Entrée
+cli-usage_output = Sortie
+cli-usage_cached = Cache
+cli-usage_cost = Coût
+cli-usage_total = Total
+cli-usage_estimated = Les coûts sont estimés.
+cli-usage_unpriced = Les coûts sont estimés. Certains modèles n’ont pas de prix, le coût réel est donc plus élevé.
+cli-usage_limits = Limites du forfait
+cli-usage_window = Limite
+cli-usage_left = Restant
+cli-usage_resets = Réinitialisation
+cli-usage_checked = Vérifié
+cli-usage_no_limits = Aucune limite de forfait connue. Ouvrez Utilisation dans Zuse pour les lire auprès de vos agents.
+
 cli-doctor = Vérifier cette installation et indiquer comment corriger les problèmes
 
 cli-doctor_json = Afficher le rapport en JSON, pour les scripts

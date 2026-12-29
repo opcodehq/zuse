@@ -18,6 +18,7 @@ zuse-wsl.workspace = true
 zuse-simulator.workspace = true
 zuse-automations.workspace = true
 zuse-usage.workspace = true
+zuse-wrapped.workspace = true
 zuse-cloud-projection.workspace = true
 jsonwebtoken = { version = "11.1", default-features = false, features = ["rust_crypto"] }
 p256 = { version = "0.13", features = ["ecdsa", "pkcs8"] }
