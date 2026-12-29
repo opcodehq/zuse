@@ -23,7 +23,7 @@ pub use catalog::BillingControl;
 pub use corrections::{CreditReport, MachineTimeCredit};
 pub use payments::{
     CheckoutSummary, CreditDispute, CreditEvent, CreditPurchase, CustomerPage, PaymentEvent,
-    PaymentProviders, PortalProvider, Subscription,
+    PaymentProviders, PlanStart, PlanStartOffer, PortalProvider, Subscription,
 };
 use serde_json::Value;
 use sqlx::{Postgres, Transaction};
