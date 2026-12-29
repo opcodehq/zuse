@@ -278,6 +278,14 @@ mod tests {
                 gpui_base::init(cx);
                 cx.set_global(Theme::default());
                 crate::app_menus::init(cx);
+                crate::history::init(
+                    Default::default(),
+                    Default::default(),
+                    Default::default(),
+                    Default::default(),
+                    cx,
+                );
+                settings::init(Default::default(), dir.path(), cx);
                 gpui_tokio::init_from_handle(cx, runtime.handle().clone());
             });
             let host = Arc::new(Host(Mutex::new(
