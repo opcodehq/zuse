@@ -8,17 +8,21 @@ private struct SpeechProblem: LocalizedError {
   let errorDescription: String?
 }
 
+/// Written before the semaphore is signalled and read after, never at once.
+private final class Outcome<T>: @unchecked Sendable {
+  var result: Result<T, Error>?
+}
+
 /// Runs async work from a thread that may wait for it.
 private func waiting<T>(_ work: @escaping @Sendable () async throws -> T) -> Result<T, Error> {
-  final class Box: @unchecked Sendable { var result: Result<T, Error>? }
-  let box = Box()
+  let outcome = Outcome<T>()
   let done = DispatchSemaphore(value: 0)
   Task.detached {
-    do { box.result = .success(try await work()) } catch { box.result = .failure(error) }
+    do { outcome.result = .success(try await work()) } catch { outcome.result = .failure(error) }
     done.signal()
   }
   done.wait()
-  return box.result!
+  return outcome.result!
 }
 
 // The Speech APIs used here arrived with the macOS 26 SDK. Built with an older
