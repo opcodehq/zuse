@@ -2156,7 +2156,7 @@ impl Render for CloudConversation {
                                                     .py(px(8.))
                                                     .text_size(px(12.))
                                                     .text_color(theme.text_muted)
-                                                    .child(text),
+                                                    .child(SensitiveText::new(text)),
                                             )
                                         })
                                         .when_some(tools_offline, |tray, offline| {
@@ -2241,7 +2241,7 @@ impl ChatSurface {
                                     ))
                                     .text_color(theme.text)
                                     .opacity(0.65)
-                                    .child(prompt),
+                                    .child(SensitiveText::new(prompt)),
                             ),
                         )
                         .when(working, |column| {

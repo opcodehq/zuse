@@ -202,7 +202,7 @@ impl TeamCard {
                         .text_size(px(12.5))
                         .line_height(px(18.))
                         .text_color(look::muted())
-                        .child(line.clone()),
+                        .child(SensitiveText::new(line.clone())),
                 );
             }
             card = card.child(lines);

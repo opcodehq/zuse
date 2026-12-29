@@ -276,7 +276,7 @@ impl RepositoryPanel {
                             .min_w_0()
                             .text_size(px(12.))
                             .text_color(s::destructive_text())
-                            .child(error.clone()),
+                            .child(SensitiveText::new(error.clone())),
                     )
                     .child(
                         cs::button("refresh-cloud-image", "Retry", false, busy, false).on_click(
@@ -381,7 +381,7 @@ impl RepositoryPanel {
                             .min_w_0()
                             .text_size(px(11.))
                             .text_color(s::destructive_text())
-                            .child(error.clone()),
+                            .child(SensitiveText::new(error.clone())),
                     )
                     .child(
                         cs::button("retry-image-storage-status", "Retry", false, busy, false)
@@ -750,7 +750,7 @@ impl RepositoryPanel {
                                 .text_size(px(10.))
                                 .line_height(px(16.))
                                 .text_color(palette::rgb(TEXT).opacity(0.85))
-                                .child(logs),
+                                .child(SensitiveText::new(logs)),
                         )
                         .child(
                             div().absolute().top(px(4.)).right(px(4.)).child(

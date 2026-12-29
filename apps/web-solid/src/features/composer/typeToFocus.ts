@@ -53,8 +53,8 @@ function context(): CaptureContext {
   };
 }
 
-/** Listen on the document. `stage` takes files pasted outside the box; the return value removes the listeners. */
-export function installTypeToFocus(stage: (files: File[]) => void): () => void {
+/** Listen on the document. `stage` takes files pasted outside the box and `paste` takes text; the return value removes the listeners. */
+export function installTypeToFocus(stage: (files: File[]) => void, paste: (text: string) => void): () => void {
   const onKey = (event: KeyboardEvent) => {
     if (!shouldCaptureKey(event, event.target as Element | null, context())) return;
     box()?.focus();
@@ -69,10 +69,7 @@ export function installTypeToFocus(stage: (files: File[]) => void): () => void {
     event.preventDefault();
     textarea.focus();
     if (files.length) stage(files);
-    if (text) {
-      textarea.setRangeText(text, textarea.selectionStart, textarea.selectionEnd, "end");
-      textarea.dispatchEvent(new Event("input", { bubbles: true }));
-    }
+    if (text) paste(text);
   };
   document.addEventListener("keydown", onKey);
   document.addEventListener("paste", onPaste);

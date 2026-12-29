@@ -6,6 +6,7 @@ use crate::{
 };
 use gpui::{Context, Render, Task, Window, div, prelude::*, px};
 use std::path::{Path, PathBuf};
+use zuse_viewport::privacy::SensitiveText;
 
 /// Where a saved file goes unless the person picks another place.
 pub(crate) fn downloads_directory() -> PathBuf {
@@ -179,7 +180,7 @@ impl Render for FileDownload {
                 }),
             )
             .when_some(self.status.clone(), |el, status| {
-                el.child(div().pr(px(4.0)).child(status))
+                el.child(div().pr(px(4.0)).child(SensitiveText::new(status)))
             })
     }
 }

@@ -1,0 +1,10 @@
+[package]
+name = "zuse-sensitive"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Finds text that should not show on a shared screen. Pure and without
+# dependencies, so the web client can use it through wasm.
+[dependencies]

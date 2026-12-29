@@ -36,12 +36,14 @@ pub(crate) const PAIR_REQUESTS_TARGET: &str = "__zuse_pair_requests__";
 /// Post a desktop banner, optionally linked to `chat_id`'s session. Call from the main thread
 /// (the macOS native path talks to AppKit); slow paths (spawning a CLI) hop to
 /// a background thread. Silently a no-op when disabled or no notifier is
-/// available.
-pub fn post(title: &str, body: &str, chat_id: Option<&str>) {
+/// available. A banner shows up on a shared screen too, so it leaves out
+/// sensitive text while that is hidden.
+pub fn post(title: &str, body: &str, chat_id: Option<&str>, cx: &gpui::App) {
     if std::env::var_os(DISABLE_ENV).is_some() {
         return;
     }
-    post_impl(title, body, chat_id);
+    let shown = |text| zuse_viewport::privacy::with_dots(text, cx);
+    post_impl(&shown(title), &shown(body), chat_id);
 }
 
 /// Route banner clicks: `handler` receives the clicked banner's chat id.

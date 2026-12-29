@@ -1,9 +1,10 @@
 //! Preview the bytes staged in the composer without depending on their original path.
 use gpui::{
-    AnyElement, Context, Focusable, IntoElement, KeyDownEvent, ParentElement, SharedString, Styled,
-    Window, div, prelude::*, px,
+    AnyElement, Context, Focusable, IntoElement, KeyDownEvent, ParentElement, Styled, Window, div,
+    prelude::*, px,
 };
 use std::sync::Arc;
+use zuse_viewport::privacy::SensitiveText;
 
 use super::Composer;
 use crate::{attachments, icons, theme::Theme};
@@ -240,7 +241,7 @@ impl Composer {
                                                 .min_w_0()
                                                 .truncate()
                                                 .text_color(theme.text)
-                                                .child(preview.name),
+                                                .child(SensitiveText::new(preview.name)),
                                         )
                                         .child(
                                             div()
@@ -266,7 +267,7 @@ impl Composer {
                                         .p(px(16.0))
                                         .text_color(theme.text)
                                         .text_size(px(13.0))
-                                        .child(SharedString::from(preview.text)),
+                                        .child(SensitiveText::new(preview.text)),
                                 ),
                         ),
                 ),

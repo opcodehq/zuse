@@ -296,7 +296,7 @@ impl ChatSurface {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .child(model.title.clone()),
+                    .child(SensitiveText::new(model.title.clone())),
             )
             .child(
                 row_meta(theme)
@@ -332,7 +332,7 @@ impl ChatSurface {
                     .py(px(4.0))
                     .text_size(px(11.0))
                     .text_color(theme.danger)
-                    .child(notice)
+                    .child(SensitiveText::new(notice))
                     .into_any_element(),
             );
         }

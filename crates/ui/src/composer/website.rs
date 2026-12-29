@@ -780,7 +780,10 @@ impl Render for Panel {
                 div()
                     .flex_none()
                     .text_color(theme.text_muted)
-                    .child(format!("{} asks · {}", site.name, site.purpose)),
+                    .child(SensitiveText::new(format!(
+                        "{} asks · {}",
+                        site.name, site.purpose
+                    ))),
             );
         if self.submitted {
             body = body.child(target("website-waiting", "Waiting for the website…"));
@@ -791,7 +794,7 @@ impl Render for Panel {
                     div()
                         .flex_none()
                         .child("Text from the website")
-                        .child(div().child(self.request.merchant_text().to_owned())),
+                        .child(SensitiveText::new(self.request.merchant_text().to_owned())),
                 ));
             }
             if let Some(order) = self.request.order() {
@@ -802,11 +805,10 @@ impl Render for Panel {
                             .text_color(theme.text_strong)
                             .child(order.merchant.clone()),
                     )
-                    .child(
-                        div()
-                            .flex_none()
-                            .child(format!("Order {} · {}", order.id, order.description)),
-                    )
+                    .child(div().flex_none().child(SensitiveText::new(format!(
+                        "Order {} · {}",
+                        order.id, order.description
+                    ))))
                     .child(if self.remember {
                         "Confirm to pay and save the marked fields locally."
                     } else {
@@ -1013,7 +1015,10 @@ impl Render for Panel {
                         .text_size(px(18.))
                         .line_height(px(24.))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(format!("Total {} {}", order.currency, order.total)),
+                        .child(SensitiveText::new(format!(
+                            "Total {} {}",
+                            order.currency, order.total
+                        ))),
                 )
             })
             .when_some(self.error, |el, message| {

@@ -124,6 +124,12 @@ pub fn rgb(value: u32) -> gpui::Rgba {
     };
     gpui::rgb(value)
 }
+/// The block drawn over hidden text: a step from the surface to its ink.
+/// Opaque, so nothing under it shows.
+pub fn hidden_text() -> gpui::Hsla {
+    let (surface, ink): (gpui::Hsla, gpui::Hsla) = (rgb(0x151515).into(), rgb(0xe8e9e7).into());
+    surface.alpha(1.).blend(ink.opacity(0.2))
+}
 pub fn tone(dark: gpui::Hsla, light: gpui::Hsla) -> gpui::Hsla {
     if is_light() { light } else { dark }
 }

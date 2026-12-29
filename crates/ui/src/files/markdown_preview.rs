@@ -25,6 +25,7 @@ use std::{
     time::Duration,
 };
 use zuse_i18n::messages as msg;
+use zuse_viewport::privacy::SensitiveText;
 
 const MAX_MEDIA_BYTES: usize = 64 * 1024 * 1024;
 const MAX_DIAGRAMS: usize = 32;
@@ -1017,7 +1018,7 @@ impl MarkdownPreview {
                                 .p(px(12.0))
                                 .text_size(px(12.0))
                                 .text_color(theme.warning_muted)
-                                .child(error.clone())
+                                .child(SensitiveText::new(error.clone()))
                                 .into_any_element(),
                             None => div()
                                 .p(px(12.0))

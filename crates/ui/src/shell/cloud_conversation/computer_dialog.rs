@@ -188,7 +188,7 @@ impl CloudConversation {
                     .mt(px(10.))
                     .text_size(crate::typography::text_xs())
                     .text_color(theme.danger)
-                    .child(error),
+                    .child(SensitiveText::new(error)),
             );
         }
         if let Some(why) = self.dialog_blocked(action) {

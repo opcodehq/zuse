@@ -180,7 +180,7 @@ impl PullRequestDetailPage {
                                         page.select_commit(Some(select_oid.clone()), cx)
                                     }))
                                     .tip(title.to_owned())
-                                    .child(title.to_owned()),
+                                    .child(SensitiveText::new(title.to_owned())),
                             )
                             .child(
                                 div()
@@ -201,7 +201,12 @@ impl PullRequestDetailPage {
                                             theme,
                                         ))
                                     })
-                                    .child(div().min_w_0().truncate().child(author_name.to_owned()))
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .truncate()
+                                            .child(SensitiveText::new(author_name.to_owned())),
+                                    )
                                     .child(
                                         div().flex_none().text_color(theme.text_faint).child("·"),
                                     )

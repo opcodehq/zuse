@@ -38,13 +38,14 @@ use zuse_i18n::messages as msg;
 use gpui::{
     AnyElement, Bounds, ClipboardItem, ContentMask, Context, Entity, ListAlignment, ListOffset,
     ListScrollEvent, ListState, MouseButton, MouseMoveEvent, MouseUpEvent, ObjectFit, PathBuilder,
-    Pixels, Point, SharedString, StyledImage as _, StyledText, Subscription, Task, TextAlign,
-    TextRun, Window, canvas, div, img, list, point, prelude::*, px, size,
+    Pixels, Point, SharedString, StyledImage as _, Subscription, Task, TextAlign, TextRun, Window,
+    canvas, div, img, list, point, prelude::*, px, size,
 };
 
 use zuse_doc::{MessagePart, MessageRole, MessageStatus, SessionMessageEntry, SubagentStatus};
 use zuse_protocol::ToolCall;
 use zuse_viewport::intern_avatar::{InternActivity, InternFace, active_intern_face};
+use zuse_viewport::privacy::{self, SensitiveText};
 
 use crate::markdown::mermaid_cache::{self, MermaidCache};
 use crate::markdown::parser::{
@@ -1199,6 +1200,7 @@ pub fn diff_to_file(diff: &zuse_protocol::ToolDiff) -> crate::changes::FileDiff 
             new_range.len(),
         );
         let mut lines = Vec::new();
+        let mut hunk_lines = privacy::Lines::default();
         for op in &group {
             for change in text_diff.iter_changes(op) {
                 let kind = match change.tag() {
@@ -1215,11 +1217,13 @@ pub fn diff_to_file(diff: &zuse_protocol::ToolDiff) -> crate::changes::FileDiff 
                 let old_no = change.old_index().map(|n| n as u32 + 1);
                 let new_no = change.new_index().map(|n| n as u32 + 1);
                 max_line = max_line.max(old_no.unwrap_or(0)).max(new_no.unwrap_or(0));
+                let text = change.value().trim_end_matches('\n').to_owned();
                 lines.push(DiffLine {
                     kind,
                     old_no,
                     new_no,
-                    text: change.value().trim_end_matches('\n').to_owned(),
+                    sensitive: privacy::ranges(hunk_lines.read(&text)),
+                    text,
                 });
             }
         }
@@ -3487,6 +3491,7 @@ impl Render for ShimmerOverlayView {
         motion::pulse_lease_slow(cx.entity_id(), cx);
         let shimmer_phase = tool_title_shimmer_phase(self.started_at, Instant::now());
         let overlay_text = self.text.clone();
+        let hidden = privacy::hidden_in(&self.text, cx);
         let (base, peak) = (self.base, self.peak);
         canvas(
             move |bounds, window, _| {
@@ -3502,17 +3507,21 @@ impl Render for ShimmerOverlayView {
                         .line_height
                         .to_pixels(font_size.into(), window.rem_size()),
                 );
-                let probe = window.text_system().shape_line(
-                    overlay_text.clone(),
-                    font_size,
-                    &[TextRun {
+                let runs = |color| {
+                    let run = TextRun {
                         len: overlay_text.len(),
                         font: overlay_font.clone(),
-                        color: peak,
+                        color,
                         background_color: None,
                         underline: None,
                         strikethrough: None,
-                    }],
+                    };
+                    privacy::clear(vec![run], &hidden)
+                };
+                let probe = window.text_system().shape_line(
+                    overlay_text.clone(),
+                    font_size,
+                    &runs(peak),
                     None,
                 );
                 let text_width = f32::from(probe.width()).min(f32::from(bounds.size.width));
@@ -3522,14 +3531,7 @@ impl Render for ShimmerOverlayView {
                     let line = window.text_system().shape_line(
                         overlay_text.clone(),
                         font_size,
-                        &[TextRun {
-                            len: overlay_text.len(),
-                            font: overlay_font.clone(),
-                            color: motion::mix(base, peak, amount),
-                            background_color: None,
-                            underline: None,
-                            strikethrough: None,
-                        }],
+                        &runs(motion::mix(base, peak, amount)),
                         None,
                     );
                     strips.push((left, right, line));
@@ -3574,7 +3576,7 @@ fn shimmer_title(
     let Some(started_at) = shimmer_started else {
         // Keep the ordinary inherited hover color when the group is settled
         // (and when reduced motion turns the active shimmer off).
-        return text.into_any_element();
+        return SensitiveText::new(text).into_any_element();
     };
     // Keep the title as ONE normal text run. Splitting it per character copies
     // the gradient stops, but also splits shaping/kerning and makes the sweep
@@ -3593,7 +3595,7 @@ fn shimmer_title(
         .min_w_0()
         .flex_1()
         .overflow_hidden()
-        .child(text)
+        .child(SensitiveText::new(text))
         .child(overlay)
         .into_any_element()
 }
@@ -8357,7 +8359,12 @@ impl Transcript {
                     .text_size(px(TOOL_TEXT_SIZE))
                     .text_color(theme.text_faint)
                     .child(tr(cx, msg::chat::image_gallery_unavailable))
-                    .child(div().max_w_full().truncate().child(name)),
+                    .child(
+                        div()
+                            .max_w_full()
+                            .truncate()
+                            .child(SensitiveText::new(name)),
+                    ),
             }
         });
         div()
@@ -9150,7 +9157,7 @@ impl Transcript {
                         .text_size(crate::typography::ui_rems(12.))
                         .line_height(crate::typography::ui_rems(18.))
                         .text_color(theme.text_muted)
-                        .child(full),
+                        .child(SensitiveText::new(full)),
                 )
             })
             .into_any_element()
@@ -10267,7 +10274,7 @@ impl Transcript {
                             .text_center()
                             .text_size(px(12.0))
                             .text_color(theme.text)
-                            .child(SharedString::from(appshot.title().to_string())),
+                            .child(SensitiveText::new(appshot.title().to_string())),
                     );
                 if sending && (has_image || uploading.is_some()) {
                     card = card.child(
@@ -10517,7 +10524,11 @@ impl Transcript {
             .pt(px(4.0))
             .text_size(crate::typography::text_xs())
             .text_color(theme.text_muted)
-            .child(div().min_w_0().child(failed.said.clone()))
+            .child(
+                div()
+                    .min_w_0()
+                    .child(SensitiveText::new(failed.said.clone())),
+            )
             .children(actions)
     }
 
@@ -10639,7 +10650,7 @@ impl Transcript {
                             div()
                                 .text_size(crate::typography::text_xs())
                                 .text_color(theme.danger)
-                                .child(reason),
+                                .child(SensitiveText::new(reason)),
                         )
                         .child(retry)
                         .into_any_element(),
@@ -11154,7 +11165,7 @@ impl Transcript {
                             .id("intern-update")
                             .min_w_0()
                             .tip(attribution)
-                            .child(text.clone()),
+                            .child(SensitiveText::new(text.clone())),
                     )
                     .into_any_element()
             }
@@ -11607,7 +11618,7 @@ impl Transcript {
                     .gap(px(6.0))
                     .text_size(crate::typography::text_sm())
                     .text_color(theme.text_muted)
-                    .child(label.clone());
+                    .child(SensitiveText::new(label.clone()));
                 match open {
                     Some((thread, title)) => line
                         .role(gpui::Role::Link)
@@ -12990,6 +13001,7 @@ impl Transcript {
                                 &format!("{key}-call"),
                                 theme,
                                 diff_mode,
+                                cx,
                             ));
                     }
                     if let Some(images) = chip_images[ix].clone() {
@@ -13015,6 +13027,7 @@ impl Transcript {
                                     &format!("{key}-out"),
                                     theme,
                                     diff_mode,
+                                    cx,
                                 ));
                     }
                     if let Some(ChipAffordance { blob_ref, label }) = affordance {
@@ -13141,7 +13154,7 @@ impl Transcript {
 
 /// A sent message's text with its file-mention chips. The same recipe as the
 /// markdown renderer's inline code (`flat_text_element`): chip ranges shape in
-/// the mono font at the spectrum's `code_text`, [`StyledText`] supplies wrapped glyph
+/// the mono font at the spectrum's `code_text`, [`SensitiveText`] supplies wrapped glyph
 /// geometry through its layout handle, and a canvas paints the rounded
 /// `code_wash` *beneath* the glyphs — so chips wrap, clip, and scroll exactly
 /// like the text they decorate.
@@ -13274,7 +13287,7 @@ fn user_bubble_text(
     open_image: Rc<dyn Fn(&SharedString, &mut Window, &mut gpui::App)>,
 ) -> AnyElement {
     let runs = user_bubble_runs(&text, &mentions, theme);
-    let styled = StyledText::new(text.clone()).with_runs(runs);
+    let styled = SensitiveText::new(text.clone()).with_runs(runs);
     let layout = styled.layout().clone();
     let chip_layout = layout.clone();
     // A chip showing a status paints it over its icon well instead.
@@ -13288,7 +13301,7 @@ fn user_bubble_text(
         })
         .collect();
     let sel_key: std::sync::Arc<str> = format!("{row_id}:u").into();
-    let active_match = render::active_match_overlay(&layout);
+    let active_match = render::active_match_overlay(&styled);
     let sel_theme = theme.clone();
     let underlay = canvas(
         |bounds, window, _| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal),
@@ -13529,7 +13542,7 @@ fn user_file_pill(id: SharedString, name: &str, theme: &Theme) -> AnyElement {
             div()
                 .min_w_0()
                 .truncate()
-                .child(SharedString::from(user_chip_name(name))),
+                .child(SensitiveText::new(user_chip_name(name))),
         )
         .into_any_element()
 }
@@ -13597,7 +13610,7 @@ fn inline_image_link(
             inline_image_icon_path(&image.source),
             theme,
         ))
-        .child(inline_image_label(theme).child(label))
+        .child(inline_image_label(theme).child(SensitiveText::new(label)))
 }
 
 /// The file whose type picks an inline image's icon: the image itself, or a
@@ -13799,7 +13812,7 @@ fn error_chip(message: SharedString, theme: &Theme) -> AnyElement {
                 .flex_1()
                 .min_w_0()
                 .text_color(theme.text_muted)
-                .child(message),
+                .child(SensitiveText::new(message)),
         )
         .child(
             div()
@@ -14028,7 +14041,7 @@ fn thread_report_marker(
                 .min_w_0()
                 .truncate()
                 .text_color(theme.text)
-                .child(report.name.clone()),
+                .child(SensitiveText::new(report.name.clone())),
         )
         .child(div().flex_none().child(what));
     if report.thread.is_some() {
@@ -14084,7 +14097,7 @@ fn automation_saved_marker(
                 .min_w_0()
                 .truncate()
                 .text_color(theme.text)
-                .child(name.clone()),
+                .child(SensitiveText::new(name.clone())),
         );
     if !enabled {
         line = line.child(dot()).child(
@@ -14135,7 +14148,7 @@ fn fork_marker(source_title: SharedString, theme: &Theme) -> AnyElement {
                 .text_size(crate::typography::text_sm())
                 .font_weight(gpui::FontWeight::MEDIUM)
                 .text_color(theme.text_muted)
-                .child(source_title),
+                .child(SensitiveText::new(source_title)),
         )
         .into_any_element()
 }
@@ -14198,7 +14211,7 @@ fn input_chip(header: SharedString, resolved: bool, theme: &Theme) -> AnyElement
                         .flex_1()
                         .truncate()
                         .text_color(theme.text)
-                        .child(value),
+                        .child(SensitiveText::new(value)),
                 ),
         )
         .into_any_element()
@@ -14255,12 +14268,13 @@ fn detail_body(
     selection_key: &str,
     theme: &Theme,
     diff_mode: crate::changes::DiffMode,
+    cx: &gpui::App,
 ) -> AnyElement {
     let body = div().w_full().min_w_0().flex().flex_col().overflow_hidden();
     // Every line joins the transcript's selection, so paths, commands and
     // output can be drag-selected (across lines too) and copied. Lines clip
     // rather than ellipsize: selection maps the pointer onto the full text.
-    let selectable = |line_ix: usize, text: SharedString, runs: Vec<TextRun>| {
+    let selectable = |line_ix: usize, text: SensitiveText| {
         div()
             .w_full()
             .min_w_0()
@@ -14269,7 +14283,6 @@ fn detail_body(
             .child(render::selectable_text_element(
                 format!("{selection_key}-{line_ix}").into(),
                 text,
-                runs,
                 theme.selection,
             ))
     };
@@ -14301,6 +14314,7 @@ fn detail_body(
             .children(stats.iter().enumerate().map(|(stat_ix, stat)| {
                 let path = SharedString::from(stat.path.clone());
                 let runs = plain(&path, theme.text_faint);
+                let path = SensitiveText::new(path).with_runs(runs);
                 div()
                     .h(px(OUTPUT_LINE_HEIGHT))
                     .w_full()
@@ -14316,12 +14330,7 @@ fn detail_body(
                         .size(px(14.0))
                         .flex_none(),
                     )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex_1()
-                            .child(selectable(stat_ix, path, runs)),
-                    )
+                    .child(div().min_w_0().flex_1().child(selectable(stat_ix, path)))
                     .child(
                         div()
                             .flex_none()
@@ -14339,53 +14348,74 @@ fn detail_body(
         ToolDetail::Output {
             lines,
             truncated_by,
-        } => body
-            .py(px(6.0))
-            .font_family(theme.font_mono.clone())
-            .text_size(px(TOOL_TEXT_SIZE))
-            .children(lines.iter().enumerate().map(|(line_ix, line)| {
-                let row = div()
-                    .h(px(OUTPUT_LINE_HEIGHT))
-                    .w_full()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .text_color(theme.text_faint);
-                if line.is_empty() {
-                    return row;
-                }
-                row.child(selectable(
-                    line_ix,
-                    line.clone(),
-                    plain(line, theme.text_faint),
-                ))
-            }))
-            .when(*truncated_by > 0, |block| {
-                block.child(more_lines_row(*truncated_by, theme))
-            })
-            .into_any_element(),
+        } => {
+            let rows: Vec<_> = lines.iter().map(AsRef::as_ref).collect();
+            let hidden = privacy::hidden_in_rows(&rows, CALL_WRAP_COLS, cx);
+            body.py(px(6.0))
+                .font_family(theme.font_mono.clone())
+                .text_size(px(TOOL_TEXT_SIZE))
+                .children(
+                    lines
+                        .iter()
+                        .zip(hidden)
+                        .enumerate()
+                        .map(|(line_ix, (line, hidden))| {
+                            let row = div()
+                                .h(px(OUTPUT_LINE_HEIGHT))
+                                .w_full()
+                                .min_w_0()
+                                .flex()
+                                .items_center()
+                                .text_color(theme.text_faint);
+                            if line.is_empty() {
+                                return row;
+                            }
+                            let text = SensitiveText::new(line.clone())
+                                .with_runs(plain(line, theme.text_faint))
+                                .hiding(hidden);
+                            row.child(selectable(line_ix, text))
+                        }),
+                )
+                .when(*truncated_by > 0, |block| {
+                    block.child(more_lines_row(*truncated_by, theme))
+                })
+                .into_any_element()
+        }
         ToolDetail::Thought {
             lines,
             truncated_by,
-        } => body
-            .py(px(6.0))
-            .text_size(px(TOOL_TEXT_SIZE))
-            .children(lines.iter().enumerate().map(|(line_ix, line)| {
-                let row = div()
-                    .h(px(OUTPUT_LINE_HEIGHT))
-                    .w_full()
-                    .min_w_0()
-                    .flex()
-                    .items_center();
-                let Some((text, runs)) = thought_line_text(line, theme) else {
-                    return row; // blank separator row
-                };
-                row.child(selectable(line_ix, text, runs))
-            }))
-            .when(*truncated_by > 0, |block| {
-                block.child(more_lines_row(*truncated_by, theme))
-            })
-            .into_any_element(),
+        } => {
+            // `None` for a blank separator row.
+            let lines: Vec<_> = lines
+                .iter()
+                .map(|line| thought_line_text(line, theme))
+                .collect();
+            let rows: Vec<_> = lines
+                .iter()
+                .map(|line| line.as_ref().map_or("", |(text, _)| text.as_ref()))
+                .collect();
+            let hidden = privacy::hidden_in_rows(&rows, THOUGHT_WRAP_COLS, cx);
+            body.py(px(6.0))
+                .text_size(px(TOOL_TEXT_SIZE))
+                .children(lines.into_iter().zip(hidden).enumerate().map(
+                    |(line_ix, (line, hidden))| {
+                        div()
+                            .h(px(OUTPUT_LINE_HEIGHT))
+                            .w_full()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .children(line.map(|(text, runs)| {
+                                let text = SensitiveText::new(text).with_runs(runs);
+                                selectable(line_ix, text.hiding(hidden))
+                            }))
+                    },
+                ))
+                .when(*truncated_by > 0, |block| {
+                    block.child(more_lines_row(*truncated_by, theme))
+                })
+                .into_any_element()
+        }
     }
 }
 
@@ -14589,7 +14619,7 @@ fn chip_header_row(
                 div()
                     .min_w_0()
                     .truncate()
-                    .child(SharedString::from(file_badge_name(path).to_owned())),
+                    .child(SensitiveText::new(file_badge_name(path).to_owned())),
             )
             .when_some(pill_stats, |badge, (added, removed)| {
                 badge.child(diff_stats_label(added, removed, theme))
@@ -14628,7 +14658,7 @@ fn chip_header_row(
                 .font_family(theme.font_mono.clone())
                 .text_size(px(TOOL_TEXT_SIZE - 1.0))
                 .text_color(theme.text_muted)
-                .child(div().min_w_0().truncate().child(SharedString::from(detail)))
+                .child(div().min_w_0().truncate().child(SensitiveText::new(detail)))
                 .into_any_element(),
         )
     } else {
@@ -14639,7 +14669,7 @@ fn chip_header_row(
                 // A thought's teaser reads as an aside.
                 .when(tool.kind == ToolItemKind::Thought, |text| text.italic())
                 .text_color(theme.text_muted)
-                .child(SharedString::from(detail))
+                .child(SensitiveText::new(detail))
                 .map(|text| {
                     if hover_text {
                         text.id("tool-detail")
@@ -14967,7 +14997,7 @@ fn subagent_row_content(
                 .truncate()
                 .font_weight(gpui::FontWeight::MEDIUM)
                 .text_color(theme.text)
-                .child(title),
+                .child(SensitiveText::new(title)),
         )
         .child(
             div()

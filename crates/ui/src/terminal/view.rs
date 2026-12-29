@@ -11,10 +11,14 @@
 //!   non-default cells, one `ShapedLine` per row (same font whatever the
 //!   colors — paint never changes layout), and the cursor block.
 
+use std::ops::Range;
+
 use gpui::{
     App, Bounds, Entity, GlobalElementId, Hsla, LayoutId, Modifiers, PaintQuad, Pixels, ShapedLine,
     SharedString, Style, TextRun, Window, fill, font, outline, point, px, relative, size,
 };
+
+use zuse_viewport::privacy;
 
 use crate::theme::{Appearance, Theme, rgb_to_hsl};
 
@@ -426,6 +430,9 @@ pub struct TerminalPrepaint {
     /// it has to tint a cell's own background rather than replace it, and it
     /// must not wash out the text it is highlighting.
     sel_quads: Vec<PaintQuad>,
+    /// Hidden sensitive text, over which a block goes.
+    covers: Vec<Bounds<Pixels>>,
+    font_size: Pixels,
     /// Per row, the shaped segments and the grid COLUMN each one starts at.
     /// Not one line per row: see [`shape_row`].
     lines: Vec<std::sync::Arc<Vec<(usize, ShapedLine)>>>,
@@ -548,6 +555,8 @@ impl gpui::Element for TerminalElement {
             return TerminalPrepaint {
                 bg_quads: Vec::new(),
                 sel_quads: Vec::new(),
+                covers: Vec::new(),
+                font_size,
                 lines: Vec::new(),
                 cell_w,
                 line_h,
@@ -564,30 +573,21 @@ impl gpui::Element for TerminalElement {
         row_cache.rows.truncate(snapshot.lines.len());
         let mut bg_quads = Vec::new();
         let mut sel_quads = Vec::new();
+        let mut covers = Vec::new();
         let mut lines = Vec::with_capacity(snapshot.lines.len());
 
         for (row_ix, row) in snapshot.lines.iter().enumerate() {
             let y = origin.y + line_h * row_ix as f32;
-            // Selected runs, merged the same way background runs are: one quad
-            // per contiguous span instead of one per cell.
-            let mut sel_start: Option<usize> = None;
-            for col in 0..=row.len() {
-                let selected = row.get(col).is_some_and(|cell| cell.selected);
-                match (sel_start, selected) {
-                    (None, true) => sel_start = Some(col),
-                    (Some(start), false) => {
-                        sel_quads.push(fill(
-                            Bounds::new(
-                                point(origin.x + cell_w * start as f32, y),
-                                size(cell_w * (col - start) as f32, line_h),
-                            ),
-                            theme.terminal.selection,
-                        ));
-                        sel_start = None;
-                    }
-                    _ => {}
-                }
+            let span_bounds = |span: Range<usize>| {
+                Bounds::new(
+                    point(origin.x + cell_w * span.start as f32, y),
+                    size(cell_w * span.len() as f32, line_h),
+                )
+            };
+            for span in spans(row, |cell| cell.selected) {
+                sel_quads.push(fill(span_bounds(span), theme.terminal.selection));
             }
+            covers.extend(spans(row, |cell| cell.covered).into_iter().map(span_bounds));
             // Merge consecutive non-default background cells into quads.
             let mut run_start: Option<(usize, Hsla)> = None;
             for (col, color) in row
@@ -603,13 +603,7 @@ impl gpui::Element for TerminalElement {
                 match (&run_start, paint) {
                     (None, Some(color)) => run_start = Some((col, color)),
                     (Some((start, current)), next) if next != Some(*current) => {
-                        bg_quads.push(fill(
-                            Bounds::new(
-                                point(origin.x + cell_w * *start as f32, y),
-                                size(cell_w * (col - *start) as f32, line_h),
-                            ),
-                            *current,
-                        ));
+                        bg_quads.push(fill(span_bounds(*start..col), *current));
                         run_start = next.map(|color| (col, color));
                     }
                     _ => {}
@@ -657,6 +651,8 @@ impl gpui::Element for TerminalElement {
         TerminalPrepaint {
             bg_quads,
             sel_quads,
+            covers,
+            font_size,
             lines,
             cell_w,
             line_h,
@@ -700,11 +696,27 @@ impl gpui::Element for TerminalElement {
                     );
                 }
             }
+            for row in prepaint.covers.drain(..) {
+                privacy::cover(window, row, prepaint.font_size);
+            }
             if let Some(cursor) = prepaint.cursor.take() {
                 window.paint_quad(cursor);
             }
         });
     }
+}
+
+/// The columns of the cells for which `is` holds, with neighbours merged, so
+/// that each span takes one quad instead of one per cell.
+fn spans(row: &[CellSnapshot], is: impl Fn(&CellSnapshot) -> bool) -> Vec<Range<usize>> {
+    let mut end = 0;
+    row.chunk_by(|a, b| is(a) == is(b))
+        .filter_map(|cells| {
+            let start = end;
+            end += cells.len();
+            is(&cells[0]).then_some(start..end)
+        })
+        .collect()
 }
 
 /// Shape one grid row into COLUMN-PINNED segments.

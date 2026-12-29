@@ -28,6 +28,7 @@ use gpui::{
 
 use zuse_protocol::{TerminalEvent, TerminalSession};
 use zuse_rpc::methods;
+use zuse_viewport::privacy::SensitiveText;
 
 use crate::motion::{self, AnimationExt as _, TAB_SLIDE};
 use crate::popover::{MenuScrollbarMetrics, MenuScrollbarState, ScrollRailHost};
@@ -389,7 +390,11 @@ impl Render for TabGhost {
             .text_size(px(12.0))
             .text_color(theme.text)
             .opacity(0.85)
-            .child(div().truncate().child(self.title.clone()))
+            .child(
+                div()
+                    .truncate()
+                    .child(SensitiveText::new(self.title.clone())),
+            )
     }
 }
 
@@ -1573,8 +1578,12 @@ impl TerminalPanel {
     /// Snapshot for the paint element.
     pub fn active_grid_snapshot(&self, cx: &App) -> Option<GridSnapshot> {
         let tab = self.active_tab(cx)?;
+        let mut lines = tab.emulator.lines();
+        if zuse_viewport::privacy::is_hidden(cx) {
+            tab.emulator.cover_sensitive(&mut lines);
+        }
         Some(GridSnapshot {
-            lines: tab.emulator.lines(),
+            lines,
             cursor: tab.emulator.cursor(),
         })
     }
@@ -2120,7 +2129,13 @@ impl TerminalPanel {
                                     .size(px(16.0))
                                     .text_color(text_color.opacity(glyph_alpha)),
                             )
-                            .child(div().flex_1().min_w_0().truncate().child(title))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(SensitiveText::new(title)),
+                            )
                             .child(close_btn);
 
                         // Sliding transform while a sibling is dragged over: animate

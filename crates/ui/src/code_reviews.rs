@@ -10,6 +10,7 @@ use gpui::{
 use serde_json::{Value, json};
 use zuse_protocol::{AgentAccount, AgentAuthKind, HarnessId, code_review::*};
 use zuse_rpc::methods;
+use zuse_viewport::privacy::SensitiveText;
 
 /// Emitted when a run finishes and posts to GitHub, so the pane reloads the PR.
 pub struct ReviewPosted;
@@ -597,7 +598,7 @@ impl Render for PullRequestReview {
                                 } else {
                                     theme.text_faint
                                 })
-                                .child(line)
+                                .child(SensitiveText::new(line))
                         }),
                 )
         });
@@ -655,7 +656,7 @@ impl Render for PullRequestReview {
                                     div()
                                         .truncate()
                                         .text_color(theme.text)
-                                        .child(row.title.clone()),
+                                        .child(SensitiveText::new(row.title.clone())),
                                 ),
                         )
                         .child(
@@ -663,7 +664,7 @@ impl Render for PullRequestReview {
                                 .truncate()
                                 .text_size(crate::typography::text_xs())
                                 .text_color(theme.text_faint)
-                                .child(finding_location(row)),
+                                .child(SensitiveText::new(finding_location(row))),
                         )
                         .on_click(cx.listener(move |_, _, _, cx| {
                             cx.emit(OpenFinding {
@@ -689,11 +690,11 @@ impl Render for PullRequestReview {
                             div()
                                 .text_size(crate::typography::text_sm())
                                 .text_color(theme.text)
-                                .child(if title.is_empty() {
+                                .child(SensitiveText::new(if title.is_empty() {
                                     status_line(latest.as_ref(), self.head.as_deref())
                                 } else {
                                     title
-                                }),
+                                })),
                         )
                         .child(
                             div()
@@ -827,7 +828,7 @@ impl Render for PullRequestReview {
                     .cursor_pointer()
                     .hover(|style| style.bg(theme.glass_hover()))
                     .child(crate::icons::icon(icon).size(px(14.0)).text_color(tint))
-                    .child(div().truncate().child(text))
+                    .child(div().truncate().child(SensitiveText::new(text)))
             };
             let mut list = div()
                 .id("pr-review-menu")
@@ -939,18 +940,18 @@ impl Render for PullRequestReview {
                     .truncate()
                     .text_size(crate::typography::text_xs())
                     .text_color(theme.text_faint)
-                    .child(format!(
+                    .child(SensitiveText::new(format!(
                         "{} · {}",
                         backend_name(choice.0),
                         self.account_name(&choice)
-                    )),
+                    ))),
             )
             .children(error.map(|text| {
                 div()
                     .px(px(8.0))
                     .text_size(crate::typography::text_xs())
                     .text_color(theme.danger)
-                    .child(text)
+                    .child(SensitiveText::new(text))
             }))
     }
 }

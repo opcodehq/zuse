@@ -3,22 +3,17 @@
 //! - **Homebrew**: the cask declares `auto_updates`, so Zuse keeps updating
 //!   itself. `brew upgrade` compares the installed app's version and skips one
 //!   that is already current, so either may go first.
-//! - **winget**: `winget upgrade`. Zuse has no silent updater for a Setup
-//!   installation, and winget runs the same Setup without questions.
 //! - **AUR**: pacman owns the files, so only pacman may replace them.
 //!
-//! Homebrew and pacman are recognized by their own records, which keeps the
-//! answer right for packages someone else maintains. winget keeps none that
-//! can be read, so its manifest has Setup write a registry value
-//! (`dist/windows/zuse.iss`).
+//! Both are recognized by their own records, which keeps the answer right for
+//! packages someone else maintains. winget isn't here: it runs Zuse's Setup,
+//! so its copies update like any other that Setup installed.
 
-#[cfg(unix)]
 use std::path::Path;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PackageManager {
     Homebrew,
-    Winget,
     Aur,
 }
 
@@ -28,9 +23,6 @@ impl PackageManager {
         static DETECTED: std::sync::OnceLock<Option<PackageManager>> = std::sync::OnceLock::new();
         *DETECTED.get_or_init(|| {
             let exe = std::env::current_exe().ok()?;
-            #[cfg(windows)]
-            return super::windows::installed_by_winget(&exe).then_some(Self::Winget);
-            #[cfg(unix)]
             match std::env::consts::OS {
                 "macos" => ["/opt/homebrew/Caskroom/zuse", "/usr/local/Caskroom/zuse"]
                     .iter()
@@ -47,7 +39,6 @@ impl PackageManager {
     pub fn name(self) -> &'static str {
         match self {
             Self::Homebrew => "Homebrew",
-            Self::Winget => "winget",
             Self::Aur => "pacman",
         }
     }
@@ -64,7 +55,6 @@ impl PackageManager {
     pub fn command(self) -> Option<&'static str> {
         match self {
             Self::Homebrew => None,
-            Self::Winget => Some("winget upgrade OpcodeHQ.Zuse"),
             Self::Aur => Some("yay -Syu zuse-bin"),
         }
     }
@@ -72,7 +62,6 @@ impl PackageManager {
 
 /// Homebrew leaves a link to the installed app in the cask's directory, one
 /// per version: `Caskroom/zuse/<version>/Zuse.app`.
-#[cfg(unix)]
 fn in_caskroom(caskroom: &Path, exe: &Path) -> bool {
     let Ok(exe) = exe.canonicalize() else {
         return false;
@@ -87,7 +76,6 @@ fn in_caskroom(caskroom: &Path, exe: &Path) -> bool {
 
 /// pacman lists the files of each installed package, without the leading
 /// slash, in `<database>/<name>-<version>-<release>/files`.
-#[cfg(unix)]
 fn owned_by_pacman(database: &Path, exe: &Path) -> bool {
     let Some(file) = exe.to_str().map(|exe| exe.trim_start_matches('/')) else {
         return false;
@@ -112,13 +100,10 @@ mod tests {
 
     #[test]
     fn only_a_stable_release_has_a_package_manager_command() {
-        let command = PackageManager::Winget.command();
+        let command = PackageManager::Aur.command();
         assert!(command.is_some());
-        assert_eq!(PackageManager::Winget.update_command("0.31.0"), command);
-        assert_eq!(
-            PackageManager::Winget.update_command("0.31.0-preview.1"),
-            None
-        );
+        assert_eq!(PackageManager::Aur.update_command("0.31.0"), command);
+        assert_eq!(PackageManager::Aur.update_command("0.31.0-preview.1"), None);
         assert_eq!(PackageManager::Aur.update_command("not a version"), None);
         assert_eq!(PackageManager::Homebrew.update_command("0.31.0"), None);
     }

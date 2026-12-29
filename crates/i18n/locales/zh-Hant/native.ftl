@@ -1198,6 +1198,7 @@ native-shortcut_delete_line_end = 刪除至行尾
 native-shortcut_delete_word = 刪除前一個詞
 native-shortcut_stop_agent = 停止代理程式（按兩次）
 native-shortcut_show_shortcuts = 鍵盤快捷鍵
+native-shortcut_sensitive_text = 顯示或隱藏敏感文字
 native-shortcut_find_in_chat = 在聊天中尋找
 native-shortcut_model_picker = 開啟模型選擇器
 native-shortcut_reasoning = 切換推理強度
@@ -1461,6 +1462,15 @@ native-storage_measuring = 正在計算…
 
 # Context: Settings, Storage: the selected computer runs an older version.
 native-storage_outdated = 請更新這台電腦上的 Zuse 以檢視其儲存空間。
+
+# Context: Settings, General: switch that covers sensitive text on screen.
+native-hide_sensitive_text = 隱藏敏感文字
+
+# Context: Settings, General: under that switch.
+native-hide_sensitive_text_detail = 在分享或錄製螢幕時遮住金鑰、密碼、電子郵件和 IP 位址以及金額。複製和傳送仍使用真實文字。
+
+# Context: tooltip of the button in the window's corner while that switch is on. It turns the switch off.
+native-show_sensitive_text = 顯示敏感文字
 
 native-keep_awake_group = 睡眠
 

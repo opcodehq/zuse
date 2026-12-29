@@ -123,6 +123,7 @@ impl Shell {
                     | Command::OpenChatSwitcher
                     | Command::SearchFiles
                     | Command::ShowShortcuts
+                    | Command::ToggleSensitiveText
             )
         {
             return;
@@ -309,6 +310,7 @@ impl Shell {
                     .update(cx, |composer, cx| composer.toggle_plan_mode(cx));
             }
             Command::ShowShortcuts => self.toggle_shortcuts_panel(cx),
+            Command::ToggleSensitiveText => crate::sensitive_text::toggle(cx),
             Command::FindInChat => {
                 if matches!(self.route, Route::Chat) {
                     self.shortcut_conversation(window, cx)
