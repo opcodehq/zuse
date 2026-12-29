@@ -98,6 +98,8 @@ const FORMATS: &[Format] = &[
     own("AQ.Ab"),
     own("ya29."),
     own("GOCSPX-"),
+    // A 1Password service account.
+    own("ops_eyJ"),
     // Stripe.
     shared("sk_live_", alphanumeric, 10),
     shared("sk_test_", alphanumeric, 10),
@@ -175,7 +177,9 @@ fn bearer(line: &str, at: usize) -> Option<Range<usize>> {
     }
     let start = at + SCHEME.len();
     let value = &line[start..end_behind_scheme(line, start)];
-    // "Bearer authentication" and "Bearer YOUR_API_KEY" name no credential.
-    let credential = value.len() >= 8 && value.bytes().any(|byte| byte.is_ascii_digit());
+    // "Bearer authentication" and "Bearer YOUR_API_KEY" name no credential, and
+    // "Bearer op://vault/item/field" says where one is.
+    let digit = value.bytes().any(|byte| byte.is_ascii_digit());
+    let credential = value.len() >= 8 && digit && !value.contains("://");
     credential.then_some(start..start + value.len())
 }

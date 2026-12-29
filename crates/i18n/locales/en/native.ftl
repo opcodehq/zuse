@@ -1113,6 +1113,9 @@ native-hide_sensitive_text_detail = Cover keys, passwords, email and IP addresse
 # Context: tooltip of the button in the window's corner while that switch is on. It turns the switch off.
 native-show_sensitive_text = Show sensitive text
 
+# Context: in the middle of a window that is covered as a whole while that switch is on, above the button that turns the switch off.
+native-window_covered = This window is covered while sensitive text is hidden.
+
 # Context: Settings, General: heading of the keep awake setting, about the computer going to sleep.
 native-keep_awake_group = Sleep
 
@@ -1152,3 +1155,51 @@ native-keep_awake_no_login_session = Not available here. Linux offers it only in
 
 # Context: Settings: under "Keep this computer awake".
 native-keep_awake_unsupported = Not available here. This computer's system doesn't offer it.
+
+# Context: Chat, an MCP server's view: button that agrees to what an MCP server's view asks.
+native-mcp_app_allow = Allow
+
+# Context: Chat, an MCP server's view: button that agrees, and to the same tool again while this view is open.
+native-mcp_app_always = Always allow here
+
+# Context: Chat, an MCP server's view: button that refuses what an MCP server's view asks.
+native-mcp_app_deny = Don't allow
+
+# Context: Chat, an MCP server's view: question above the tool's arguments. $tool is the tool's name, $server the MCP server's.
+native-mcp_app_run_tool = Let this view run “{ $tool }” on { $server }?
+
+# Context: Chat, an MCP server's view: question above a web address.
+native-mcp_app_open_link = Open this link?
+
+# Context: Chat, an MCP server's view: question above the message. $server is the MCP server's name.
+native-mcp_app_send_message = Send this message from { $server } to the chat?
+
+# Context: Chat, an MCP server's view: question above a file name.
+native-mcp_app_save_file = Save this file?
+
+# Context: Chat, an MCP server's view: button.
+native-mcp_app_full_screen = Full screen
+
+# Context: Chat, an MCP server's view: button.
+native-mcp_app_exit_full_screen = Exit full screen
+
+# Context: Chat, an MCP server's view: chip: the view can no longer reach its server.
+native-mcp_app_ended = Not live
+
+# Context: Chat, an MCP server's view: tooltip of the chip.
+native-mcp_app_ended_detail = The agent's session has ended. This is the last result.
+
+# Context: Chat, an MCP server's view: in place of the view.
+native-mcp_app_loading = Loading view…
+
+# Context: Chat, an MCP server's view: in place of the view.
+native-mcp_app_waiting = Waiting for the connection…
+
+# Context: Chat, an MCP server's view: in place of the view, when the tool had no plain result.
+native-mcp_app_failed = This view couldn't be shown.
+
+# Context: Chat, an MCP server's view: above the tool's plain result.
+native-mcp_app_failed_result = This view couldn't be shown. Here is the tool's result.
+
+# Context: Chat, an MCP server's view: button that loads the view again.
+native-mcp_app_retry = Try again

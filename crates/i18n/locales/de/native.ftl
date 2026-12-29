@@ -1473,6 +1473,9 @@ native-hide_sensitive_text_detail = Verdeckt Schlüssel, Passwörter, E-Mail- un
 # Context: tooltip of the button in the window's corner while that switch is on. It turns the switch off.
 native-show_sensitive_text = Vertraulichen Text anzeigen
 
+# Context: in the middle of a window that is covered as a whole while that switch is on, above the button that turns the switch off.
+native-window_covered = Dieses Fenster ist verdeckt, solange vertraulicher Text verborgen ist.
+
 native-keep_awake_group = Ruhezustand
 
 native-keep_awake = Diesen Computer wach halten
@@ -1500,3 +1503,51 @@ native-keep_awake_on_battery = Ein Chat arbeitet, aber dieser Computer läuft im
 native-keep_awake_no_login_session = Hier nicht verfügbar. Linux bietet dies nur in einer Anmeldesitzung an, und Zuse läuft ohne eine.
 
 native-keep_awake_unsupported = Hier nicht verfügbar. Das System dieses Computers bietet es nicht an.
+
+# Context: Chat, an MCP server's view: button that agrees to what an MCP server's view asks.
+native-mcp_app_allow = Erlauben
+
+# Context: Chat, an MCP server's view: button that agrees, and to the same tool again while this view is open.
+native-mcp_app_always = Hier immer erlauben
+
+# Context: Chat, an MCP server's view: button that refuses what an MCP server's view asks.
+native-mcp_app_deny = Nicht erlauben
+
+# Context: Chat, an MCP server's view: question above the tool's arguments. $tool is the tool's name, $server the MCP server's.
+native-mcp_app_run_tool = Darf diese Ansicht „{ $tool }“ auf { $server } ausführen?
+
+# Context: Chat, an MCP server's view: question above a web address.
+native-mcp_app_open_link = Diesen Link öffnen?
+
+# Context: Chat, an MCP server's view: question above the message. $server is the MCP server's name.
+native-mcp_app_send_message = Diese Nachricht von { $server } an den Chat senden?
+
+# Context: Chat, an MCP server's view: question above a file name.
+native-mcp_app_save_file = Diese Datei speichern?
+
+# Context: Chat, an MCP server's view: button.
+native-mcp_app_full_screen = Vollbild
+
+# Context: Chat, an MCP server's view: button.
+native-mcp_app_exit_full_screen = Vollbild beenden
+
+# Context: Chat, an MCP server's view: chip: the view can no longer reach its server.
+native-mcp_app_ended = Nicht live
+
+# Context: Chat, an MCP server's view: tooltip of the chip.
+native-mcp_app_ended_detail = Die Sitzung des Agenten ist beendet. Dies ist das letzte Ergebnis.
+
+# Context: Chat, an MCP server's view: in place of the view.
+native-mcp_app_loading = Ansicht wird geladen…
+
+# Context: Chat, an MCP server's view: in place of the view.
+native-mcp_app_waiting = Warten auf die Verbindung…
+
+# Context: Chat, an MCP server's view: in place of the view, when the tool had no plain result.
+native-mcp_app_failed = Diese Ansicht konnte nicht angezeigt werden.
+
+# Context: Chat, an MCP server's view: above the tool's plain result.
+native-mcp_app_failed_result = Diese Ansicht konnte nicht angezeigt werden. Hier ist das Ergebnis des Tools.
+
+# Context: Chat, an MCP server's view: button that loads the view again.
+native-mcp_app_retry = Erneut versuchen

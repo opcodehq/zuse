@@ -55,7 +55,7 @@ fn heading(title: impl Into<SharedString>, note: impl Into<SharedString>) -> Div
                 .line_height(px(26.))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(look::text())
-                .child(title.into()),
+                .child(SensitiveText::new(title)),
         )
         .child(look::note(note))
 }

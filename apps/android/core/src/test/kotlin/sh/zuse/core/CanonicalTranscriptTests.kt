@@ -52,6 +52,15 @@ class CanonicalTranscriptTests {
     }
 
     @Test
+    fun `an MCP server's view leaves its tool call and no empty row`() {
+        val fold = CanonicalTranscript()
+        val tool = obj("id" to "t".json(), "kind" to "tool".json(), "call" to obj("kind" to "mcp".json()))
+        val view = obj("id" to "v".json(), "kind" to "mcpApp".json(), "toolId" to "t".json())
+        fold.apply(obj("reset" to JsonArray(listOf(obj("id" to "a".json(), "role" to "assistant".json(), "parts" to JsonArray(listOf(tool, view)))))))
+        assertEquals(1, fold.messages("chat").size)
+    }
+
+    @Test
     fun `invalid delta does not corrupt last accepted state`() {
         val fold = CanonicalTranscript()
         assertFailsWith<IllegalArgumentException> { fold.apply(obj("count" to 0.json())) }

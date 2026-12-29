@@ -1472,6 +1472,9 @@ native-hide_sensitive_text_detail = 画面を共有または録画している�
 # Context: tooltip of the button in the window's corner while that switch is on. It turns the switch off.
 native-show_sensitive_text = 機密テキストを表示
 
+# Context: in the middle of a window that is covered as a whole while that switch is on, above the button that turns the switch off.
+native-window_covered = 機密テキストを隠している間、このウィンドウは覆われます。
+
 native-keep_awake_group = スリープ
 
 native-keep_awake = このコンピューターをスリープさせない
@@ -1498,3 +1501,51 @@ native-keep_awake_on_battery = チャットが作業中ですが、このコン�
 native-keep_awake_no_login_session = ここでは使えません。Linux ではログインセッション内でのみ使えますが、Zuse はセッションなしで動作しています。
 
 native-keep_awake_unsupported = ここでは使えません。このコンピューターのシステムは対応していません。
+
+# Context: Chat, an MCP server's view: button that agrees to what an MCP server's view asks.
+native-mcp_app_allow = 許可
+
+# Context: Chat, an MCP server's view: button that agrees, and to the same tool again while this view is open.
+native-mcp_app_always = ここでは常に許可
+
+# Context: Chat, an MCP server's view: button that refuses what an MCP server's view asks.
+native-mcp_app_deny = 許可しない
+
+# Context: Chat, an MCP server's view: question above the tool's arguments. $tool is the tool's name, $server the MCP server's.
+native-mcp_app_run_tool = このビューが { $server } の「{ $tool }」を実行することを許可しますか？
+
+# Context: Chat, an MCP server's view: question above a web address.
+native-mcp_app_open_link = このリンクを開きますか？
+
+# Context: Chat, an MCP server's view: question above the message. $server is the MCP server's name.
+native-mcp_app_send_message = { $server } からのこのメッセージをチャットに送信しますか？
+
+# Context: Chat, an MCP server's view: question above a file name.
+native-mcp_app_save_file = このファイルを保存しますか？
+
+# Context: Chat, an MCP server's view: button.
+native-mcp_app_full_screen = 全画面表示
+
+# Context: Chat, an MCP server's view: button.
+native-mcp_app_exit_full_screen = 全画面表示を終了
+
+# Context: Chat, an MCP server's view: chip: the view can no longer reach its server.
+native-mcp_app_ended = オフライン
+
+# Context: Chat, an MCP server's view: tooltip of the chip.
+native-mcp_app_ended_detail = エージェントのセッションは終了しました。これは最後の結果です。
+
+# Context: Chat, an MCP server's view: in place of the view.
+native-mcp_app_loading = ビューを読み込み中…
+
+# Context: Chat, an MCP server's view: in place of the view.
+native-mcp_app_waiting = 接続を待っています…
+
+# Context: Chat, an MCP server's view: in place of the view, when the tool had no plain result.
+native-mcp_app_failed = このビューを表示できませんでした。
+
+# Context: Chat, an MCP server's view: above the tool's plain result.
+native-mcp_app_failed_result = このビューを表示できませんでした。ツールの結果を表示します。
+
+# Context: Chat, an MCP server's view: button that loads the view again.
+native-mcp_app_retry = 再試行

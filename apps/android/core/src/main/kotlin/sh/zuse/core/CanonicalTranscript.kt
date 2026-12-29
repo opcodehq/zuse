@@ -46,7 +46,8 @@ class CanonicalTranscript {
                 entry.array("parts").mapNotNull { part ->
                     val kind = part.text("kind") ?: return@mapNotNull null
                     // Questions show as cards, and where a message came from is not text.
-                    if (kind == "input" || kind == "messageSource") return@mapNotNull null
+                    // An MCP server's own view needs the desktop or web app; its tool call shows the plain result.
+                    if (kind == "input" || kind == "messageSource" || kind == "mcpApp") return@mapNotNull null
                     // Dispatch metadata only matters when the agent changed.
                     if (
                         kind == "agentContext" &&
