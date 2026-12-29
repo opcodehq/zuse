@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use axum::{
     Json, Router,
     body::{Body, to_bytes},
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{Request, StatusCode},
     routing::get,
 };
@@ -163,6 +163,32 @@ struct Fixture {
     subscriptions: Mutex<HashMap<String, Value>>,
     reads: AtomicUsize,
     ended: AtomicUsize,
+    /// The invoice each payment intent paid.
+    invoices: Mutex<HashMap<String, Value>>,
+}
+/// `ch_<name>` was paid by `pi_<name>`; a `part` one is refunded in part.
+async fn charge(Path(id): Path<String>) -> Json<Value> {
+    let name = id.strip_prefix("ch_").unwrap();
+    Json(
+        json!({"id":id,"refunded":!name.starts_with("part"),"payment_intent":format!("pi_{name}")}),
+    )
+}
+async fn invoice_payments(
+    State(f): State<Arc<Fixture>>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Json<Value> {
+    assert_eq!(query["payment[type]"], "payment_intent");
+    let invoices = f.invoices.lock().unwrap();
+    let invoice = invoices.get(&query["payment[payment_intent]"]);
+    let data: Vec<_> = invoice
+        .iter()
+        .map(|invoice| json!({"status":"paid","invoice":invoice}))
+        .collect();
+    Json(json!({"data":data}))
+}
+/// The sessions of a payment: none is a prepaid credit purchase.
+async fn no_sessions() -> Json<Value> {
+    Json(json!({"data":[],"has_more":false}))
 }
 /// Ends a subscription the way Stripe does: at once, its period unchanged.
 async fn end_subscription(State(f): State<Arc<Fixture>>, Path(id): Path<String>) -> Json<Value> {
@@ -290,6 +316,7 @@ async fn signed_provider_delivery_preserves_subscriptions_periods_and_money() {
         )])),
         reads: AtomicUsize::new(0),
         ended: AtomicUsize::new(0),
+        invoices: Mutex::new(HashMap::new()),
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}/", listener.local_addr().unwrap());
@@ -301,6 +328,9 @@ async fn signed_provider_delivery_preserves_subscriptions_periods_and_money() {
                     "/subscriptions/{id}",
                     get(subscription).delete(end_subscription),
                 )
+                .route("/charges/{id}", get(charge))
+                .route("/invoice_payments", get(invoice_payments))
+                .route("/checkout/sessions", get(no_sessions))
                 .with_state(fixture.clone()),
         )
         .into_future(),
@@ -526,6 +556,56 @@ async fn signed_provider_delivery_preserves_subscriptions_periods_and_money() {
         assert_eq!(fixture.ended.load(Ordering::SeqCst), 1);
         let paid: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM api_entitlements WHERE provider_subscription_id='sub-unpaid' AND (status<>'ended' OR paid_through>$1)) OR EXISTS(SELECT 1 FROM api_cloud_billing_periods WHERE provider_subscription_id='sub-unpaid' AND (status<>'ended' OR period_end>$1))").bind(chrono::Utc::now().timestamp_millis()).fetch_one(&pool).await.unwrap();
         assert!(!paid, "{id} left a month nobody paid for");
+    }
+    // 2026-12-29: a refund changed nothing: the refunded customer kept Cloud
+    // to the end of the month. The current month's whole payment going back
+    // ends it now and for good. Part of it, an earlier month's payment and a
+    // plan change's part of a month end nothing.
+    let month = now - 7000;
+    fixture.subscriptions.lock().unwrap().insert(
+        "sub-refunded".into(),
+        stripe_subscription("sub-refunded", "active", month, month + 30 * 86400000),
+    );
+    let invoice = |start: i64, proration: bool| {
+        json!({"parent":{"subscription_details":{"subscription":"sub-refunded"}},
+            "lines":{"data":[{"period":{"start":start/1000},
+                "parent":{"subscription_item_details":{"proration":proration}}}]}})
+    };
+    fixture.invoices.lock().unwrap().extend([
+        ("pi_part".to_owned(), invoice(month, false)),
+        (
+            "pi_earlier".to_owned(),
+            invoice(month - 30 * 86400000, false),
+        ),
+        ("pi_change".to_owned(), invoice(month, true)),
+        ("pi_month".to_owned(), invoice(month, false)),
+    ]);
+    let refund = |id: &str, charge: &str| json!({"id":id,"type":"charge.refunded","data":{"object":{"id":charge}}});
+    let usable = "SELECT (EXISTS(SELECT 1 FROM api_entitlements WHERE provider_subscription_id='sub-refunded' AND paid_through>$1) OR EXISTS(SELECT 1 FROM api_cloud_billing_periods WHERE provider_subscription_id='sub-refunded' AND status<>'ended' AND period_end>$1))";
+    let ends = fixture.ended.load(Ordering::SeqCst);
+    for (body, left) in [
+        (event("paid", "sub-refunded"), true),
+        (refund("refund-part", "ch_part"), true),
+        (refund("refund-earlier", "ch_earlier"), true),
+        (refund("refund-change", "ch_change"), true),
+        (refund("refund-credit", "ch_credit"), true),
+        (refund("refund-month", "ch_month"), false),
+        (event("refunded-ended", "sub-refunded"), false),
+        (refund("refund-month-again", "ch_month"), false),
+    ] {
+        let (status, answer) = deliver(&app, "stripe", body.clone(), now).await;
+        assert_eq!(status, StatusCode::OK, "{body} {answer}");
+        let usable: bool = sqlx::query_scalar(usable)
+            .bind(chrono::Utc::now().timestamp_millis())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(usable, left, "{body}");
+        assert_eq!(
+            fixture.ended.load(Ordering::SeqCst),
+            ends + usize::from(!left),
+            "{body}"
+        );
     }
     // Lost ownership cannot consume a delivery or rewrite the retained subscription.
     sqlx::query(

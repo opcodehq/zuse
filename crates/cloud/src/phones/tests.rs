@@ -150,6 +150,7 @@ async fn fixture() -> Fixture {
             card_fingerprint: Some(format!("fp-{owner}")),
             canceling: false,
             unpaid_start: false,
+            refunded: false,
         };
         let mut tx = pool.begin().await.unwrap();
         control

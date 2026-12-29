@@ -5,3 +5,4 @@
 ### Fixed
 
 - If an early payment for Cloud is declined, your first week stays on. If you cancel before the first month was ever paid, it is not collected later.
+- A full refund of the current month ends Cloud right away, and the plan doesn't renew.

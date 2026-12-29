@@ -291,6 +291,10 @@ async fn prepaid_credit_funding_refunds_disputes_and_legacy_receipts() {
                 .route("/checkout/sessions", post(checkout).get(sessions))
                 .route("/checkout/sessions/{id}", get(purchase))
                 .route("/charges/{id}", get(charge))
+                .route(
+                    "/invoice_payments",
+                    get(|| async { Json(json!({"data":[]})) }),
+                )
                 .route("/refunds", get(refunds))
                 .route(
                     "/customers/cus_original/balance_transactions",

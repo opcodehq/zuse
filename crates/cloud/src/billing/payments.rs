@@ -4,7 +4,7 @@ mod checkout;
 mod credits;
 mod meter;
 mod plan_start;
-pub use credits::{CreditDispute, CreditEvent, CreditPurchase};
+pub use credits::{CreditDispute, CreditEvent, CreditPurchase, RefundedPlan};
 pub mod events;
 use crate::{error::ApiError, store::Store};
 use async_trait::async_trait;
@@ -150,6 +150,15 @@ pub trait PortalProvider: Send + Sync {
     /// stops the provider from collecting it later.
     async fn drop_unpaid_start(&self, _sub: &Subscription) -> Result<(), ApiError> {
         Err(unavailable())
+    }
+    /// Ends the subscription now: nothing more is collected for it.
+    async fn end_subscription(&self, _id: &str) -> Result<(), ApiError> {
+        Err(unavailable())
+    }
+    /// The plan `event`'s charge paid for, once that charge is refunded in
+    /// full. `None` for a partial refund and for any other charge.
+    async fn refunded_plan(&self, _event: &CreditEvent) -> Result<Option<RefundedPlan>, ApiError> {
+        Ok(None)
     }
 }
 #[derive(Clone)]
@@ -564,14 +573,21 @@ impl PortalProvider for StripePortal {
             .await?;
         } else {
             // Ending it now stops Stripe's retries of the open invoice.
-            ProviderHttp::json(
-                self.http
-                    .request(reqwest::Method::DELETE, &["subscriptions", &sub.id])?
-                    .form(&[("invoice_now", "false"), ("prorate", "false")]),
-            )
-            .await?;
+            self.end_subscription(&sub.id).await?;
         }
         Ok(())
+    }
+    async fn end_subscription(&self, id: &str) -> Result<(), ApiError> {
+        ProviderHttp::json(
+            self.http
+                .request(reqwest::Method::DELETE, &["subscriptions", id])?
+                .form(&[("invoice_now", "false"), ("prorate", "false")]),
+        )
+        .await?;
+        Ok(())
+    }
+    async fn refunded_plan(&self, event: &CreditEvent) -> Result<Option<RefundedPlan>, ApiError> {
+        self.refunded_plan_of(event).await
     }
     async fn verify_customer(&self, owner: &str, id: &str) -> Result<(), ApiError> {
         let value = ProviderHttp::json(

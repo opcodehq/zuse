@@ -48,6 +48,8 @@ pub struct Subscription {
     pub canceling: bool,
     /// The plan's first month was charged and the payment didn't go through.
     pub unpaid_start: bool,
+    /// The payment for its current period was refunded in full.
+    pub refunded: bool,
 }
 /// The first month starts within this many seconds of the first week's end.
 const START_SLACK: u64 = 60;
@@ -324,6 +326,7 @@ impl EventConfig {
                     .is_some_and(|end| end.abs_diff(start / 1000) <= START_SLACK),
                 _ => false,
             },
+            refunded: false,
         };
         sub.validate()?;
         Ok(sub)
@@ -380,6 +383,7 @@ impl EventConfig {
             card_fingerprint: None,
             canceling: v["cancel_at_period_end"] == true,
             unpaid_start: false,
+            refunded: false,
         };
         sub.validate()?;
         Ok(sub)
@@ -409,20 +413,27 @@ impl EventConfig {
 }
 impl Subscription {
     /// The subscription with only the time that was paid for. One that ends
-    /// while its period was unpaid ends now, not at the period's end; `known`
-    /// is the entitlement's status, period start and end as stored.
-    fn settled(&self, known: Option<(&str, Option<i64>, Option<i64>)>, now: i64) -> Self {
+    /// while its period was unpaid, or whose payment was refunded, ends now,
+    /// not at the period's end, and stays ended then; `known` is the
+    /// entitlement's status, period start and end as stored.
+    pub(super) fn settled(
+        &self,
+        known: Option<(&str, Option<i64>, Option<i64>)>,
+        now: i64,
+    ) -> Self {
         let mut sub = self.clone();
-        if let Some((status, Some(start), end)) = known {
-            if self.status == "ended" && start == self.period_start {
-                sub.paid_through = match status {
-                    "grace" => now,
-                    "ended" => end.unwrap_or(self.paid_through).min(self.paid_through),
-                    _ => self.paid_through,
-                }
-                .max(self.period_start + 1);
-            }
+        if self.status != "ended" {
+            return sub;
         }
+        let mut end = match known {
+            Some(("grace", Some(start), _)) if start == self.period_start => now,
+            Some(("ended", Some(start), Some(end))) if start == self.period_start => end,
+            _ => self.paid_through,
+        };
+        if self.refunded {
+            end = end.min(now);
+        }
+        sub.paid_through = end.min(self.paid_through).max(self.period_start + 1);
         sub
     }
     /// When the entitlement ends: now for a subscription that has ended, the
@@ -480,14 +491,18 @@ impl BillingControl {
         let Some(event) = provider.verify_event(headers, body, now)? else {
             return Ok(json!({"ok":true,"ignored":true}));
         };
-        let (event_id, subscription_id) = match event {
+        let (event_id, subscription_id, refunded) = match event {
             PaymentEvent::Prepaid(event) => {
-                return self.process_credit(provider.as_ref(), &event, now).await;
+                let plan = provider.refunded_plan(&event).await?;
+                let Some(plan) = plan else {
+                    return self.process_credit(provider.as_ref(), &event, now).await;
+                };
+                (event.event_id, plan.subscription_id, plan.periods)
             }
             PaymentEvent::Subscription {
                 event_id,
                 subscription_id,
-            } => (event_id, subscription_id),
+            } => (event_id, subscription_id, Vec::new()),
         };
         if event_id.is_empty()
             || event_id.len() > 1024
@@ -523,6 +538,16 @@ impl BillingControl {
             // collected later. A delivery that fails here is sent again.
             provider.drop_unpaid_start(&sub).await?;
             sub = provider.subscription(&subscription_id).await?;
+        }
+        if refunded.contains(&sub.period_start) {
+            // The money for the time that runs now went back, so that time is
+            // over and nothing renews. An earlier period's refund changes
+            // nothing. A delivery that fails here is sent again.
+            if sub.status != "ended" {
+                provider.end_subscription(&sub.id).await?;
+                sub = provider.subscription(&subscription_id).await?;
+            }
+            sub.refunded = true;
         }
         let mut tx = self.pool.begin().await?;
         crate::access_policy::claim_rust_owner(

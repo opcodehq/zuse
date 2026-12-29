@@ -251,7 +251,7 @@ async fn current_plans(
     owner: &str,
     offers: &[&str],
 ) -> Result<Vec<sqlx::postgres::PgRow>, ApiError> {
-    Ok(sqlx::query("SELECT entitlement_id,provider,provider_subscription_id,status,paid_through,offer_id,xmin::text AS version FROM api_entitlements WHERE account_id=$1 AND offer_id=ANY($2) AND status<>'ended' ORDER BY entitlement_id FOR UPDATE").bind(owner).bind(offers).fetch_all(&mut **tx).await?)
+    Ok(sqlx::query("SELECT entitlement_id,provider,provider_subscription_id,status,period_start,paid_through,offer_id,xmin::text AS version FROM api_entitlements WHERE account_id=$1 AND offer_id=ANY($2) AND status<>'ended' ORDER BY entitlement_id FOR UPDATE").bind(owner).bind(offers).fetch_all(&mut **tx).await?)
 }
 fn same_plans(
     before: &[sqlx::postgres::PgRow],
@@ -397,6 +397,16 @@ impl BillingControl {
                     }
                 }
                 let entitlement: String = row.try_get("entitlement_id")?;
+                // A month that was refunded or never paid for stays over.
+                let known: String = row.try_get("status")?;
+                let sub = sub.settled(
+                    Some((
+                        known.as_str(),
+                        row.try_get("period_start")?,
+                        row.try_get("paid_through")?,
+                    )),
+                    now,
+                );
                 let kind = if boundless {
                     plans::BOUNDLESS_ADDON_KIND
                 } else {
@@ -741,6 +751,7 @@ mod unlimited_tests {
             card_fingerprint: None,
             canceling,
             unpaid_start: false,
+            refunded: false,
         };
         let addon = plans::BOUNDLESS_ADDON_KIND;
         assert_eq!(sub("active", true).ended_at(addon, NOW), Some(2_000));
