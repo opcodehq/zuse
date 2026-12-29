@@ -677,6 +677,18 @@ fn redact_permission_display(
                 *summary = filter.mask(summary);
             }
         }
+        // An answer has to match its option word for word, so a choice that
+        // names a secret is dropped, not masked.
+        let options = &mut question.options;
+        prompt.choices.retain(|choice| {
+            let shown = filter.mask(&choice.label) == choice.label;
+            if !shown {
+                options.retain(|option| {
+                    option != &choice.chat_label && option != &choice.project_label
+                });
+            }
+            shown
+        });
     }
 }
 
@@ -2262,6 +2274,10 @@ impl SessionsEngine {
                 )
                 .map_err(|error| EngineError::Other(error.to_string()))?;
         }
+        // Full access is one setting. Whoever built this request (a queue, an
+        // automation, another chat) may not have carried the flag along, and
+        // the agent would then ask for everything.
+        request.auto_approve = request.sandbox == zuse_protocol::SandboxLevel::DangerFullAccess;
         if let Some(stamp) = self.inner.request_stamp.get() {
             stamp(chat_id, harness_id, &mut request);
         }
@@ -3605,6 +3621,54 @@ impl SessionsEngine {
         Ok(true)
     }
 
+    /// A rule was just saved for `project`: answer the approvals that already
+    /// wait on what it covers, in every chat it applies to.
+    pub(crate) fn answer_covered_prompts(&self, project: &str) {
+        let waiting: Vec<_> = lock(&self.inner.runs)
+            .iter()
+            .flat_map(|(chat, run)| {
+                lock(&run.pending_inputs)
+                    .iter()
+                    .filter(|(_, input)| {
+                        !input.questions.is_empty()
+                            && input.questions.iter().all(|q| q.approval.is_some())
+                    })
+                    .map(|(id, input)| (chat.clone(), id.clone(), input.questions.clone()))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let rules = self.permission_rules();
+        for (chat, request_id, questions) in waiting {
+            let Some((owner, _, mode)) = self.permission_context(&chat, None) else {
+                continue;
+            };
+            let covered = owner == project
+                && questions
+                    .iter()
+                    .filter_map(|q| q.approval.as_ref())
+                    .all(|approval| {
+                        rules
+                            .covers(project, &chat, mode, approval)
+                            .unwrap_or(false)
+                    });
+            if !covered {
+                continue;
+            }
+            let answers = questions
+                .iter()
+                .filter_map(|question| {
+                    Some(UserInputAnswer {
+                        question_id: question.id.clone(),
+                        labels: vec![question.approval.as_ref()?.allow_label.clone()],
+                    })
+                })
+                .collect();
+            if let Err(err) = self.respond_input(&chat, &request_id, answers) {
+                tracing::warn!(%chat, error = %err, "covered approval could not be answered");
+            }
+        }
+    }
+
     /// Close the questions a run waits on, for a message a person sent into it
     /// instead of an answer. The agent reads a message only at its next step,
     /// which an open question holds back. One that opens before the message is
@@ -3790,7 +3854,7 @@ impl SessionsEngine {
                 let request = checkpoint
                     .map(|checkpoint| checkpoint.request)
                     .or_else(|| sessions.last_request(&chat_id))
-                    .or_else(|| host.continuation_request_from_chat_row(&chat_id, &prompt_text))
+                    .or_else(|| host.request_from_chat_row(&chat_id, &prompt_text))
                     // Last resort: the journal's own cwd (zuse's draft config)
                     // — a crash can predate the debounced workspace-row write.
                     .or_else(|| {
@@ -9686,6 +9750,7 @@ mod permission_display_secret_merge_tests {
                     action,
                     allow_label: "Allow".into(),
                     deny_label: "Deny".into(),
+                    choices: Vec::new(),
                 }),
             }];
             assert!(

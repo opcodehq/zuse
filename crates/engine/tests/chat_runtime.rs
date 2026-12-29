@@ -865,8 +865,9 @@ async fn an_outside_message_delivered_twice_is_one_message_and_one_turn() {
     rig.core.shutdown().await;
 }
 
-/// Slack and GitHub messages run with the chat's own access: only a Full
-/// access chat works without asking, and an Intern's turn never does.
+/// A message runs with the chat's own access, whoever sent it: only a Full
+/// access chat works without asking. (An Intern's chats never have that: their
+/// turns are put on "Approve for me" as they start.)
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_outside_message_runs_with_the_chats_own_access() {
     let dir = tempfile::tempdir().unwrap();
@@ -880,10 +881,10 @@ async fn an_outside_message_runs_with_the_chats_own_access() {
     ] {
         config.sandbox = sandbox;
         rig.core.workspace.set_chat_config(CHAT, &config).unwrap();
-        for (name, source, asks_nobody) in [
-            ("github", Some(github()), full),
-            ("slack", Some(slack()), full),
-            ("intern", None, false),
+        for (name, source) in [
+            ("github", Some(github())),
+            ("slack", Some(slack())),
+            ("engine", None),
         ] {
             let id = format!("{name}-{sandbox:?}");
             let mut message = outside(&id, "look at this", github(), Wake::Always);
@@ -901,7 +902,7 @@ async fn an_outside_message_runs_with_the_chats_own_access() {
                 })
                 .expect("the turn is queued");
             assert_eq!(request.sandbox, sandbox, "{id}");
-            assert_eq!(request.auto_approve, asks_nobody, "{id}");
+            assert_eq!(request.auto_approve, full, "{id}");
         }
     }
     rig.finish.send(()).unwrap();

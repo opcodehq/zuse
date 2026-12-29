@@ -6,6 +6,7 @@ import { holdsReference } from "@/core/secretReference";
 import { view } from "@/core/view";
 import { ReferenceCheck, referenceRefusal } from "@/features/settings/ReferenceCheck";
 import { Icon } from "@/ui/Icon";
+import { Menu } from "@/ui/primitives";
 import { createEffect, createMemo, createSignal, createStore, For, onCleanup, Show } from "solid-js";
 import { isAnswered, respondInput, submitSecret } from "./actions";
 import { Markdown } from "./Markdown";
@@ -15,6 +16,9 @@ type InputPart = Extract<MessagePart, { kind: "input" }>;
 
 type Action = { kind: "fileWrite"; path: string } | { kind: "command"; command: string } | { kind: "network"; url: string } | { kind: "other"; tool: string; summary: string };
 
+/** What a lasting answer covers; its labels are options of the question. */
+interface GrantChoice { label: string; chatLabel: string; projectLabel: string }
+
 interface Question {
   id: string;
   header: string;
@@ -23,12 +27,12 @@ interface Question {
   multiSelect?: boolean;
   prefill?: string | null;
   multiline?: boolean;
-  approvalPrompt?: { persistentAllowed?: boolean; action: Action; allowLabel: string; denyLabel: string } | null;
+  approvalPrompt?: { persistentAllowed?: boolean; action: Action; allowLabel: string; denyLabel: string; choices?: GrantChoice[] } | null;
   approval?: { tool: string; input: unknown; allowLabel: string; denyLabel: string } | null;
 }
 
-const ALLOW_CHAT = "Always allow in this chat";
-const ALLOW_PROJECT = "Always allow in project";
+/** An older engine sends no choices and saves only the exact action. */
+const EXACT: GrantChoice = { label: "Only this one", chatLabel: "Always allow in this chat", projectLabel: "Always allow in project" };
 const SECRET = "private-secret:";
 
 /** The newest unresolved request in the open chat's transcript. */
@@ -113,14 +117,23 @@ function InputPanel(props: { chatId: string; part: InputPart }) {
   );
 }
 
-function headline(question: Question): [string, string] {
+/** The card's title and body, as desktop's `PermissionAction::card`: an agent's own words stay unless they are the raw call. */
+function cardText(question: Question): [string, string] {
   const action = question.approvalPrompt!.action;
   switch (action.kind) {
-    case "fileWrite": return ["Write file?", action.path];
-    case "command": return ["Run shell command?", action.command];
-    case "network": return ["Make network request?", action.url];
-    default: return [question.header, question.question];
+    case "fileWrite": return ["Edit this file?", action.path];
+    case "command": return ["Run this command?", action.command];
+    case "network": return ["Open this page?", action.url];
   }
+  let call: Record<string, unknown> | null = null;
+  try { call = JSON.parse(question.question.slice(question.question.indexOf("\n\n") + 2)); } catch { /* Not a call, or one that was cut off. */ }
+  if (!call || typeof call !== "object" || Array.isArray(call)) return [question.header, question.question];
+  const { tool, summary } = action;
+  if (/^(read|read file|read image|notebookread)$/i.test(tool) && summary !== tool) return ["Read this file?", summary];
+  const show = (value: unknown) => typeof value === "string" ? value : JSON.stringify(value);
+  const fields = Object.entries(call);
+  const body = fields.length === 1 ? show(fields[0]![1]) : fields.map(([name, value]) => `${name.replaceAll("_", " ")}: ${show(value)}`).join("\n");
+  return [/^(glob|grep|ls|find)$/i.test(tool) ? "Search files?" : `Use ${tool}?`, body];
 }
 
 const isPlanTool = (tool: string | undefined) => !!tool && /exitplanmode|exit_plan/i.test(tool);
@@ -128,8 +141,12 @@ const isPlanTool = (tool: string | undefined) => !!tool && /exitplanmode|exit_pl
 function Permission(props: { question: Question; remaining: number; onAnswer: (label: string) => void }) {
   let card!: HTMLDivElement;
   const prompt = () => props.question.approvalPrompt!;
-  const text = () => (plan() ? ["Approve plan?", ""] as const : headline(props.question));
+  const text = () => (plan() ? ["Approve plan?", ""] as const : cardText(props.question));
+  // What "This chat" and "Always" cover: the suggested choice until another is picked.
+  const [chosen, setChosen] = createSignal<{ id: string; index: number } | null>(null);
   const has = (label: string) => !!prompt().persistentAllowed && props.question.options.includes(label);
+  const choices = () => (prompt().choices?.length ? prompt().choices! : [EXACT]).filter(choice => has(choice.chatLabel) || has(choice.projectLabel));
+  const choice = () => choices()[chosen()?.id === props.question.id ? chosen()!.index : 0];
   // A plan approval carries the plan; show it rendered so the user approves what they read. The wire keeps
   // only the provider's preview (`…Allow this action?\n\n{json}`), so read the plan out of that.
   const plan = () => {
@@ -175,21 +192,41 @@ function Permission(props: { question: Question; remaining: number; onAnswer: (l
         <span class="t-permission-title">{text()[0]}</span>
         <Show when={props.remaining > 1}><span class="t-badge">+{props.remaining - 1} more</span></Show>
       </div>
-      <Show when={plan()} fallback={<div class="t-permission-detail" tabindex={0}>{text()[1]}</div>}>
+      <Show when={plan()} fallback={<Show when={text()[1]}><div class="t-permission-detail" tabindex={0}>{text()[1]}</div></Show>}>
         {(markdown) => (
           <div class="t-permission-plan" tabindex={0} aria-label="Plan">
             <Markdown text={markdown()} live={false} />
           </div>
         )}
       </Show>
-      <Show when={view.route.kind !== "interns" && !has(ALLOW_CHAT) && !has(ALLOW_PROJECT)}>
-        <div class="t-permission-note">Only “Allow once” is available for this request.</div>
-      </Show>
       <div class="t-permission-actions">
-        <button type="button" class="t-ghost" aria-label="Deny this action" title="Escape" onClick={() => props.onAnswer(prompt().denyLabel)}>Deny</button>
-        <button type="button" class="t-ghost" disabled={!has(ALLOW_CHAT)} onClick={() => props.onAnswer(ALLOW_CHAT)}>Allow for this chat</button>
-        <button type="button" class="t-ghost" aria-label="Always allow in this project" disabled={!has(ALLOW_PROJECT)} onClick={() => props.onAnswer(ALLOW_PROJECT)}>Always allow</button>
-        <button type="button" class="t-primary" title="⌘ / Ctrl + Enter" onClick={() => props.onAnswer(prompt().allowLabel)}>Allow once</button>
+        <Show when={choices().length > 1}>
+          <Menu
+            placement="top-start"
+            items={choices().map((option, index) => ({
+              label: option.label,
+              glyph: () => <span class="t-permission-check"><Show when={option === choice()}><Icon name="check" size={14} /></Show></span>,
+              onSelect: () => setChosen({ id: props.question.id, index }),
+            }))}
+            trigger={triggerProps => (
+              <button type="button" {...triggerProps} class="t-permission-scope" title="What “This chat” and “Always” allow">
+                <span>{choice()?.label}</span><Icon name="alt-arrow-down" size={12} />
+              </button>
+            )}
+          />
+        </Show>
+        <button type="button" class="t-ghost t-permission-deny" aria-label="Deny this action" title="Escape" onClick={() => props.onAnswer(prompt().denyLabel)}>Deny</button>
+        <div class="t-permission-allow">
+          <button type="button" class="t-primary" title="⌘ / Ctrl + Enter" onClick={() => props.onAnswer(prompt().allowLabel)}>Allow once</button>
+          <Show when={choice()}>
+            {(option) => (
+              <>
+                <Show when={has(option().chatLabel)}><button type="button" class="t-ghost" title={`Allow in this chat: ${option().label}`} onClick={() => props.onAnswer(option().chatLabel)}>This chat</button></Show>
+                <Show when={has(option().projectLabel)}><button type="button" class="t-ghost" title={`Always allow in this project: ${option().label}`} onClick={() => props.onAnswer(option().projectLabel)}>Always</button></Show>
+              </>
+            )}
+          </Show>
+        </div>
       </div>
     </div>
   );

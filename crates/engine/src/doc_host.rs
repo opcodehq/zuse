@@ -4188,7 +4188,7 @@ impl DocHost {
         let handle = self.open(chat_id)?;
         let id = new_id();
         if self.inner.store.durable_commits()
-            && let Some(mut request) = self.continuation_request_from_chat_row(chat_id, text)
+            && let Some(mut request) = self.request_from_chat_row(chat_id, text)
         {
             if let Some(previous) = self
                 .sessions()
@@ -4917,7 +4917,7 @@ impl DocHost {
         let previous = sessions.last_request(chat_id);
         // ... and on its model, effort and options, not the chat's saved ones.
         let request = held.or_else(|| {
-            self.continuation_request_from_chat_row(chat_id, &prompt)
+            self.request_from_chat_row(chat_id, &prompt)
                 .map(|mut current| {
                     if let Some(previous) = &previous {
                         current.worktree = previous.worktree.clone();
@@ -7211,7 +7211,7 @@ impl DocHost {
                 // makes that answer still WORK.
                 let request = sessions
                     .last_request(chat_id)
-                    .or_else(|| self.continuation_request_from_chat_row(chat_id, ""));
+                    .or_else(|| self.request_from_chat_row(chat_id, ""));
                 let Some(mut request) = request else {
                     return Ok(Outcome::rejected(
                         "no pending input request and no prior run config",
@@ -7426,7 +7426,7 @@ impl DocHost {
                 }
                 let request = sessions
                     .last_request(chat_id)
-                    .or_else(|| self.continuation_request_from_chat_row(chat_id, &prompt));
+                    .or_else(|| self.request_from_chat_row(chat_id, &prompt));
                 let Some(mut request) = request else {
                     return Ok(Outcome::rejected("no live run and no prior run config"));
                 };
@@ -7841,21 +7841,6 @@ impl DocHost {
         Ok(true)
     }
 
-    /// [`Self::request_from_chat_row`] for continuing the user's own chat
-    /// after a restart, or for a Slack or GitHub message to it. The row saves
-    /// the sandbox but not `auto_approve`, so derive it the way the composer
-    /// does; otherwise a Full access chat asks for approval. Automated runs (Interns, CI repair,
-    /// voice) keep using the row as-is and never gain the bypass here.
-    pub(crate) fn continuation_request_from_chat_row(
-        &self,
-        chat_id: &str,
-        prompt: &str,
-    ) -> Option<zuse_protocol::RunRequest> {
-        let mut request = self.request_from_chat_row(chat_id, prompt)?;
-        request.auto_approve = request.sandbox == zuse_protocol::SandboxLevel::DangerFullAccess;
-        Some(request)
-    }
-
     /// A steer-turned-run with no in-process `last_request` (engine restarted
     /// since the last turn): rebuild the run config from the chat's workspace
     /// row — cwd from the row, model/reasoning/options/sandbox from its config
@@ -7875,6 +7860,10 @@ impl DocHost {
             }
         };
         let config = chat.config;
+        let sandbox = config
+            .as_ref()
+            .map(|c| c.sandbox)
+            .unwrap_or(zuse_protocol::SandboxLevel::WorkspaceWrite);
         Some(zuse_protocol::RunRequest {
             plan: config.as_ref().is_some_and(|c| c.plan),
             mcp: None,
@@ -7887,11 +7876,8 @@ impl DocHost {
                 .map(|c| c.model_options.clone())
                 .unwrap_or_default(),
             cwd: chat.cwd.unwrap_or_default(),
-            sandbox: config
-                .as_ref()
-                .map(|c| c.sandbox)
-                .unwrap_or(zuse_protocol::SandboxLevel::WorkspaceWrite),
-            auto_approve: false,
+            sandbox,
+            auto_approve: sandbox == zuse_protocol::SandboxLevel::DangerFullAccess,
             attachments: Vec::new(),
             resume: None,
             worktree: None,
@@ -8089,14 +8075,16 @@ mod continuation_request_tests {
     }
 
     #[tokio::test]
-    async fn restarted_restricted_chats_still_ask() {
-        for sandbox in [SandboxLevel::WorkspaceWrite, SandboxLevel::Auto] {
+    async fn a_restarted_chat_keeps_its_access() {
+        for (sandbox, full) in [
+            (SandboxLevel::WorkspaceWrite, false),
+            (SandboxLevel::Auto, false),
+            (SandboxLevel::DangerFullAccess, true),
+        ] {
             let root = tempfile::tempdir().unwrap();
             let host = host_with_chat(root.path(), sandbox);
-            let request = host
-                .continuation_request_from_chat_row("chat", "go on")
-                .unwrap();
-            assert!(!request.auto_approve, "{sandbox:?}");
+            let request = host.request_from_chat_row("chat", "go on").unwrap();
+            assert_eq!(request.auto_approve, full, "{sandbox:?}");
         }
     }
 }

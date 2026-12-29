@@ -76,6 +76,58 @@ try {
   await press("Submit answer");
   assert.deepEqual(await answered("typed"), [{ questionId: "q0", labels: ["  Neither "] }]);
   console.log("ok  typed text wins over a single choice, exactly as typed");
+
+  const reach = label => ({ label, chatLabel: `Always allow in this chat: ${label}`, projectLabel: `Always allow in project: ${label}` });
+  const approval = choices => ({
+    header: "Approve Bash", question: "Allow this action?",
+    options: ["Yes", "No", ...choices.flatMap(choice => [choice.chatLabel, choice.projectLabel])],
+    approvalPrompt: { persistentAllowed: true, action: { kind: "command", command: "git show HEAD:src/sum.ts | sed -n 1,20p" }, allowLabel: "Yes", denyLabel: "No", choices },
+  });
+  const exact = { label: "Only this one", chatLabel: "Always allow in this chat", projectLabel: "Always allow in project" };
+  const choices = [reach("git show, sed commands"), reach("All commands"), exact];
+  const scope = "document.querySelector('.t-permission-scope > span')?.textContent";
+  // What "This chat" and "Always" cover.
+  const pick = async label => {
+    await page.eval("document.querySelector('.t-permission-scope').focus()");
+    await page.key("Enter");
+    const rows = "[...document.querySelectorAll('.menu > *')]";
+    await page.waitFor(`${rows}.length > 0`);
+    assert.deepEqual(await page.eval(`${rows}.map(row => row.textContent.trim())`), choices.map(choice => choice.label));
+    await page.screenshot(`${out}/permission-menu.png`);
+    await page.eval(`(() => {
+      const row = ${rows}.find(row => row.textContent.trim() === ${JSON.stringify(label)});
+      for (const type of ["pointerdown", "pointerup"]) row.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, button: 0, pointerType: "mouse" }));
+    })()`);
+    await page.waitFor(`${scope} === ${JSON.stringify(label)}`);
+  };
+  await ask("kind", approval(choices));
+  await page.waitFor(has("Run this command?"));
+  await page.screenshot(`${out}/permission.png`);
+  assert.equal(await page.eval(scope), "git show, sed commands");
+  await press("Always");
+  assert.deepEqual(await answered("kind"), [{ questionId: "q0", labels: ["Always allow in project: git show, sed commands"] }]);
+  await ask("all", approval(choices));
+  await pick("All commands");
+  await press("This chat");
+  assert.deepEqual(await answered("all"), [{ questionId: "q0", labels: ["Always allow in this chat: All commands"] }]);
+  // An older engine names no choices.
+  const older = approval([exact]);
+  delete older.approvalPrompt.choices;
+  await ask("older", older);
+  await press("This chat");
+  assert.deepEqual(await answered("older"), [{ questionId: "q0", labels: ["Always allow in this chat"] }]);
+  // Nothing lasting is offered for a key or a sign-in.
+  const forced = approval([]);
+  forced.approvalPrompt.persistentAllowed = false;
+  forced.approvalPrompt.action = { kind: "other", tool: "Read", summary: "/repo/.env" };
+  forced.question = `Claude wants to use Read. Allow this action?\n\n${JSON.stringify({ file_path: "/repo/.env" })}`;
+  await ask("forced", forced);
+  await page.waitFor(has("Read this file?"));
+  assert.equal(await page.eval("document.querySelector('.t-permission-detail').textContent"), "/repo/.env");
+  assert.equal(await page.eval(`!!${button("This chat")} || !!${button("Always")} || !!${scope}`), false);
+  await press("Allow once");
+  assert.deepEqual(await answered("forced"), [{ questionId: "q0", labels: ["Yes"] }]);
+  console.log("ok  an approval covers the kind of action that is picked, for the chat or the project");
   await page.close();
 
   page = await openBrowser(`${base}/cloud-interns.html?computer-frame=task-w1#cloud=${encodeURIComponent(JSON.stringify({ workspaceId: "w1", accountId: "user_ada", organizationId: "org_acme" }))}`, { width: 1280, height: 860 });

@@ -247,13 +247,25 @@ button.t-report:hover { color: var(--text); }
 .t-permission-head { display: flex; align-items: center; gap: 8px; }
 .t-permission-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-base); line-height: 20px; font-weight: 500; color: var(--text-strong); }
 .t-permission-detail {
-  margin-top: 8px; max-height: 96px; overflow-y: auto; padding: 6px 10px; border-radius: 6px;
-  background: color-mix(in srgb, var(--hover) 45%, transparent); font: 11px/16px var(--font-mono); color: var(--text);
+  margin-top: 4px; max-height: 128px; overflow-y: auto; font: 12px/18px var(--font-mono); color: var(--text-muted);
   white-space: pre-wrap; overflow-wrap: anywhere;
 }
 .t-permission-plan { margin-top: 8px; max-height: 320px; overflow-y: auto; padding: 4px 2px; }
-.t-permission-note { margin-top: 6px; font-size: 10px; line-height: 16px; color: var(--text-muted); }
-.t-permission-actions { margin-top: 10px; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 4px; }
+.t-permission-actions { margin-top: 12px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.t-permission-scope {
+  min-width: 0; max-width: 100%; height: 28px; margin-left: -6px; padding: 0 6px; display: inline-flex; align-items: center; gap: 4px;
+  border: 0; border-radius: 6px; background: none; font-size: var(--text-xs); color: var(--text-muted);
+}
+.t-permission-scope:hover, .t-permission-scope[data-expanded] { background: var(--t-ink-2); color: var(--text); }
+.t-permission-scope > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.t-permission-check { flex: none; width: 14px; height: 14px; display: grid; }
+.t-permission-deny { margin-left: auto; }
+.t-permission-allow { display: inline-flex; gap: 2px; }
+.t-permission-allow > button { margin: 0; padding: 4px 12px; border-radius: 2px; }
+.t-permission-allow > .t-ghost { background: var(--t-ink-2); }
+.t-permission-allow > .t-ghost:hover { background: var(--hover); }
+.t-permission-allow > button:first-child { border-top-left-radius: 6px; border-bottom-left-radius: 6px; }
+.t-permission-allow > button:last-child { border-top-right-radius: 6px; border-bottom-right-radius: 6px; }
 
 .t-question { display: flex; flex-direction: column; }
 .t-question-tray {

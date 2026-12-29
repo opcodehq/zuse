@@ -370,7 +370,7 @@ fn catalog() -> Vec<ToolDef> {
                     "harness": { "type": "string", "description": "Harness id (see list_harnesses with the chosen device). Omitted: the Claude entry the device marks claudeDefault in list_harnesses (cliproxyapi on a device that uses CLIProxyAPI), else claude-code, else the first available harness." },
                     "model": { "type": "string", "description": "Model id from list_models on the chosen device for the chosen harness (the omitted-harness default above when harness is omitted). Omit for the harness default." },
                     "reasoning": { "type": "string", "description": "Reasoning level the model supports (e.g. low, medium, high, max)." },
-                    "sandbox": { "type": "string", "enum": ["workspace-write", "auto", "danger-full-access"], "default": "workspace-write" },
+                    "sandbox": { "type": "string", "enum": ["workspace-write", "auto", "danger-full-access"], "description": "How much the new chat may do without asking. Omit it to use your own chat's access. workspace-write asks the user, auto lets the agent's own reviewer decide, danger-full-access never asks and needs full access in your own chat." },
                     "plan": { "type": "boolean", "default": false, "description": "Start in plan mode: the agent inspects and proposes without changing files." },
                     "title": { "type": "string", "description": "Sidebar title. Otherwise the engine titles it from the first exchange." },
                     "branch": { "type": "string", "description": "Branch label to record on the chat." },
@@ -2381,12 +2381,32 @@ impl Tools {
     }
 
     async fn create_chat(&self, args: CreateChatArgs) -> anyhow::Result<Value> {
+        let asked: Option<SandboxLevel> = args
+            .sandbox
+            .as_deref()
+            .map(|raw| parse_enum("sandbox", raw).map_err(anyhow::Error::msg))
+            .transpose()?;
+        // The creating chat's access, unless it asks for another. Falling back
+        // to asking left every delegated chat waiting for approvals.
+        let mut inherited = SandboxLevel::WorkspaceWrite;
+        let mut creator = None;
         if let Some(origin) = self.zuse.origin().chat_id.as_deref() {
             let chat = self.zuse.resolve_chat(origin).await?;
             anyhow::ensure!(
                 chat.parent_chat_id.is_none(),
                 "Side chats cannot create chats. Ask your parent chat to create another side chat."
             );
+            if let Some(config) = chat.config.as_ref().filter(|config| !config.plan) {
+                inherited = config.sandbox;
+            }
+            // A full access chat runs without approvals, so a chat that has
+            // to ask cannot get around that by creating one.
+            anyhow::ensure!(
+                asked != Some(SandboxLevel::DangerFullAccess)
+                    || inherited == SandboxLevel::DangerFullAccess,
+                "Only a chat with full access can create one with danger-full-access. Use sandbox auto or workspace-write."
+            );
+            creator = Some(chat);
         }
         // Parent: the explicit `parent` argument, else the chat this server
         // speaks for. Resolved so a prefix/title works and a typo fails loud.
@@ -2458,16 +2478,26 @@ impl Tools {
             Some(raw) => Some(parse_enum("reasoning level", raw).map_err(anyhow::Error::msg)?),
             None => None,
         };
-        let sandbox: SandboxLevel = match args.sandbox.as_deref() {
-            Some(raw) => parse_enum("sandbox", raw).map_err(anyhow::Error::msg)?,
-            None => SandboxLevel::WorkspaceWrite,
-        };
+        let sandbox = asked.unwrap_or(inherited);
+        // The account picked for the creating chat, or the new one runs on
+        // the computer's own login. It is saved per computer and per agent.
+        let model_options = creator
+            .filter(|chat| chat.device_id == device_id)
+            .and_then(|chat| chat.config)
+            .filter(|config| config.harness == harness)
+            .map(|mut config| {
+                config
+                    .model_options
+                    .retain(|name, _| name == zuse_protocol::AGENT_ACCOUNT_OPTION);
+                config.model_options
+            })
+            .unwrap_or_default();
         let config = ChatConfig {
             plan: args.plan,
             harness,
             model: args.model.clone(),
             reasoning,
-            model_options: Default::default(),
+            model_options,
             sandbox,
         };
 
@@ -3083,6 +3113,10 @@ impl Tools {
         let id = match chosen {
             "run" => {
                 let config = chat.config.clone();
+                let sandbox = config
+                    .as_ref()
+                    .map(|c| c.sandbox)
+                    .unwrap_or(SandboxLevel::WorkspaceWrite);
                 let cwd = chat
                     .cwd
                     .clone()
@@ -3100,11 +3134,11 @@ impl Tools {
                         .map(|c| c.model_options.clone())
                         .unwrap_or_default(),
                     cwd,
-                    sandbox: config
-                        .as_ref()
-                        .map(|c| c.sandbox)
-                        .unwrap_or(SandboxLevel::WorkspaceWrite),
-                    auto_approve: false,
+                    sandbox,
+                    // The chat's own access, as for a queued or steered
+                    // message. Without it a full access chat starts asking,
+                    // and keeps asking in the turns that join this run.
+                    auto_approve: sandbox == SandboxLevel::DangerFullAccess,
                     resume: None,
                     attachments: Vec::new(),
                     worktree,
@@ -3956,6 +3990,183 @@ mod tests {
         assert_eq!(params["command"]["request"]["cwd"], "/repo/zuse");
         assert_eq!(params["command"]["request"]["harness"], "claude-code");
         assert_eq!(params["command"]["request"]["model"], "opus");
+    }
+
+    fn chat_with_access(id: &str, sandbox: &str, plan: bool) -> Value {
+        json!({
+            "id": id, "deviceId": "dev-local", "title": id,
+            "archived": false, "spaceId": "space-1",
+            "config": { "harness": "claude-code", "model": "opus", "reasoning": null,
+                        "sandbox": sandbox, "plan": plan },
+            "createdAt": "2026-09-03T00:00:00Z"
+        })
+    }
+
+    /// A message from another chat runs on the target chat's own access. A
+    /// full access chat used to start asking for every command.
+    #[tokio::test]
+    async fn a_sent_message_keeps_the_target_chats_access() {
+        for (sandbox, auto_approve) in [
+            ("workspace-write", false),
+            ("auto", false),
+            ("danger-full-access", true),
+        ] {
+            let world = Arc::new(World {
+                extra_chats: vec![
+                    chat_with_access("sender", "auto", false),
+                    chat_with_access("target", sandbox, false),
+                ],
+                ..Default::default()
+            });
+            let tools = tools(
+                world.clone(),
+                Origin {
+                    chat_id: Some("sender".into()),
+                    device_id: None,
+                },
+            );
+            tools
+                .call("send_message", json!({ "chat": "target", "text": "done" }))
+                .await
+                .unwrap();
+            let writes = world.writes.lock().unwrap();
+            let request = &writes.last().unwrap().1["command"]["request"];
+            assert_eq!(request["sandbox"], sandbox);
+            assert_eq!(request["autoApprove"], auto_approve, "{sandbox}");
+        }
+    }
+
+    #[tokio::test]
+    async fn only_a_full_access_chat_creates_a_full_access_chat() {
+        for (sandbox, plan, allowed) in [
+            ("workspace-write", false, false),
+            ("auto", false, false),
+            ("danger-full-access", true, false),
+            ("danger-full-access", false, true),
+        ] {
+            let world = Arc::new(World {
+                extra_chats: vec![chat_with_access("creator", sandbox, plan)],
+                ..Default::default()
+            });
+            let tools = tools(
+                world.clone(),
+                Origin {
+                    chat_id: Some("creator".into()),
+                    device_id: None,
+                },
+            );
+            let created = tools
+                .call(
+                    "create_chat",
+                    json!({ "project": "space-1", "sandbox": "danger-full-access", "prompt": "go" }),
+                )
+                .await;
+            let writes = world.writes.lock().unwrap();
+            if allowed {
+                created.unwrap();
+                let request = &writes.last().unwrap().1["command"]["request"];
+                assert_eq!(request["autoApprove"], true);
+            } else {
+                assert!(
+                    created
+                        .unwrap_err()
+                        .contains("Only a chat with full access")
+                );
+                assert!(writes.is_empty(), "{sandbox} plan={plan}");
+            }
+        }
+    }
+
+    /// Delegated chats used to start on "ask", so every one of them waited
+    /// for its owner.
+    #[tokio::test]
+    async fn a_created_chat_starts_with_its_creators_access() {
+        for (creator, plan, asked, expected) in [
+            ("danger-full-access", false, None, "danger-full-access"),
+            ("auto", false, None, "auto"),
+            ("workspace-write", false, None, "workspace-write"),
+            ("danger-full-access", true, None, "workspace-write"),
+            ("danger-full-access", false, Some("auto"), "auto"),
+        ] {
+            let world = Arc::new(World {
+                extra_chats: vec![chat_with_access("creator", creator, plan)],
+                ..Default::default()
+            });
+            let tools = tools(
+                world.clone(),
+                Origin {
+                    chat_id: Some("creator".into()),
+                    device_id: None,
+                },
+            );
+            tools
+                .call(
+                    "create_chat",
+                    json!({ "project": "space-1", "sandbox": asked, "prompt": "go" }),
+                )
+                .await
+                .unwrap();
+            let writes = world.writes.lock().unwrap();
+            let request = &writes.last().unwrap().1["command"]["request"];
+            assert_eq!(writes[0].1["config"]["sandbox"], expected);
+            assert_eq!(request["sandbox"], expected);
+            assert_eq!(request["autoApprove"], expected == "danger-full-access");
+        }
+    }
+
+    /// Chats an agent created ran on the computer's own login, whatever
+    /// account its owner had picked.
+    #[tokio::test]
+    async fn a_created_chat_uses_its_creators_account_on_the_same_computer_and_agent() {
+        for (agent, project, harness, expected) in [
+            (
+                "claude-code",
+                "space-1",
+                "claude-code",
+                json!({ "zuseAgentAccount": "work" }),
+            ),
+            ("claude-code", "space-1", "codex", json!({})),
+            // On another computer.
+            ("codex", "space-unique", "codex", json!({})),
+        ] {
+            let mut creator = chat_with_access("creator", "auto", false);
+            creator["config"]["harness"] = json!(agent);
+            creator["config"]["modelOptions"] =
+                json!({ "zuseAgentAccount": "work", "fastMode": true });
+            let world = Arc::new(World {
+                extra_chats: vec![creator],
+                proxy_default: true,
+                ..Default::default()
+            });
+            let tools = tools(
+                world.clone(),
+                Origin {
+                    chat_id: Some("creator".into()),
+                    device_id: None,
+                },
+            );
+            tools
+                .call(
+                    "create_chat",
+                    json!({ "project": project, "harness": harness, "prompt": "go" }),
+                )
+                .await
+                .unwrap();
+            let writes = world.writes.lock().unwrap();
+            let options = |config: &Value| {
+                config
+                    .get("modelOptions")
+                    .cloned()
+                    .unwrap_or_else(|| json!({}))
+            };
+            assert_eq!(
+                options(&writes[0].1["config"]),
+                expected,
+                "{project} {harness}"
+            );
+            let request = &writes.last().unwrap().1["command"]["request"];
+            assert_eq!(options(request), expected, "{project} {harness}");
+        }
     }
 
     /// Older hosts read exactly these fields; a held message must not

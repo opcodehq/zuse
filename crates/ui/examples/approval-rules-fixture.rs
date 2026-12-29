@@ -251,6 +251,8 @@ fn main() -> anyhow::Result<()> {
                     {"id":"approval","role":"assistant","parts":[{"kind":"text","id":"summary","text":"I’ll update the permission checks. This requires permission to write the file."},{"kind":"input","id":"approval-card","requestId":request_id,"questions":questions,"resolved":false}],"createdAt":at+1,"deviceId":device,"status":"streaming"}
                 ])).unwrap()},cx).unwrap();cx.notify();});
                 pause(cx,700).await; capture(window.into(),cx,output.join("approval-prompt-dark.png")).await?;
+                window.update(cx,|_,window,cx|controls.update(cx,|composer,cx|composer.fixture_open_permission_menu(window,cx)))?;
+                pause(cx,500).await; capture(window.into(),cx,output.join("approval-menu-dark.png")).await?;
                 controls.update(cx,|composer,cx|composer.fixture_allow_project(cx));
                 let mut snapshot = rules.snapshot(&project,CHAT)?;
                 for _ in 0..40 { if !snapshot.rules.is_empty() {break;} pause(cx,100).await; snapshot = rules.snapshot(&project,CHAT)?; }
