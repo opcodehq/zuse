@@ -1498,3 +1498,12 @@ native-keep_awake_on_battery = 有聊天正在工作，但這台電腦正在使�
 native-keep_awake_no_login_session = 此處無法使用。Linux 只在登入工作階段中提供此功能，而 Zuse 在沒有工作階段的情況下執行。
 
 native-keep_awake_unsupported = 此處無法使用。這台電腦的系統不提供此功能。
+
+# Context: Approval card, a short button next to "Allow once": allow it for the whole chat.
+native-permission_this_chat = 此聊天
+
+# Context: Approval card, a short button next to "Allow once": allow it in the whole project from now on.
+native-permission_always = 一律允許
+
+# Context: Approval card, tooltip of the picker; quotes the two buttons.
+native-permission_scope_tip = 「此聊天」和「一律允許」的範圍

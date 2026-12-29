@@ -1500,3 +1500,12 @@ native-keep_awake_on_battery = Ein Chat arbeitet, aber dieser Computer läuft im
 native-keep_awake_no_login_session = Hier nicht verfügbar. Linux bietet dies nur in einer Anmeldesitzung an, und Zuse läuft ohne eine.
 
 native-keep_awake_unsupported = Hier nicht verfügbar. Das System dieses Computers bietet es nicht an.
+
+# Context: Approval card, a short button next to "Allow once": allow it for the whole chat.
+native-permission_this_chat = Dieser Chat
+
+# Context: Approval card, a short button next to "Allow once": allow it in the whole project from now on.
+native-permission_always = Immer
+
+# Context: Approval card, tooltip of the picker; quotes the two buttons.
+native-permission_scope_tip = Was „Dieser Chat“ und „Immer“ erlauben

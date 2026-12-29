@@ -52,11 +52,11 @@ When an action needs approval, Zuse shows it at the composer. **Allow once** and
 | Use a tool | Every use of it, or all tools of its server |
 | Open a website | Everything on that site |
 
-**Only this one** remembers just the exact action. A saved answer holds in every worktree of the project and for every agent, and also answers matching requests that are already waiting. Allowing edits includes reading.
+**Only this one** remembers just the exact action, for the same agent in the same folder. The others hold in every worktree of the project and for every agent, except one for a single tool, which is for the agent that asked. A saved answer also covers matching requests that are already waiting. Allowing edits includes reading.
 
 Zuse only recognizes the kind of a command it can read completely. A script, a redirect into a file or a wrapper such as `sudo` needs **All commands**.
 
-Some things ask every time: keys (also the ones you paste into a message), passwords and `.env` files, signing in, leaving Plan mode, and requests for more access than the chat has. Allowing edits in a project or folder leaves out its `.git` folder. Interns ask each time before what is hard to undo, such as a push to main.
+Below Full access, some things ask every time: keys (also the ones you paste into a message), passwords and `.env` files, signing in, leaving Plan mode, and requests for more access than the chat has. Allowing edits in a project or folder leaves out its `.git` folder. Interns ask each time before what is hard to undo, such as a push to main.
 
 Type `/permissions` to review saved rules: change a rule to Allow, Ask, or Deny, move its scope, or remove it. A rule for one kind of command goes before a rule for all commands, and a rule of the chat before one of the project.
 

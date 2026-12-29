@@ -1,6 +1,6 @@
 //! What an approval asks for, across every agent's own wording, and whether a
 //! saved category ([`PermissionGrant`]) covers it.
-use super::{approval_payload, shell};
+use super::{approval_payload, operands, shell};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use url::Url;
@@ -351,6 +351,12 @@ fn resolve(cwd: &Path, path: &str) -> Option<PathBuf> {
                     .fold(real, |path, part| path.join(part)),
             );
         }
+        // Only what isn't there yet: a link to a missing file does exist, and
+        // writing through it lands somewhere else.
+        match std::fs::symlink_metadata(existing) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            _ => return None,
+        }
         // `file_name` is None for `..`, whose target is unknown here.
         missing.push(existing.file_name()?.to_owned());
         existing = existing.parent()?;
@@ -377,18 +383,21 @@ fn common_folder(paths: &[PathBuf]) -> Option<String> {
 /// Whether `approval` reaches keys, passwords or a login, which always ask.
 /// Prose and code that only mention them don't.
 pub(super) fn touches_credentials(approval: &ToolApproval) -> bool {
-    // An ACP title is free text, such as the command itself.
-    if !approval.tool.starts_with("acp:") {
-        let tool = approval.tool.to_ascii_lowercase();
-        if ["login", "private-secret", "exitplanmode", "exit_plan"]
+    let guarded = |tool: &str| {
+        let tool = tool.to_ascii_lowercase();
+        ["login", "private-secret", "exitplanmode", "exit_plan"]
             .iter()
             .any(|name| tool.contains(name))
-        {
-            return true;
-        }
+    };
+    // An ACP title is free text, such as the command itself.
+    if !approval.tool.starts_with("acp:") && guarded(&approval.tool) {
+        return true;
     }
-    if let Some(Subject::Command(command)) = subject(approval) {
-        return command_touches_credentials(&command);
+    match subject(approval) {
+        Some(Subject::Command(command)) => return command_touches_credentials(&command),
+        // The tool behind `mcp_call` or `plugins_call`.
+        Some(Subject::Tool(tool)) if guarded(&tool) => return true,
+        _ => {}
     }
     let body = super::file_body_fields(approval).unwrap_or_default();
     match approval_payload(&approval.input) {
@@ -441,5 +450,12 @@ fn command_touches_credentials(command: &str) -> bool {
                             .iter()
                             .any(|end| word.ends_with(end))));
             path && secret_path(word)
+        })
+        // `cat credentials` opens a file, `rg credentials` doesn't.
+        || operands::operands(command).iter().any(|word| {
+            !word.contains('\n')
+                && word
+                    .split(['=', ':', ',', '@'])
+                    .any(|part| !part.is_empty() && secret_path(part))
         })
 }

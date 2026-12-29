@@ -98,6 +98,15 @@ struct PendingInput {
     questions: Vec<UserInputQuestion>,
 }
 
+/// Which waiting approvals [`SessionsEngine::answer_covered_prompts`] looks at.
+#[derive(Clone, Copy)]
+pub(crate) enum Covered<'a> {
+    /// All of a project, where a rule was just saved.
+    In(&'a str),
+    /// One that just started to wait.
+    Request(&'a str),
+}
+
 impl PendingInput {
     fn new(
         resolver: oneshot::Sender<Vec<UserInputAnswer>>,
@@ -752,6 +761,20 @@ impl SessionsEngine {
     pub(crate) fn permission_rules_path(&self) -> std::path::PathBuf {
         self.inner.journal.permission_rules_path()
     }
+    /// The access of the turn `chat` runs, which its saved setting need not
+    /// match: an automation brings its own. Plan mode counts as asking. None
+    /// when nothing runs.
+    pub(crate) fn running_access(&self, chat: &str) -> Option<zuse_protocol::SandboxLevel> {
+        lock(&self.inner.runs).get(chat).map(|run| {
+            let request = &run.runtime_config.request;
+            if request.plan {
+                zuse_protocol::SandboxLevel::WorkspaceWrite
+            } else {
+                request.sandbox
+            }
+        })
+    }
+
     pub(crate) fn permission_context(
         &self,
         chat: &str,
@@ -2637,6 +2660,9 @@ impl SessionsEngine {
                     request_id: request_id.clone(),
                     questions: questions.clone(),
                 });
+                // A rule saved since this was decided looked only at what was
+                // waiting then.
+                permission_engine.answer_covered_prompts(Covered::Request(&request_id));
                 let pending = pending.clone();
                 let engine_tx = engine_tx.clone();
                 // Weak: a question carried across a shutdown is never
@@ -3621,17 +3647,17 @@ impl SessionsEngine {
         Ok(true)
     }
 
-    /// A rule was just saved for `project`: answer the approvals that already
-    /// wait on what it covers, in every chat it applies to.
-    pub(crate) fn answer_covered_prompts(&self, project: &str) {
+    /// Answer the approvals that wait on something a saved rule covers.
+    pub(crate) fn answer_covered_prompts(&self, which: Covered<'_>) {
         let waiting: Vec<_> = lock(&self.inner.runs)
             .iter()
             .flat_map(|(chat, run)| {
                 lock(&run.pending_inputs)
                     .iter()
-                    .filter(|(_, input)| {
+                    .filter(|(id, input)| {
                         !input.questions.is_empty()
                             && input.questions.iter().all(|q| q.approval.is_some())
+                            && !matches!(which, Covered::Request(only) if only != id.as_str())
                     })
                     .map(|(id, input)| (chat.clone(), id.clone(), input.questions.clone()))
                     .collect::<Vec<_>>()
@@ -3642,15 +3668,11 @@ impl SessionsEngine {
             let Some((owner, _, mode)) = self.permission_context(&chat, None) else {
                 continue;
             };
-            let covered = owner == project
+            let covered = !matches!(which, Covered::In(project) if project != owner)
                 && questions
                     .iter()
                     .filter_map(|q| q.approval.as_ref())
-                    .all(|approval| {
-                        rules
-                            .covers(project, &chat, mode, approval)
-                            .unwrap_or(false)
-                    });
+                    .all(|approval| rules.covers(&owner, &chat, mode, approval).unwrap_or(false));
             if !covered {
                 continue;
             }

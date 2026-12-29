@@ -147,10 +147,7 @@ impl NativeCallbacks for Callbacks {
                     "Allow once",
                     "Deny",
                 );
-                approval.force_prompt = request
-                    .path
-                    .as_ref()
-                    .is_some_and(|path| permission::sensitive(path));
+                approval.force_prompt = request.sensitive;
                 approval
             }),
             id: format!("{}:{}", context.agent_id, context.call_id),
@@ -531,6 +528,7 @@ impl Host for Application {
                             tool: name.into(),
                             input: input.clone(),
                             path: None,
+                            sensitive: false,
                         },
                         context.clone(),
                     )

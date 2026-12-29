@@ -1,5 +1,6 @@
 //! Saved tool approvals cover one exact input or a named category
 //! ([`PermissionGrant`]), scoped to their owning host/project.
+use crate::SandboxLevel;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -365,6 +366,10 @@ pub struct PermissionSnapshot {
     pub project: String,
     pub rules: Vec<PermissionRule>,
     pub activity: Vec<PermissionAudit>,
+    /// The access of the chat's running turn, at most what a chat it creates
+    /// may have. None when nothing runs, and from older engines.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub running_access: Option<SandboxLevel>,
 }
 
 #[cfg(test)]

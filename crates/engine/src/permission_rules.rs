@@ -1,9 +1,10 @@
 //! Saved answers to approvals: exact ones and categories, for a project or one
 //! chat. Evaluation and durable audit happen on the host.
 mod grants;
+mod operands;
 mod shell;
 
-use crate::{EngineError, new_id, now_ms};
+use crate::{EngineError, new_id, now_ms, sessions::Covered};
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -113,6 +114,7 @@ impl PermissionRules {
             project: project.into(),
             rules,
             activity,
+            running_access: None,
         })
     }
     /// Allow exactly this action from now on.
@@ -728,7 +730,7 @@ impl crate::sessions::SessionsEngine {
             });
         }
         if let Some(project) = saved_for {
-            self.answer_covered_prompts(&project);
+            self.answer_covered_prompts(Covered::In(&project));
         }
         normalized
     }

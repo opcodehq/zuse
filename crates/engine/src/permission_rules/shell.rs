@@ -5,13 +5,14 @@
 //! only a grant for all commands covers those.
 
 /// Programs that run whatever follows them, or shell syntax we don't follow.
-const OPAQUE: &[&str] = &[
-    "!", "[[", "builtin", "case", "command", "coproc", "do", "doas", "done", "elif", "else", "env",
-    "esac", "eval", "exec", "fi", "for", "function", "if", "ionice", "nice", "nohup", "parallel",
-    "select", "setsid", "source", ".", "ssh", "stdbuf", "sudo", "su", "then", "time", "timeout",
-    "trap", "until", "watch", "while", "xargs", "{", "}",
+pub(super) const OPAQUE: &[&str] = &[
+    "!", "[[", "builtin", "busybox", "case", "chroot", "command", "coproc", "do", "doas", "done",
+    "elif", "else", "env", "esac", "eval", "exec", "fi", "flock", "for", "function", "if",
+    "ionice", "nice", "nohup", "parallel", "pkexec", "script", "select", "setsid", "source", ".",
+    "ssh", "stdbuf", "strace", "sudo", "su", "then", "time", "timeout", "trap", "unshare", "until",
+    "watch", "while", "xargs", "{", "}",
 ];
-const SHELLS: &[&str] = &["bash", "dash", "fish", "ksh", "sh", "zsh"];
+pub(super) const SHELLS: &[&str] = &["bash", "dash", "fish", "ksh", "sh", "zsh"];
 /// These only move around or print, so another command decides.
 const HARMLESS: &[&str] = &["cd", "echo", "printf", "pwd", "true", ":"];
 /// Programs whose subcommand says what they do, and how many words name it.
@@ -67,12 +68,13 @@ pub(super) fn programs(command: &str) -> Option<Vec<String>> {
 fn family(words: &[Word]) -> Option<Vec<String>> {
     let program = words.first()?;
     let name = program.text.as_str();
+    // `/usr/bin/sudo` runs the same as `sudo`.
+    let base = name.rsplit('/').next().unwrap_or(name);
     // `NAME=value` in front changes how the next command is found or run.
-    if program.expands || name.is_empty() || OPAQUE.contains(&name) || name.contains('=') {
+    if program.expands || base.is_empty() || OPAQUE.contains(&base) || name.contains('=') {
         return None;
     }
     let args = &words[1..];
-    let base = name.rsplit('/').next().unwrap_or(name);
     if SHELLS.contains(&base) {
         // `bash -lc '…'`, as some agents wrap every command.
         return match args {
@@ -82,7 +84,7 @@ fn family(words: &[Word]) -> Option<Vec<String>> {
             _ => None,
         };
     }
-    if name == "find"
+    if base == "find"
         && args.iter().any(|arg| {
             matches!(
                 arg.text.as_str(),
@@ -93,21 +95,21 @@ fn family(words: &[Word]) -> Option<Vec<String>> {
         return None;
     }
     // This one sets a variable, such as `PATH`.
-    if name == "printf" && args.iter().any(|arg| arg.text.starts_with("-v")) {
+    if base == "printf" && args.iter().any(|arg| arg.text.starts_with("-v")) {
         return None;
     }
-    let Some((_, depth)) = SUBCOMMANDS.iter().find(|(known, _)| *known == name) else {
+    let Some((_, depth)) = SUBCOMMANDS.iter().find(|(known, _)| *known == base) else {
         return Some(vec![name.to_owned()]);
     };
     // `git -C <folder> show` is `git show`.
     let args = match args {
-        [flag, _, rest @ ..] if name == "git" && flag.text == "-C" => rest,
+        [flag, _, rest @ ..] if base == "git" && flag.text == "-C" => rest,
         args => args,
     };
     let runs_script = args
         .first()
         .is_some_and(|arg| matches!(arg.text.as_str(), "run" | "exec" | "x"));
-    let depth = if runs_script && matches!(name, "bun" | "npm" | "pnpm" | "yarn") {
+    let depth = if runs_script && matches!(base, "bun" | "npm" | "pnpm" | "yarn") {
         2
     } else {
         *depth
@@ -189,19 +191,15 @@ fn simple_commands(command: &str) -> Option<Vec<Vec<Word>>> {
                 if matches!(chars.peek(), Some('<' | '(' | '>' | '&')) {
                     return None;
                 }
-                words.extend(word.take());
-                // `< file rm` runs `rm`, not `file`.
+                end_before_redirect(&mut word, &mut words);
                 if words.is_empty() {
                     return None;
                 }
+                // `git < status push` runs `git push`.
+                redirect_target(&mut chars)?;
             }
             '>' => {
-                // `2>` names a stream; it is no argument.
-                if let Some(stream) = word.take()
-                    && (stream.quoted || !stream.text.chars().all(|c| c.is_ascii_digit()))
-                {
-                    words.push(stream);
-                }
+                end_before_redirect(&mut word, &mut words);
                 discards_output(&mut chars)?;
             }
             '&' if chars.peek() == Some(&'>') => {
@@ -236,6 +234,34 @@ fn simple_commands(command: &str) -> Option<Vec<Vec<Word>>> {
 /// can do more.
 fn plain_variable(next: Option<&char>) -> Option<()> {
     (!matches!(next, Some('(' | '{' | '\'' | '['))).then_some(())
+}
+
+/// Ends the word in front of `<` or `>`. A number there (`2>`) names a stream;
+/// it is no argument.
+fn end_before_redirect(word: &mut Option<Word>, words: &mut Vec<Word>) {
+    if let Some(word) = word.take()
+        && (word.quoted || !word.text.chars().all(|c| c.is_ascii_digit()))
+    {
+        words.push(word);
+    }
+}
+
+/// Takes the file after `<`, which is no argument. None unless it is plain.
+fn redirect_target(chars: &mut std::iter::Peekable<std::str::Chars>) -> Option<()> {
+    while chars.next_if(|c| matches!(c, ' ' | '\t')).is_some() {}
+    let mut any = false;
+    while let Some(c) =
+        chars.next_if(|c| !matches!(c, ' ' | '\t' | '\n' | ';' | '|' | '&' | '<' | '>'))
+    {
+        if matches!(c, '\'' | '"' | '\\' | '$' | '`' | '(' | ')')
+            || c.is_whitespace()
+            || c.is_control()
+        {
+            return None;
+        }
+        any = true;
+    }
+    any.then_some(())
 }
 
 /// After `>`: only `/dev/null` and another stream (`2>&1`) change no file.
@@ -281,6 +307,10 @@ mod tests {
             ("rg \"$NAME\" src # look\nwc -l a", vec!["rg", "wc"]),
             ("cd /tmp && echo done", vec!["cd", "echo"]),
             ("sort < names.txt", vec!["sort"]),
+            ("git < status push", vec!["git push"]),
+            ("git 0<status push", vec!["git push"]),
+            ("sort <names.txt | uniq", vec!["sort", "uniq"]),
+            ("/usr/bin/git push", vec!["/usr/bin/git push"]),
             ("rg \"end$\" src", vec!["rg"]),
             (r#"bash -c "echo \'; rm a; echo \'""#, vec!["rm"]),
         ] {
@@ -320,6 +350,13 @@ mod tests {
             "PATH+=:/evil git status",
             "printf -v PATH /evil; git status",
             "< sed rm a",
+            "git < 'status' push",
+            "git <",
+            "/usr/bin/sudo ls",
+            "./tools/env ls",
+            "/usr/bin/find . -delete",
+            "/usr/bin/git -c core.pager=evil show",
+            "flock lock rm a",
             "ls \u{a0}#; rm a",
             "ls \r#; rm a",
         ] {

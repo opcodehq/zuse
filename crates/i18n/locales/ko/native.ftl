@@ -1498,3 +1498,12 @@ native-keep_awake_on_battery = 채팅이 작업 중이지만 이 컴퓨터는 �
 native-keep_awake_no_login_session = 여기서는 사용할 수 없습니다. Linux는 로그인 세션에서만 이 기능을 제공하며 Zuse는 세션 없이 실행 중입니다.
 
 native-keep_awake_unsupported = 여기서는 사용할 수 없습니다. 이 컴퓨터의 시스템이 이 기능을 제공하지 않습니다.
+
+# Context: Approval card, a short button next to "Allow once": allow it for the whole chat.
+native-permission_this_chat = 이 채팅
+
+# Context: Approval card, a short button next to "Allow once": allow it in the whole project from now on.
+native-permission_always = 항상
+
+# Context: Approval card, tooltip of the picker; quotes the two buttons.
+native-permission_scope_tip = “이 채팅”과 “항상”이 허용하는 범위

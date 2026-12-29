@@ -2396,9 +2396,9 @@ impl Tools {
                 chat.parent_chat_id.is_none(),
                 "Side chats cannot create chats. Ask your parent chat to create another side chat."
             );
-            if let Some(config) = chat.config.as_ref().filter(|config| !config.plan) {
-                inherited = config.sandbox;
-            }
+            // Of the turn, not of the chat's settings: an automation can run
+            // an earlier Full access chat with less.
+            inherited = self.zuse.running_access().await;
             // A full access chat runs without approvals, so a chat that has
             // to ask cannot get around that by creating one.
             anyhow::ensure!(
@@ -3418,6 +3418,8 @@ mod tests {
         beta_parent: Option<String>,
         beta_remote: bool,
         extra_chats: Vec<Value>,
+        /// The access of the turn that runs, when it isn't its chat's own.
+        running_access: Option<&'static str>,
         catalog_error: Option<&'static str>,
         reads: Mutex<Vec<(String, Value)>>,
         content_entries: Option<Value>,
@@ -3482,6 +3484,21 @@ mod tests {
                     stream(chats)
                 }
                 methods::WATCH_SESSIONS => stream(json!([])),
+                zuse_protocol::permission::LIST => {
+                    let chat = self
+                        .extra_chats
+                        .iter()
+                        .find(|chat| chat["id"] == params["chatId"]);
+                    let access = match chat.map(|chat| &chat["config"]) {
+                        Some(config) if config["plan"] == true => json!("workspace-write"),
+                        Some(config) => config["sandbox"].clone(),
+                        None => Value::Null,
+                    };
+                    RpcReply::Value(json!({
+                        "project": "p", "rules": [], "activity": [],
+                        "runningAccess": self.running_access.map_or(access, Value::from)
+                    }))
+                }
                 methods::LIST_HARNESSES if remote => RpcReply::Value(json!([
                     {"id":"codex", "name":"Remote Codex", "installed":true},
                     {"id":"cursor", "name":"Disabled Cursor", "installed":true, "enabled":false}
@@ -4073,6 +4090,43 @@ mod tests {
                         .contains("Only a chat with full access")
                 );
                 assert!(writes.is_empty(), "{sandbox} plan={plan}");
+            }
+        }
+    }
+
+    /// An automation can continue a Full access chat with less access. The
+    /// chat's setting still says Full access then.
+    #[tokio::test]
+    async fn a_turn_with_less_access_than_its_chat_cannot_create_full_access() {
+        for asked in [None, Some("danger-full-access")] {
+            let world = Arc::new(World {
+                extra_chats: vec![chat_with_access("creator", "danger-full-access", false)],
+                running_access: Some("workspace-write"),
+                ..Default::default()
+            });
+            let created = tools(
+                world.clone(),
+                Origin {
+                    chat_id: Some("creator".into()),
+                    device_id: None,
+                },
+            )
+            .call(
+                "create_chat",
+                json!({ "project": "space-1", "sandbox": asked, "prompt": "go" }),
+            )
+            .await;
+            let writes = world.writes.lock().unwrap();
+            if asked.is_some() {
+                assert!(
+                    created
+                        .unwrap_err()
+                        .contains("Only a chat with full access")
+                );
+                assert!(writes.is_empty());
+            } else {
+                created.unwrap();
+                assert_eq!(writes[0].1["config"]["sandbox"], "workspace-write");
             }
         }
     }

@@ -57,6 +57,15 @@ impl Composer {
             .filter(|(id, index)| *id == question.id && *index < choices.len())
             .map_or(0, |(_, index)| *index);
         let queue = wizard.questions.len().saturating_sub(wizard.page);
+        // A list left open for an earlier question would swallow this one's
+        // first click and its keys.
+        if self
+            .permission_menu
+            .get()
+            .is_some_and(|(asked, _)| *asked != question.id)
+        {
+            self.permission_menu = Default::default();
+        }
         let secondary = |button: gpui::Stateful<gpui::Div>| {
             button.when(inline, |button| {
                 button
@@ -77,7 +86,7 @@ impl Composer {
                 .h(px(32.))
                 .text_size(px(12.))
         } else {
-            popover::btn_primary(&theme, "Allow once")
+            popover::btn_primary(&theme, &tr(cx, msg::chat::permission_card_allow_once))
                 .flex()
                 .items_center()
                 .h(px(28.))
@@ -210,8 +219,8 @@ impl Composer {
             );
         }
         let answers = {
-            let segment = |id: &'static str, label: &'static str, last: bool| {
-                popover::btn_ghost(&theme, label, id)
+            let segment = |id: &'static str, label: String, last: bool| {
+                popover::btn_ghost(&theme, &label, id)
                     .id(id)
                     .role(Role::Button)
                     .tab_index(0)
@@ -247,21 +256,29 @@ impl Composer {
                 )
                 .children(chat.map(|choice| {
                     let answer = choice.chat_label.clone();
-                    segment("permission-allow-chat", "This chat", project.is_none())
-                        .aria_label(with_dots(&answer, cx))
-                        .tip(with_dots(&answer, cx))
-                        .on_click(
-                            cx.listener(move |this, _, _, cx| this.answer_permission(&answer, cx)),
-                        )
+                    segment(
+                        "permission-allow-chat",
+                        tr(cx, msg::native::permission_this_chat),
+                        project.is_none(),
+                    )
+                    .aria_label(with_dots(&answer, cx))
+                    .tip(with_dots(&answer, cx))
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.answer_permission(&answer, cx)),
+                    )
                 }))
                 .children(project.map(|choice| {
                     let answer = choice.project_label.clone();
-                    segment("permission-allow-project", "Always", true)
-                        .aria_label(with_dots(&answer, cx))
-                        .tip(with_dots(&answer, cx))
-                        .on_click(
-                            cx.listener(move |this, _, _, cx| this.answer_permission(&answer, cx)),
-                        )
+                    segment(
+                        "permission-allow-project",
+                        tr(cx, msg::native::permission_always),
+                        true,
+                    )
+                    .aria_label(with_dots(&answer, cx))
+                    .tip(with_dots(&answer, cx))
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.answer_permission(&answer, cx)),
+                    )
                 }))
         };
         card.child(
@@ -348,6 +365,7 @@ impl Composer {
     ) -> gpui::Div {
         let open = self.permission_menu.is_open();
         let label = with_dots(&choices[picked].label, cx);
+        let tip = tr(cx, msg::native::permission_scope_tip);
         let trigger = div()
             .id("permission-scope")
             .debug_selector(|| "permission-scope".into())
@@ -368,9 +386,7 @@ impl Composer {
             .cursor_pointer()
             .when(open, |view| view.bg(theme.element_hover))
             .hover(|style| style.bg(theme.element_hover))
-            .when(!open, |view| {
-                view.tip("What “This chat” and “Always” allow".to_owned())
-            })
+            .when(!open, |view| view.tip(tip))
             .child(div().min_w_0().truncate().child(label))
             .child(
                 icons::icon(icons::ALT_ARROW_DOWN)

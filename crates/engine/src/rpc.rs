@@ -3960,7 +3960,9 @@ impl EngineRpc {
                             .map_err(failed)?;
                     }
                 }
-                RpcReply::value(&rules.snapshot(&project, chat).map_err(failed)?)
+                let mut snapshot = rules.snapshot(&project, chat).map_err(failed)?;
+                snapshot.running_access = self.sessions.running_access(chat);
+                RpcReply::value(&snapshot)
             }
 
             zuse_protocol::external_chat::LIST | zuse_protocol::external_chat::IMPORT => {
