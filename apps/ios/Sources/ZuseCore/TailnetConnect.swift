@@ -85,7 +85,8 @@ public enum TailnetConnect {
   /// Confirms the address is a Zuse computer that takes connection requests.
   public static func hostInfo(_ base: URL) async throws -> HostInfo {
     var request = URLRequest(url: base.appendingPathComponent(".well-known/zuse/host"))
-    request.timeoutInterval = 4
+    // The first connection over a relay can take several seconds.
+    request.timeoutInterval = 15
     let (data, status) = try await send(request, base: base)
     return try decodeHost(data, status: status, base: base)
   }
@@ -209,6 +210,7 @@ public enum TailnetConnect {
   private static func send(_ request: URLRequest, base: URL) async throws -> (Data, Int) {
     var routed = request
     if let url = request.url {
+      await TailnetManager.shared.ready(for: url, includeShortNames: true)
       routed.url = TailnetManager.shared.routeHTTPURL(url, includeShortNames: true)
     }
     let session = URLSession(
@@ -222,9 +224,15 @@ public enum TailnetConnect {
       return (data, response.statusCode)
     } catch let error as URLError {
       if error.code == .cancelled || Task.isCancelled { throw CancellationError() }
+      let host = base.host ?? "the computer"
+      if let url = request.url, routed.url != url,
+        let reason = TailnetManager.shared.lastDialError(for: url)
+      {
+        throw Unreachable(message: "Couldn’t reach \(host) over Tailscale (\(reason)).")
+      }
       throw Unreachable(
         message:
-          "Couldn’t reach \(base.host ?? "the computer"). Check that Tailscale is on for both devices and Zuse is running on the computer."
+          "Couldn’t reach \(host). Check that Tailscale is on for both devices and Zuse is running on the computer."
       )
     }
   }

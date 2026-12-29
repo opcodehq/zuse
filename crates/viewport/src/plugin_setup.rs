@@ -3,12 +3,17 @@ use crate::connect_dialog::{self as dialog, Kind};
 use crate::localization::message as tr;
 use crate::onboarding::look;
 use crate::privacy;
+use crate::secret_reference::{Ask, ReferenceCheck};
 use gpui::{prelude::*, *};
 use gpui_base::input::{InputEditorStyle, InputEvent, InputState, TextareaState};
 use zuse_i18n::messages as msg;
 use zuse_protocol::{
-    plugin_setup::{LOCAL_CONFIG_TEMPLATE, LocalServerDraft, ServerAuth, ServerDraft, api_key},
+    plugin_setup::{
+        HOSTED_REFERENCE, LOCAL_CONFIG_TEMPLATE, LocalServerDraft, ServerAuth, ServerDraft,
+        api_key, local_config_values,
+    },
     plugins::{PluginDefinition, PluginRequest, PluginReturnTo},
+    secret_reference::holds_reference,
 };
 
 /// Single-line fields in the dialog.
@@ -85,6 +90,8 @@ pub struct PluginSetup {
     pub workspace_plugin_id: Option<String>,
     /// An existing connection this catalog setup replaces in-place.
     pub reconnect_connection_id: Option<String>,
+    /// Checks the 1Password references of a server this computer reaches.
+    reference_check: Option<Entity<ReferenceCheck>>,
     _inputs: Vec<Subscription>,
 }
 impl EventEmitter<SetupEvent> for PluginSetup {}
@@ -228,9 +235,27 @@ impl PluginSetup {
             busy: false,
             workspace_plugin_id: None,
             reconnect_connection_id: None,
+            reference_check: None,
             colors,
             _inputs: subscriptions,
         }
+    }
+    pub fn set_reference_check(&mut self, ask: Ask, cx: &mut Context<Self>) {
+        self.reference_check = Some(cx.new(|_| ReferenceCheck::new(ask, |_| look::muted())));
+    }
+    /// The check for the server's 1Password references, when it has any.
+    fn references(&self, cx: &mut Context<Self>) -> Option<Entity<ReferenceCheck>> {
+        let values = if self.local {
+            local_config_values(&self.config.read(cx).value())
+        } else {
+            vec![self.secret.read(cx).value().to_string()]
+        };
+        let any = values.iter().any(|value| holds_reference(value));
+        let check = self.reference_check.clone().filter(|_| any)?;
+        check.update(cx, |check, cx| {
+            check.set_values(values.iter().map(String::as_str), cx)
+        });
+        Some(check)
     }
     pub fn set_connection_label(
         &mut self,
@@ -456,6 +481,8 @@ impl PluginSetup {
                 let name = name.trim();
                 if name.is_empty() || name.chars().count() > 60 {
                     Err("Enter a connection name between 1 and 60 characters.")
+                } else if holds_reference(&secret) {
+                    Err(HOSTED_REFERENCE)
                 } else {
                     plugin
                         .api_key_header
@@ -510,6 +537,7 @@ impl Render for PluginSetup {
             SetupTarget::Catalog(p) => p.api_key_header.is_some(),
             SetupTarget::Server => !local && self.auth != ServerAuth::Automatic,
         };
+        let references = if server { self.references(cx) } else { None };
         let field = |title: &'static str, input: Entity<InputState>| {
             let focus = input.read(cx).focus_handle(cx);
             div()
@@ -646,7 +674,8 @@ impl Render for PluginSetup {
         if local {
             body = body.child(
                 area("MCP configuration (JSON)", self.config.clone())
-                    .child(dialog::hint(tr(cx, msg::plugins::plugins_local_hint))),
+                    .child(dialog::hint(tr(cx, msg::plugins::plugins_local_hint)))
+                    .children(references.clone()),
             );
         } else if server {
             body = body.child(field("Server URL", self.url.clone())).child(
@@ -772,10 +801,14 @@ impl Render for PluginSetup {
             ));
         }
         if server && needs_key {
-            body = body.child(dialog::hint(tr(
-                cx,
-                msg::plugins::plugins_add_server_key_hint,
-            )));
+            body = match references {
+                // The other hint is about keys Zuse's servers keep.
+                Some(references) => body.child(references),
+                None => body.child(dialog::hint(tr(
+                    cx,
+                    msg::plugins::plugins_add_server_key_hint,
+                ))),
+            };
         }
         body = body.when_some(self.error, |d, error| {
             d.child(

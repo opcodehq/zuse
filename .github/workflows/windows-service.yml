@@ -1,4 +1,5 @@
-# `zuse daemon` on a real Windows computer: scripts/test-windows-service.py.
+# `zuse daemon` and updates on a real Windows computer:
+# scripts/test-windows-service.py.
 name: Windows background service
 
 on:
@@ -9,6 +10,7 @@ on:
       - crates/commands/src/daemon/windows.rs
       - crates/commands/src/daemon/windows/**
       - crates/engine/src/shutdown.rs
+      - crates/update/src/windows.rs
       - dist/windows/**
       - scripts/test-windows-service.py
   workflow_dispatch:
@@ -41,6 +43,7 @@ jobs:
           shared-key: windows-service
           cache-on-failure: true
       - run: cargo test --locked --profile ci -p zuse-commands --lib daemon
+      - run: cargo test --locked --profile ci -p zuse-update --lib windows
       - run: cargo build --locked --profile ci -p zuse-cli
       - name: Install, crash, stop, update and remove the service
         run: python scripts/test-windows-service.py target/ci/zuse-cli.exe "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"

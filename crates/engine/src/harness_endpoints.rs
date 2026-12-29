@@ -1,7 +1,8 @@
 //! User-configured custom inference endpoints (Vercel Token Pass, OpenRouter,
 //! company gateways, local Ollama/vLLM). Config metadata lives in
-//! `custom-endpoints.json`; API keys live in an owner-only
-//! `custom-endpoint-keys.json` beside it and never leave the engine.
+//! `custom-endpoints.json`; API keys, or the 1Password references that stand
+//! for them, live in an owner-only `custom-endpoint-keys.json` beside it and
+//! never leave the engine.
 use crate::harness_models::HarnessModel;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -19,7 +20,9 @@ use zuse_harness::{
 use zuse_protocol::{
     InferenceEndpoint, InferenceEndpointModel, InferenceProtocol, ProbeInferenceEndpointResult,
     SaveInferenceEndpointRequest,
+    secret_reference::{self, SecretProblem, is_reference, saved_form, shown},
 };
+use zuse_providers::onepassword;
 
 const MAX_ENDPOINTS: usize = 64;
 const MAX_MODELS_PER_ENDPOINT: usize = 512;
@@ -33,6 +36,7 @@ pub(crate) enum EndpointError {
     TooManyEndpoints,
     UnknownEndpoint,
     ProbeFailed(String),
+    Reference(SecretProblem),
     Storage,
 }
 
@@ -49,6 +53,7 @@ impl std::fmt::Display for EndpointError {
             }
             Self::UnknownEndpoint => f.write_str("Unknown inference endpoint."),
             Self::ProbeFailed(msg) => f.write_str(msg),
+            Self::Reference(problem) => write!(f, "{problem}"),
             Self::Storage => f.write_str("The inference endpoint could not be saved."),
         }
     }
@@ -115,12 +120,14 @@ impl CustomEndpoints {
         guard
             .endpoints
             .iter()
-            .map(|e| InferenceEndpoint {
+            .map(|e| (e, guard.keys.get(&e.id)))
+            .map(|(e, key)| InferenceEndpoint {
                 id: e.id.clone(),
                 label: e.label.clone(),
                 endpoint: e.endpoint.clone(),
                 protocol: e.protocol,
-                has_key: guard.keys.contains_key(&e.id),
+                has_key: key.is_some(),
+                secret_reference: key.and_then(|key| shown(key)),
                 cloud_sync: e.cloud_sync && !is_loopback_http(&e.endpoint),
                 preset: e.preset.clone(),
                 models: e.models.clone(),
@@ -146,13 +153,15 @@ impl CustomEndpoints {
             return Err(EndpointError::InvalidLabel);
         }
         let normalized = normalize_base_url(&req.endpoint)?;
-        let cloud_sync = req.cloud_sync && !is_loopback_http(&normalized);
-
-        if let Some(ref k) = req.api_key {
-            let trimmed = k.trim();
-            if !trimmed.is_empty() && !valid_key(trimmed) {
-                return Err(EndpointError::InvalidKey);
-            }
+        let api_key = match &req.api_key {
+            Some(key) => Some(saved_form(key.trim()).map_err(EndpointError::Reference)?),
+            None => None,
+        };
+        if api_key
+            .as_ref()
+            .is_some_and(|k| !k.is_empty() && !valid_key(k))
+        {
+            return Err(EndpointError::InvalidKey);
         }
 
         let mut models = Vec::new();
@@ -189,6 +198,19 @@ impl CustomEndpoints {
             }
             None => unique_slug(&label, &next_endpoints),
         };
+        match api_key {
+            Some(key) if key.is_empty() => {
+                next_keys.remove(&id);
+            }
+            Some(key) => {
+                next_keys.insert(id.clone(), Zeroizing::new(key));
+            }
+            None => {}
+        }
+        // A cloud computer can't read this computer's 1Password.
+        let cloud_sync = req.cloud_sync
+            && !is_loopback_http(&normalized)
+            && !next_keys.get(&id).is_some_and(|key| is_reference(key));
 
         let stored = StoredEndpoint {
             id: id.clone(),
@@ -210,15 +232,6 @@ impl CustomEndpoints {
                 return Err(EndpointError::TooManyEndpoints);
             }
             next_endpoints.push(stored);
-        }
-
-        if let Some(k) = req.api_key {
-            let trimmed = k.trim();
-            if trimmed.is_empty() {
-                next_keys.remove(&id);
-            } else {
-                next_keys.insert(id.clone(), Zeroizing::new(trimmed.to_owned()));
-            }
         }
 
         if let Some(path) = &self.config_path {
@@ -354,6 +367,14 @@ impl CustomEndpoints {
             .filter(|k| !k.is_empty())
             .map(|k| Zeroizing::new(k.to_owned()))
             .or_else(|| existing_id.and_then(|id| self.saved_key(id)));
+        let effective_key = match effective_key {
+            Some(key) => Some(
+                onepassword::resolve_key(&key)
+                    .await
+                    .map_err(EndpointError::Reference)?,
+            ),
+            None => None,
+        };
 
         let models_url = format!("{normalized}/models");
         let client = reqwest::Client::builder()
@@ -563,8 +584,12 @@ fn valid_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
+/// A key, or the 1Password reference that stands for one.
 fn valid_key(key: &str) -> bool {
-    !key.is_empty() && key.len() <= 2048 && key.bytes().all(|b| b.is_ascii_graphic())
+    match secret_reference::parse(key) {
+        Some(reference) => reference.is_ok(),
+        None => !key.is_empty() && key.len() <= 2048 && key.bytes().all(|b| b.is_ascii_graphic()),
+    }
 }
 
 fn unique_slug(label: &str, existing: &[StoredEndpoint]) -> String {
@@ -690,6 +715,40 @@ mod tests {
         let after_delete = store.delete("vercel-token-pass").unwrap();
         assert!(after_delete.is_empty());
         assert!(store.models().is_empty());
+    }
+
+    #[test]
+    fn a_reference_is_kept_here_and_not_synced() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = CustomEndpoints::open(dir.path());
+        let save = |id: Option<&str>, api_key: Option<&str>| {
+            store.save(SaveInferenceEndpointRequest {
+                id: id.map(str::to_owned),
+                label: "Gateway".into(),
+                endpoint: "https://gateway.example/v1".into(),
+                protocol: InferenceProtocol::ChatCompletions,
+                api_key: api_key.map(str::to_owned),
+                cloud_sync: true,
+                preset: None,
+                models: vec![],
+            })
+        };
+        let reference = "op://My Vault/Gateway/key";
+        let saved = save(None, Some(reference)).unwrap();
+        assert_eq!(saved[0].secret_reference.as_deref(), Some(reference));
+        assert!(!saved[0].cloud_sync);
+        // Editing something else keeps the reference, and keeps it here.
+        assert!(!save(Some("gateway"), None).unwrap()[0].cloud_sync);
+        let reopened = CustomEndpoints::open(dir.path()).list();
+        assert_eq!(reopened[0].secret_reference.as_deref(), Some(reference));
+        assert!(matches!(
+            save(Some("gateway"), Some("op://nowhere")),
+            Err(EndpointError::Reference(SecretProblem::Malformed))
+        ));
+
+        let replaced = save(Some("gateway"), Some("made-up-key")).unwrap();
+        assert_eq!(replaced[0].secret_reference, None);
+        assert!(replaced[0].cloud_sync);
     }
 
     #[test]

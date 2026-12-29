@@ -54,6 +54,7 @@ members = [
     "crates/remote",
     "crates/tailnet",
     "crates/web-link",
+    "crates/web-sensitive",
     "crates/wsl",
     "crates/keep-awake",
     "crates/plugins",

@@ -1,10 +1,13 @@
 // User-configured inference endpoints (Vercel Token Pass, OpenRouter, custom HTTPS, local Ollama).
 import { onConnected, rpc } from "@/core/connection";
 import { M } from "@/core/methods";
+import { holdsReference } from "@/core/secretReference";
 import { Dialog as KDialog } from "@kobalte/core/dialog";
 import { createSignal, For, Show } from "solid-js";
 import { message } from "./data";
+import { t } from "./i18n";
 import { loadHarnesses } from "./providers";
+import { ReferenceCheck, referenceRefusal } from "./ReferenceCheck";
 import { ActionButton, Card, ErrorStrip, Group, Meta, Row, Switch } from "./widgets";
 
 export type InferenceProtocol = "chat-completions" | "responses" | "messages";
@@ -21,6 +24,8 @@ export interface InferenceEndpoint {
   endpoint: string;
   protocol: InferenceProtocol;
   hasKey: boolean;
+  /** The saved key is this 1Password reference. */
+  secretReference?: string;
   cloudSync: boolean;
   preset?: string;
   models: InferenceEndpointModel[];
@@ -169,7 +174,7 @@ export function InferenceEndpoints() {
     setName(ep.label);
     setEndpoint(ep.endpoint);
     setProtocol(ep.protocol);
-    setApiKey("");
+    setApiKey(ep.secretReference ?? "");
     setCloudSync(ep.cloudSync);
     setManualModels(ep.models.map((m) => m.id).join(", "));
     setAdvanced(true);
@@ -181,6 +186,7 @@ export function InferenceEndpoints() {
     preset() === "local" ||
     endpoint().trim().startsWith("http://127.0.0.1") ||
     endpoint().trim().startsWith("http://localhost");
+  const inOnePassword = () => holdsReference(apiKey());
   const isCustom = () => preset() === "custom" || preset() === "local";
 
   const save = async () => {
@@ -198,6 +204,11 @@ export function InferenceEndpoints() {
     }
     if (!editId() && !trimmedKey && !isLocal()) {
       setFormError("Paste an API key first.");
+      return;
+    }
+    const refused = referenceRefusal([trimmedKey]);
+    if (refused) {
+      setFormError(refused);
       return;
     }
     const models: InferenceEndpointModel[] = manualModels()
@@ -218,7 +229,7 @@ export function InferenceEndpoints() {
         endpoint: trimmedUrl,
         protocol: protocol(),
         apiKey: trimmedKey ? trimmedKey : null,
-        cloudSync: cloudSync() && !isLocal(),
+        cloudSync: cloudSync() && !isLocal() && !inOnePassword(),
         preset: preset(),
         models,
       })) as InferenceEndpoint[];
@@ -368,13 +379,14 @@ export function InferenceEndpoints() {
                   <input
                     class="ie-input"
                     data-mono="true"
-                    type="password"
+                    type={inOnePassword() ? "text" : "password"}
                     autocomplete="off"
                     spellcheck="false"
                     value={apiKey()}
-                    placeholder="Paste your API key"
+                    placeholder="Paste an API key or a 1Password reference"
                     onInput={(e) => setApiKey(e.currentTarget.value)}
                   />
+                  <ReferenceCheck values={[apiKey()]} />
                   <Show when={!isCustom() && !advanced()}>
                     <span class="ie-hint">
                       Models are fetched automatically from <span class="st-mono">{currentPreset().sub}</span>.
@@ -421,9 +433,13 @@ export function InferenceEndpoints() {
                 <div class="ie-toggle-row">
                   <div>
                     <div class="ie-toggle-title">Use in Zuse Cloud</div>
-                    <div class="ie-toggle-desc">Deliver encrypted key to cloud workspaces</div>
+                    <div class="ie-toggle-desc">
+                      {inOnePassword()
+                        ? t("secrets-reference_local", "1Password references work only on this computer")
+                        : "Deliver encrypted key to cloud workspaces"}
+                    </div>
                   </div>
-                  <Switch checked={cloudSync()} label="Use in Zuse Cloud" onChange={setCloudSync} />
+                  <Switch checked={cloudSync() && !inOnePassword()} disabled={inOnePassword()} label="Use in Zuse Cloud" onChange={setCloudSync} />
                 </div>
               </Show>
 

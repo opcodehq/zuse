@@ -1058,7 +1058,7 @@ fn agent_tile(agent: AgentId) -> Div {
 }
 
 /// The agent's own mark.
-fn agent_mark(agent: AgentId) -> AnyElement {
+pub(super) fn agent_mark(agent: AgentId) -> AnyElement {
     match agent {
         AgentId::Codex => img(codex_mark().clone())
             .size(px(14.))

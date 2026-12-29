@@ -287,6 +287,50 @@ same release, publishing every platform whose installers succeeded. The version
 tag stays unchanged.
 
 
+## Package managers
+
+`package-managers.yml` runs at the end of a stable release. It writes three
+definitions from the release's `SHA256SUMS` with `scripts/package_managers.py`,
+installs each one on its own system, and publishes the ones that pass:
+
+| Package manager | Definition | Checks | Who updates Zuse |
+| --- | --- | --- | --- |
+| Homebrew | cask in `opcodehq/homebrew-tap` | `brew style`, `brew audit`, install on a Mac | Zuse (`auto_updates true`); `brew upgrade` compares versions, so it can go first |
+| winget | manifests for `OpcodeHQ.Zuse` in `microsoft/winget-pkgs` | `winget validate`, install on Windows | Zuse, like every copy that Setup installed; `winget upgrade` compares versions, so it can go first |
+| AUR | `PKGBUILD` for `zuse-bin`, which unpacks the `.deb` | `makepkg`, `namcap`, install on Arch | pacman, through an AUR helper |
+
+`zuse_update::PackageManager` tells the app whether Homebrew or pacman installed
+it, from their own records. winget runs Setup, and the app updates every Setup
+installation by running the next release's Setup without questions
+(`InstallKind::WindowsSetup`). Previews are never published to package managers.
+
+A pull request that touches these files runs the same checks against the latest
+release and publishes nothing. To write the files locally, run
+`python3 scripts/package_managers.py v0.30.2 OUTPUT`.
+
+### Switching publishing on
+
+Each package manager stays off until its secret exists in this repository. Its
+publish job then says so in a notice and passes. To switch one on:
+
+1. **Homebrew.** Create the public repository `opcodehq/homebrew-tap` with a
+   `main` branch. Make a key with `ssh-keygen -t ed25519 -N '' -f tap-key`, add
+   `tap-key.pub` to that repository as a deploy key with write access, and save
+   the private key as the secret `HOMEBREW_TAP_KEY`.
+2. **winget.** With the GitHub account that should open the pull requests, fork
+   `microsoft/winget-pkgs` and sign Microsoft's contributor agreement when its
+   bot asks on the first one. Create a classic token with the `public_repo`
+   scope and save it as `WINGET_TOKEN`. Microsoft reviews the first version by
+   hand.
+3. **AUR.** `zuse-bin` already belongs to a community maintainer. Create an AUR
+   account, then ask them on the package page to add it as a co-maintainer or
+   to hand the package over. Add a new SSH public key to the account and save
+   the private key as `AUR_KEY`.
+
+Then run **Package managers** from the Actions tab with **Publish** checked, or
+wait for the next stable release. Remove "Coming soon" from `install.mdx` for
+each one that is live.
+
 ## Release build scheduling
 
 `prebuild.yml` compiles the current main commit ahead of tagging. An active
@@ -354,7 +398,10 @@ writes the release's notes:
 1. Bump `[workspace.package] version` in `Cargo.toml` (and `Cargo.lock`), the
    SDK in `packages/sdk`, the README download links and the versions in this
    document.
-2. Add the `## X.Y.Z - YYYY-MM-DD` section to `CHANGELOG.md`.
+2. Run `python3 scripts/changelog.py release X.Y.Z`. It moves the entries in
+   `changelog.d/` into a new section of `CHANGELOG.md` and deletes their files.
+   Leave out one that isn't ready to announce with `--hold NAME`. Then put the
+   section's entries in the order people should read them.
 3. Add an `"X.Y.Z"` entry to `crates/ui/assets/whats-new.json`, the in-app
    What's new dialog and sidebar card: a one-line `summary`, a `scene` (the
    headline feature drawn with the app's own surfaces), a `tint` and 2 to 4

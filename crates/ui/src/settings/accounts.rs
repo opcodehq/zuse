@@ -94,7 +94,7 @@ pub enum LoadTrigger {
     Refresh,
     /// After a completed add-account login flow.
     PostLogin,
-    /// After Switch/Forget succeeds.
+    /// After Switch/Forget succeeds, or someone else signed in to Zuse.
     PostAction,
 }
 
@@ -159,6 +159,26 @@ pub fn format_reset(resets_at: Option<DateTime<Utc>>, now: DateTime<Utc>) -> Opt
     } else {
         format!("resets {}", local.format("%b %-d"))
     })
+}
+
+/// Usage is checked every few minutes while Zuse is open. Past this age the
+/// meters may be wrong, and say so.
+const USAGE_OLD_AFTER: chrono::Duration = chrono::Duration::minutes(15);
+
+fn usage_checked_at(account: &AgentAccount) -> Option<DateTime<Utc>> {
+    DateTime::from_timestamp_millis(account.usage_fetched_at?)
+}
+
+/// Whether an account's meters may no longer be right.
+pub(crate) fn usage_is_old(account: &AgentAccount, now: DateTime<Utc>) -> bool {
+    account.usage_error.is_some()
+        || usage_checked_at(account).is_some_and(|at| now - at > USAGE_OLD_AFTER)
+}
+
+/// "Updated 3 hr ago".
+pub(crate) fn usage_age(account: &AgentAccount, now: DateTime<Utc>) -> Option<String> {
+    let age = crate::pull_requests::short_relative_time(usage_checked_at(account)?, now);
+    Some(format!("Updated {age}"))
 }
 
 /// "Session: resets 3:45 PM · Week: resets Thu" — the usage meters' tooltip.
@@ -453,13 +473,30 @@ impl LoginFlow {
     }
 }
 
-/// The last accounts list per target device (`None` = this device), shared
-/// by every accounts view so a re-opened Settings paints instantly and
-/// revalidates in place instead of flashing a skeleton.
+/// The last accounts list of each computer, shared by every accounts view so
+/// a re-opened Settings paints instantly and revalidates in place instead of
+/// flashing a skeleton, and so all of them show the same usage.
 #[derive(Default)]
 pub(crate) struct AccountsSnapshotCache(
-    pub(crate) std::collections::HashMap<(Option<String>, Option<String>), AgentAccountsSnapshot>,
+    pub(crate) std::collections::HashMap<AccountsKey, AgentAccountsSnapshot>,
 );
+
+/// A computer's device id and the signed-in Zuse account.
+pub(crate) type AccountsKey = (Option<String>, Option<String>);
+
+impl AccountsSnapshotCache {
+    /// Whose accounts a view shows: `target`, or the computer `state` is
+    /// connected to. That one is named too, because Settings shows every
+    /// other computer through a connection of its own, without a target.
+    pub(crate) fn key(state: &AppState, target: Option<&str>) -> AccountsKey {
+        (
+            target
+                .or(state.local_device_id.as_deref())
+                .map(str::to_owned),
+            state.cloud_user_id().map(str::to_owned),
+        )
+    }
+}
 
 impl gpui::Global for AccountsSnapshotCache {}
 
@@ -548,7 +585,7 @@ impl AccountsPage {
                 this.busy_account = None;
                 this.refreshing = false;
                 this.error = None;
-                this.load(false, cx);
+                this.load(LoadTrigger::PostAction, cx);
             }
             cx.notify();
         });
@@ -622,7 +659,7 @@ impl AccountsPage {
         // Paint from the last list (this session) or the engine's persisted
         // usage, then force one probe to update in place — the skeleton only
         // ever shows on a genuinely first load.
-        page.load(force_usage_for(LoadTrigger::Mount), cx);
+        page.load(LoadTrigger::Mount, cx);
         page
     }
 
@@ -702,16 +739,24 @@ impl AccountsPage {
         }
     }
 
+    fn cache_key(&self, cx: &App) -> AccountsKey {
+        AccountsSnapshotCache::key(self.state.read(cx), self.target_device.as_deref())
+    }
+
     /// Stale-while-revalidate: a painted snapshot stays on screen while the
     /// list runs. With nothing to paint yet, a forced load first takes the
     /// engine's plain list (last known usage, no network) so rows appear at
     /// once, then the probed list replaces it.
-    fn load(&mut self, force_usage: bool, cx: &mut Context<Self>) {
+    fn load(&mut self, trigger: LoadTrigger, cx: &mut Context<Self>) {
+        let force_usage = force_usage_for(trigger);
+        // Someone is waiting for this one: the engine then also checks accounts
+        // a background load leaves alone for now.
+        let manual = !matches!(trigger, LoadTrigger::Mount | LoadTrigger::PostAction);
         let Some(engine) = self.state.read(cx).engine().cloned() else {
             self.snapshot = Loadable::Error("Engine not connected".into());
             return;
         };
-        let key = (self.target_device.clone(), self.owner.clone());
+        let key = self.cache_key(cx);
         if !matches!(self.snapshot, Loadable::Ready(_)) {
             self.snapshot = match cx
                 .try_global::<AccountsSnapshotCache>()
@@ -723,7 +768,8 @@ impl AccountsPage {
         }
         let paint_first = force_usage && !matches!(self.snapshot, Loadable::Ready(_));
         self.refreshing = true;
-        let params = self.params(serde_json::json!({ "forceUsage": force_usage }));
+        let params =
+            self.params(serde_json::json!({ "forceUsage": force_usage, "manual": manual }));
         let plain = self.params(serde_json::json!({ "forceUsage": false }));
         self.load_task = Some(cx.spawn(async move |this, cx| {
             let fetch = |params: serde_json::Value| {
@@ -743,7 +789,7 @@ impl AccountsPage {
             if paint_first && let Ok(snapshot) = fetch(plain).await {
                 let key = key.clone();
                 this.update(cx, |page, cx| {
-                    if (page.target_device.clone(), page.owner.clone()) != key {
+                    if page.cache_key(cx) != key {
                         return;
                     }
                     cx.default_global::<AccountsSnapshotCache>()
@@ -756,7 +802,7 @@ impl AccountsPage {
             }
             let result = fetch(params).await;
             this.update(cx, |page, cx| {
-                if (page.target_device.clone(), page.owner.clone()) != key {
+                if page.cache_key(cx) != key {
                     return;
                 }
                 page.refreshing = false;
@@ -829,11 +875,11 @@ impl AccountsPage {
             "accountId": account.id,
             "harness": account.harness,
         }));
-        let key = (self.target_device.clone(), self.owner.clone());
+        let key = self.cache_key(cx);
         self.action_task = Some(cx.spawn(async move |this, cx| {
             let result = engine.client().call(method, params).await;
             this.update(cx, |page, cx| {
-                if (page.target_device.clone(),page.owner.clone())!=key {return;}
+                if page.cache_key(cx) != key {return;}
                 page.busy_account = None;
                 match result.map(serde_json::from_value::<AgentAccountsSnapshot>) {
                     Ok(Ok(snapshot)) => {
@@ -847,7 +893,7 @@ impl AccountsPage {
                     // An older engine's reply without the list: fetch it.
                     Ok(Err(_)) => {
                         page.account_rows.update(cx, |rows,cx| rows.finish(Err("Unable to read the updated account list. Refresh before trying again.".into()),cx));
-                        page.load(force_usage_for(LoadTrigger::PostAction), cx);
+                        page.load(LoadTrigger::PostAction, cx);
                     }
                     Err(err) => {
                         if let Some(previous) = previous {
@@ -1017,7 +1063,7 @@ impl AccountsPage {
                     Ok(_) => {
                         let harness = flow.harness;
                         page.login = None;
-                        page.load(force_usage_for(LoadTrigger::PostLogin), cx);
+                        page.load(LoadTrigger::PostLogin, cx);
                         note_sign_in(harness, page.target_device.clone(), cx);
                         crate::pickers::agent_accounts_changed(cx);
                     }
@@ -1091,7 +1137,7 @@ impl AccountsPage {
                 AgentLoginStatus::Done => {
                     let harness = flow.harness;
                     self.login = None;
-                    self.load(force_usage_for(LoadTrigger::PostLogin), cx);
+                    self.load(LoadTrigger::PostLogin, cx);
                     note_sign_in(harness, self.target_device.clone(), cx);
                     crate::pickers::agent_accounts_changed(cx);
                     true
@@ -1267,8 +1313,8 @@ impl AccountsPage {
                     .into_any_element(),
             );
         }
-        // Meters XOR the reason they're missing — the reason joins the meta
-        // line, so a failed probe never changes the row's height.
+        // The reason meters are missing (or old) joins the meta line, so a
+        // failed probe never changes the row's height.
         let usage: AnyElement = if account.usage_windows.is_empty() {
             meta.extend(self.render_usage_missing(account, theme));
             div()
@@ -1276,6 +1322,13 @@ impl AccountsPage {
                 .flex_none()
                 .into_any_element()
         } else {
+            // The meters are the last good check: say why there is no newer one.
+            meta.extend(account.usage_error.clone().map(|reason| {
+                div()
+                    .text_color(theme.warning)
+                    .child(SensitiveText::new(reason))
+                    .into_any_element()
+            }));
             let resets = usage_resets(&account.usage_windows, now);
             div()
                 .id(("account-usage", ix))
@@ -1284,6 +1337,7 @@ impl AccountsPage {
                 .flex()
                 .flex_col()
                 .gap(px(2.0))
+                .when(usage_is_old(account, now), |el| el.opacity(0.6))
                 .tip(resets)
                 .children(
                     account
@@ -1864,111 +1918,108 @@ impl AccountsPage {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let refreshing = self.refreshing || matches!(self.snapshot, Loadable::Loading);
-        let content: AnyElement =
-            match &self.snapshot {
-                Loadable::Idle | Loadable::Loading => self.render_embedded_skeleton(theme, cx),
-                Loadable::Error(message) => widgets::error_strip(theme, message.clone())
-                    .mt(px(4.0))
-                    .id("accounts-inline-retry")
-                    .role(gpui::Role::Button)
-                    .aria_label(tr(cx, msg::native::retry_loading_accounts))
-                    .tab_index(0)
-                    .cursor_pointer()
-                    .focus_visible(|s| s.border_2().border_color(theme.accent))
-                    .on_click(cx.listener(|page, _, _, cx| {
-                        page.load(force_usage_for(LoadTrigger::Retry), cx)
-                    }))
-                    .child(div().flex_1())
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_color(theme.text_muted)
-                            .child(SharedString::from("Retry")),
-                    )
-                    .into_any_element(),
-                Loadable::Ready(snapshot) => {
-                    let accounts = provider_accounts(snapshot, harness)
-                        .into_iter()
-                        .cloned()
-                        .collect::<Vec<_>>();
-                    let empty = accounts.is_empty();
-                    self.account_rows.update(cx, |rows, cx| {
-                        rows.sync(
-                            zuse_viewport::provider_accounts::Data {
-                                scope: self.account_scope(),
-                                accounts,
-                                blocked: self.busy_account.is_some()
-                                    || self.login.as_ref().is_some_and(|flow| {
-                                        !matches!(flow.step, LoginStep::Failed { .. })
-                                    }),
-                            },
-                            cx,
-                        )
-                    });
-                    // Adding is the list's last row, not a header button —
-                    // it sits where the next account will appear. A
-                    // one-login agent that is connected has nothing to add.
-                    // Nothing signed in yet: a clear primary sign-in, with
-                    // the CLI's own login command as the alternative.
-                    let sign_in = (empty
-                        || self
-                            .login
-                            .as_ref()
-                            .is_some_and(|flow| flow.harness == harness))
-                    .then(|| self.render_inline_login(harness, cx));
-                    let add_row = (!empty && !keeps_one_login(harness)).then(|| {
-                        div()
-                            .pt(px(4.0))
-                            .border_t_1()
-                            .border_color(widgets::row_divider(theme))
-                            .flex()
-                            .flex_row()
-                            .flex_wrap()
-                            .gap(px(12.0))
-                            .children(login_options(harness).into_iter().enumerate().map(
-                                |(ix, option)| {
-                                    let label = add_option_label(harness, option, empty);
-                                    let hover_key = format!("accounts-add-{ix}-hover");
-                                    div()
-                                        .id(("accounts-add", ix))
-                                        .h(px(24.0))
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(6.0))
-                                        .rounded(px(5.0))
-                                        .text_size(crate::typography::text_xs())
-                                        .text_color(crate::motion::hover_blend(
-                                            &hover_key,
-                                            theme.text_muted,
-                                            theme.text,
-                                        ))
-                                        .on_hover(crate::motion::hover_listener(hover_key))
-                                        .cursor_pointer()
-                                        .role(gpui::Role::Button)
-                                        .aria_label(label.clone())
-                                        .tab_index(0)
-                                        .focus_visible(|s| s.border_2().border_color(theme.accent))
-                                        .on_click(cx.listener(move |page, _, _, cx| {
-                                            page.start_login(harness, option.provider, cx)
-                                        }))
-                                        .child(
-                                            crate::icons::icon(crate::icons::PLUS)
-                                                .size(px(12.0))
-                                                .text_color(theme.text_muted),
-                                        )
-                                        .child(SharedString::from(label))
-                                },
-                            ))
-                    });
+        let content: AnyElement = match &self.snapshot {
+            Loadable::Idle | Loadable::Loading => self.render_embedded_skeleton(theme, cx),
+            Loadable::Error(message) => widgets::error_strip(theme, message.clone())
+                .mt(px(4.0))
+                .id("accounts-inline-retry")
+                .role(gpui::Role::Button)
+                .aria_label(tr(cx, msg::native::retry_loading_accounts))
+                .tab_index(0)
+                .cursor_pointer()
+                .focus_visible(|s| s.border_2().border_color(theme.accent))
+                .on_click(cx.listener(|page, _, _, cx| page.load(LoadTrigger::Retry, cx)))
+                .child(div().flex_1())
+                .child(
                     div()
+                        .flex_none()
+                        .text_color(theme.text_muted)
+                        .child(SharedString::from("Retry")),
+                )
+                .into_any_element(),
+            Loadable::Ready(snapshot) => {
+                let accounts = provider_accounts(snapshot, harness)
+                    .into_iter()
+                    .cloned()
+                    .collect::<Vec<_>>();
+                let empty = accounts.is_empty();
+                self.account_rows.update(cx, |rows, cx| {
+                    rows.sync(
+                        zuse_viewport::provider_accounts::Data {
+                            scope: self.account_scope(),
+                            accounts,
+                            blocked: self.busy_account.is_some()
+                                || self.login.as_ref().is_some_and(|flow| {
+                                    !matches!(flow.step, LoginStep::Failed { .. })
+                                }),
+                        },
+                        cx,
+                    )
+                });
+                // Adding is the list's last row, not a header button —
+                // it sits where the next account will appear. A
+                // one-login agent that is connected has nothing to add.
+                // Nothing signed in yet: a clear primary sign-in, with
+                // the CLI's own login command as the alternative.
+                let sign_in = (empty
+                    || self
+                        .login
+                        .as_ref()
+                        .is_some_and(|flow| flow.harness == harness))
+                .then(|| self.render_inline_login(harness, cx));
+                let add_row = (!empty && !keeps_one_login(harness)).then(|| {
+                    div()
+                        .pt(px(4.0))
+                        .border_t_1()
+                        .border_color(widgets::row_divider(theme))
                         .flex()
-                        .flex_col()
-                        .child(self.account_rows.clone())
-                        .children(sign_in)
-                        .children(add_row)
-                        .into_any_element()
-                }
-            };
+                        .flex_row()
+                        .flex_wrap()
+                        .gap(px(12.0))
+                        .children(login_options(harness).into_iter().enumerate().map(
+                            |(ix, option)| {
+                                let label = add_option_label(harness, option, empty);
+                                let hover_key = format!("accounts-add-{ix}-hover");
+                                div()
+                                    .id(("accounts-add", ix))
+                                    .h(px(24.0))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .rounded(px(5.0))
+                                    .text_size(crate::typography::text_xs())
+                                    .text_color(crate::motion::hover_blend(
+                                        &hover_key,
+                                        theme.text_muted,
+                                        theme.text,
+                                    ))
+                                    .on_hover(crate::motion::hover_listener(hover_key))
+                                    .cursor_pointer()
+                                    .role(gpui::Role::Button)
+                                    .aria_label(label.clone())
+                                    .tab_index(0)
+                                    .focus_visible(|s| s.border_2().border_color(theme.accent))
+                                    .on_click(cx.listener(move |page, _, _, cx| {
+                                        page.start_login(harness, option.provider, cx)
+                                    }))
+                                    .child(
+                                        crate::icons::icon(crate::icons::PLUS)
+                                            .size(px(12.0))
+                                            .text_color(theme.text_muted),
+                                    )
+                                    .child(SharedString::from(label))
+                            },
+                        ))
+                });
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(self.account_rows.clone())
+                    .children(sign_in)
+                    .children(add_row)
+                    .into_any_element()
+            }
+        };
         div()
             .id("accounts-embedded")
             .track_focus(&self.inline_focus)
@@ -2004,9 +2055,9 @@ impl AccountsPage {
                             .tip("Refresh usage")
                             .tab_index(0)
                             .focus_visible(|s| s.border_2().border_color(theme.accent))
-                            .on_click(cx.listener(|page, _, _, cx| {
-                                page.load(force_usage_for(LoadTrigger::Refresh), cx)
-                            }))
+                            .on_click(
+                                cx.listener(|page, _, _, cx| page.load(LoadTrigger::Refresh, cx)),
+                            )
                             .child(
                                 crate::icons::icon(crate::icons::REFRESH)
                                     .size(px(13.0))
@@ -2167,7 +2218,7 @@ impl Render for AccountsPage {
                         .focus_visible(|s| s.border_2().border_color(theme.accent).opacity(1.0))
                         .on_click(cx.listener(|this, _, _, cx| {
                             // Retry IS the visit's first successful list — force usage.
-                            this.load(force_usage_for(LoadTrigger::Retry), cx)
+                            this.load(LoadTrigger::Retry, cx)
                         }))
                         .child(
                             div()
@@ -2351,10 +2402,7 @@ impl Render for AccountsPage {
 .role(gpui::Role::Button)
 .focus_visible(|s| s.border_2().border_color(theme.accent).opacity(1.0))
 .on_click(cx.listener(|this, _, _, cx| {
-                                                this.load(
-                                                    force_usage_for(LoadTrigger::Refresh),
-                                                    cx,
-                                                )
+                                                this.load(LoadTrigger::Refresh, cx)
                                             }))
                                             .child(
                                                 crate::icons::icon(crate::icons::REFRESH)

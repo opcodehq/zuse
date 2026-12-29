@@ -1,5 +1,8 @@
 //! Input rules shared by native and browser plugin setup.
-use crate::plugins::{PluginApiKey, PluginRequest, PluginReturnTo};
+use crate::{
+    plugins::{PluginApiKey, PluginRequest, PluginReturnTo},
+    secret_reference::holds_reference,
+};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -52,7 +55,13 @@ pub fn api_key(header: &str, raw: &str) -> Result<PluginApiKey, &'static str> {
     })
 }
 
+/// Zuse's servers reach these plugins, and must never be sent a value read here.
+pub const HOSTED_REFERENCE: &str =
+    "This plugin runs on Zuse's servers, which can't read your 1Password. Paste the key itself.";
+
 impl ServerDraft {
+    /// A server whose key is a 1Password reference is reached from the
+    /// computer that can read it; any other runs on Zuse's servers.
     pub fn request(
         self,
         tenant: &str,
@@ -80,6 +89,15 @@ impl ServerDraft {
             ServerAuth::Bearer => Some(api_key("Authorization", &self.secret)?),
             ServerAuth::Header => Some(api_key(&self.header, &self.secret)?),
         };
+        if let Some(key) = key.as_ref().filter(|key| holds_reference(&key.value)) {
+            if !tenant.starts_with("personal:") {
+                return Err(
+                    "A 1Password reference is read on this computer. Add the server to your personal workspace.",
+                );
+            }
+            let headers = [(key.header.clone(), key.value.clone())].into();
+            return local_url_request(tenant, name, url, headers);
+        }
         Ok(PluginRequest::AddServer {
             tenant_id: tenant.into(),
             request_id: uuid::Uuid::new_v4().to_string(),
@@ -330,6 +348,11 @@ const LOCAL_URL_INVALID: &str =
 pub const LOCAL_CONFIG_TEMPLATE: &str = r#"{"command":"","args":[]}"#;
 pub const LOCAL_CONFIG_INVALID: &str = "Enter a valid stdio MCP configuration with one command, an args array, and optional env values.";
 
+/// The values of the variables in a [`LocalServerDraft::config`].
+pub fn local_config_values(config: &str) -> Vec<String> {
+    parse_local_config(config).map_or(vec![], |(_, _, env)| env.into_values().collect())
+}
+
 /// A local stdio server form. Environment values may be secrets, so no Debug.
 #[derive(Default)]
 pub struct LocalServerDraft {
@@ -485,5 +508,41 @@ mod tests {
             .request("tenant", PluginReturnTo::Web)
             .is_err()
         );
+    }
+
+    #[test]
+    fn a_reference_is_reached_from_this_computer_and_never_sent_to_a_server() {
+        let draft = || ServerDraft {
+            name: "Tools".into(),
+            url: "https://tools.example/mcp".into(),
+            auth: ServerAuth::Bearer,
+            secret: "op://Work/Tools/token".into(),
+            ..Default::default()
+        };
+        let request = draft().request("personal:a", PluginReturnTo::Web).unwrap();
+        let PluginRequest::AddLocalServer { url, headers, .. } = &request else {
+            panic!("expected a server reached from this computer");
+        };
+        assert_eq!(url.as_deref(), Some("https://tools.example/mcp"));
+        assert_eq!(headers["Authorization"], "Bearer op://Work/Tools/token");
+        assert!(!request.hosts_reference());
+        assert!(
+            draft()
+                .request("organization:b", PluginReturnTo::Web)
+                .is_err()
+        );
+
+        let connect = |key: &str| PluginRequest::Connect {
+            tenant_id: "personal:a".into(),
+            plugin_id: "p".into(),
+            label: "P".into(),
+            request_id: "r".into(),
+            return_to: None,
+            api_key: Some(key.into()),
+            workspace_plugin_id: None,
+            reconnect_connection_id: None,
+        };
+        assert!(connect("Bearer op://Work/Tools/token").hosts_reference());
+        assert!(!connect("made-up-key").hosts_reference());
     }
 }

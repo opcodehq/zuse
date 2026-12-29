@@ -32,7 +32,10 @@ jobs:
     timeout-minutes: 4
     runs-on: ubuntu-24.04
     steps:
+      # A pull request is checked out merged into its base; the base is HEAD^1.
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
       - uses: actions/checkout@v4
         with:
           repository: opcodehq/zkit
@@ -46,6 +49,8 @@ jobs:
           components: rustfmt
       - run: cargo fmt --all --check
       - run: python3 scripts/check-localization.py
+      - name: Changelog entries are in changelog.d
+        run: python3 scripts/changelog.py check ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}
       - name: Script tests
         run: python3 -m unittest discover -s scripts -p 'test_*.py'
       - name: SDK tests

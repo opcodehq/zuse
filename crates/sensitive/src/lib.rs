@@ -13,11 +13,14 @@ mod assignment;
 mod email;
 mod ip;
 mod money;
+mod pasted;
 mod private_key;
 mod run;
 mod token;
 
 use std::ops::Range;
+
+pub use pasted::{Key, Part, split};
 
 /// What a [`Match`] holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

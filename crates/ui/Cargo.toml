@@ -186,6 +186,7 @@ zuse-orb.workspace = true
 zuse-veil.workspace = true
 zuse-voice = { path = "../voice" }
 url = "2"
+zeroize = "1"
 percent-encoding = "2"
 zip.workspace = true
 zuse-protocol.workspace = true
@@ -198,6 +199,7 @@ zuse-doc.workspace = true
 zuse-engine.workspace = true
 zuse-providers.workspace = true
 zuse-rpc.workspace = true
+zuse-sensitive.workspace = true
 zuse-preview.workspace = true
 zuse-sync.workspace = true
 zuse-update.workspace = true
@@ -307,7 +309,7 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Securit
 
 [[example]]
 name = "private-secrets-fixture"
-required-features = ["appshots-fixture"]
+required-features = ["appshots-fixture", "browser-fixture"]
 
 [[example]]
 name = "website-fixture"

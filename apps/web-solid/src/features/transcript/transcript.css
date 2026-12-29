@@ -281,7 +281,10 @@ button.t-report:hover { color: var(--text); }
   width: 100%; min-height: 44px; resize: none; border: 0; outline: none; background: transparent;
   font-size: var(--text-md); line-height: 22px; color: var(--text);
 }
+/* The card is the field: the caret shows where typing goes. */
+.t-question-input:focus-visible { outline: none; }
 .t-question-input::placeholder { color: var(--text-faint); }
+.t-question-error { font-size: var(--text-xs); line-height: 16px; color: var(--danger); overflow-wrap: anywhere; }
 .t-question-foot { display: flex; align-items: center; gap: 8px; font-size: var(--text-xs); color: var(--text-muted); }
 .t-question-foot > span { flex: 1; }
 
@@ -318,6 +321,14 @@ button.t-report:hover { color: var(--text); }
 .t-root .md a[data-web]:not(.md-ref):not(:has(> img))::before {
   content: ""; display: inline-block; width: 0.93em; height: 0.93em; margin-inline-end: 0.25em; vertical-align: -0.12em; background: currentColor;
   mask: url("@repo/crates/icons/assets/zuse/globe.svg") center / contain no-repeat;
+}
+.t-root .md a[data-key] {
+  display: inline-block; padding: 0 6px; border-radius: 5px; background: color-mix(in srgb, var(--text) 8%, transparent);
+  color: var(--text); text-decoration: none; cursor: default;
+}
+.t-root .md a[data-key]::before {
+  content: ""; display: inline-block; width: 12px; height: 12px; margin-right: 4px; vertical-align: -1px; background: currentColor;
+  mask: url("@repo/crates/icons/assets/zuse/key-minimalistic.svg") center / contain no-repeat;
 }
 .t-root .md a[data-local] { text-decoration-style: dotted; cursor: default; }
 .t-root .md strong { font-weight: 600; color: var(--text-strong); }

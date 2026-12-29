@@ -1,4 +1,5 @@
 // Input rules shared with desktop (crates/protocol/src/plugin_setup.rs). Credentials never leave the request.
+import { holdsReference } from "@/core/secretReference";
 import { newId } from "../account";
 import type { PluginDefinition } from "./catalog";
 
@@ -44,6 +45,11 @@ export function serverRequest(tenant: string, draft: { name: string; url: string
     if (typeof result === "string") return { error: result };
     key = result;
   }
+  if (key && holdsReference(key.value)) {
+    // Reached from the computer that can read the reference; Zuse's servers can't.
+    if (!tenant.startsWith("personal:")) return { error: "A 1Password reference is read on this computer. Add the server to your personal workspace." };
+    return { ok: { action: "addLocalServer", tenantId: tenant, requestId: newId(), name, url, headers: { [key.header]: key.value } } };
+  }
   return {
     ok: { action: "addServer", tenantId: tenant, requestId: newId(), name, url, ...(key ? { apiKey: key } : {}), returnTo: RETURN_TO },
   };
@@ -73,6 +79,9 @@ function parseLocalConfig(text: string): { command: string; args: string[]; env:
   if (!isObject(env) || !Object.values(env).every((v) => typeof v === "string")) return null;
   return { command: object.command.trim(), args: args as string[], env: env as Record<string, string> };
 }
+
+/** The values of the variables in a local server's configuration. */
+export const localConfigValues = (config: string) => Object.values(parseLocalConfig(config)?.env ?? {});
 
 const envName = (name: string) => name.length > 0 && name.length <= 256 && /^[A-Za-z_][A-Za-z0-9_]*$/.test(name);
 const bytes = (text: string) => new TextEncoder().encode(text).length;
@@ -115,6 +124,7 @@ export function connectRequest(
   if (plugin.apiKeyHeader) {
     const result = apiKey(plugin.apiKeyHeader, secret ?? "");
     if (typeof result === "string") return { error: result };
+    if (holdsReference(result.value)) return { error: "This plugin runs on Zuse's servers, which can't read your 1Password. Paste the key itself." };
     key = result.value;
   }
   return {

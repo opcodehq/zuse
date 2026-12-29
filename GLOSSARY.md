@@ -22,6 +22,12 @@ _Avoid_: Personal connection
 
 **Local agent login**: A coding agent's own sign-in on one computer (for example Claude Code or Codex). It belongs to the computer, not to an account or workspace.
 
+**Pasted key**: An API key, token or password pasted into the message box. The chat shows a chip with its name, and the computer that runs the chat keeps the value in a private file for a day.
+_Avoid_: Secret chip, pending key
+
+**1Password reference**: Text like `op://vault/item/field` that names a key in 1Password. Zuse saves the reference where it would save the key, and the computer that runs the agent reads the key when it needs it.
+_Avoid_: Secret link, vault path
+
 ## Computers and conversations
 
 **Cloud computer**: A hosted working environment with files and compute shared by its conversations.

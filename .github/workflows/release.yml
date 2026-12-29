@@ -488,6 +488,22 @@ jobs:
       archive_run_id: ${{ inputs.archive_run_id }}
     secrets: inherit
 
+  # Homebrew, winget and the AUR carry stable releases. Each one is published
+  # only once its owner's key exists, and never holds back the release.
+  package-managers:
+    needs: [verify, linux-x64, linux-arm64, macos-arm64, macos-x64, windows-x64]
+    if: >-
+      ${{ !cancelled() && needs.verify.outputs.prerelease == 'false' && (needs.linux-x64.result == 'success' ||
+        needs.macos-arm64.result == 'success' || needs.windows-x64.result == 'success') }}
+    uses: ./.github/workflows/package-managers.yml
+    with:
+      tag: ${{ inputs.tag || github.ref_name }}
+      publish: true
+    secrets:
+      HOMEBREW_TAP_KEY: ${{ secrets.HOMEBREW_TAP_KEY }}
+      WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+      AUR_KEY: ${{ secrets.AUR_KEY }}
+
   # Names every platform that did not make it into the release, and fails the
   # run so it stands out. Rerunning the failed jobs adds those platforms.
   status:

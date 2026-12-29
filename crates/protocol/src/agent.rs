@@ -607,6 +607,9 @@ pub struct ModelApiKey {
     /// A key is saved in Zuse for this connection.
     #[serde(default)]
     pub has_key: bool,
+    /// The saved key is this 1Password reference.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_reference: Option<String>,
     /// Variable read when no key is saved.
     pub environment_variable: String,
     /// No key is saved, but the variable is set in the engine's environment.
@@ -654,7 +657,11 @@ pub struct InferenceEndpoint {
     pub protocol: InferenceProtocol,
     #[serde(default)]
     pub has_key: bool,
-    /// Whether this endpoint is synced to Zuse Cloud workspaces (always false for loopback HTTP).
+    /// The saved key is this 1Password reference.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_reference: Option<String>,
+    /// Whether this endpoint is synced to Zuse Cloud workspaces (always false for
+    /// loopback HTTP and for a key in 1Password).
     #[serde(default)]
     pub cloud_sync: bool,
     /// Optional preset identifier (e.g. `"vercel-token-pass"`, `"openrouter"`, `"local"`).
@@ -704,6 +711,9 @@ pub struct ClaudeConnection {
     pub base_url: Option<String>,
     #[serde(default)]
     pub has_key: bool,
+    /// The saved key is this 1Password reference.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_reference: Option<String>,
     #[serde(default)]
     pub saved: bool,
     #[serde(default)]
@@ -1401,6 +1411,10 @@ pub enum AgentEvent {
     #[serde(rename_all = "camelCase")]
     UsageLimit {
         resets_at: Option<i64>,
+        /// Which plan window hit the limit when the provider names it
+        /// (e.g. Claude's `"five_hour"` / `"seven_day"`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        window: Option<String>,
     },
     Error {
         message: String,

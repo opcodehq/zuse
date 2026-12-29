@@ -29,7 +29,7 @@
 //!   (replay then live tail), `WriteTerminal {terminalId, data}`, `ResizeTerminal`,
 //!   `CloseTerminal`. M5 is single-user local: per-user owner checks land with
 //!   real multi-account auth in M6.
-//! - Agent accounts (§3.7): `ListAgentAccounts {forceUsage?}` →
+//! - Agent accounts (§3.7): `ListAgentAccounts {forceUsage?, manual?}` →
 //!   `AgentAccountsSnapshot`, `ActivateAgentAccount`/`ForgetAgentAccount`
 //!   `{harness, accountId}` → snapshot, `StartAgentLogin {harness}` →
 //!   `{loginId, url, mode}`, `CompleteAgentLogin {loginId, code}` → snapshot,
@@ -408,6 +408,8 @@ struct ResizeTerminalParams {
 struct ListAgentAccountsParams {
     #[serde(default)]
     force_usage: Option<bool>,
+    #[serde(default)]
+    manual: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -859,6 +861,7 @@ pub struct EngineRpc {
     pull_request_work: Option<crate::source_control::pull_request_flows::PullRequestWork>,
     diff_sync: CheckoutDiffSync,
     uploads: Uploads,
+    pasted_keys: Option<std::sync::Arc<crate::pasted_keys::PastedKeys>>,
     agent_accounts: AgentAccounts,
     workspace_account_profile: Option<(String, String)>,
     workspace_membership: Option<String>,
@@ -953,6 +956,7 @@ impl EngineRpc {
             pull_request_work: None,
             diff_sync,
             uploads,
+            pasted_keys: None,
             agent_accounts,
             workspace_account_profile: None,
             workspace_membership: None,
@@ -1002,6 +1006,14 @@ impl EngineRpc {
 
     pub(crate) fn with_visuals(mut self, visuals: crate::visuals::Visuals) -> Self {
         self.visuals = visuals;
+        self
+    }
+
+    pub(crate) fn with_pasted_keys(
+        mut self,
+        keys: std::sync::Arc<crate::pasted_keys::PastedKeys>,
+    ) -> Self {
+        self.pasted_keys = Some(keys);
         self
     }
 
@@ -3834,6 +3846,24 @@ impl EngineRpc {
                     })?;
                 RpcReply::value(&serde_json::json!({"result":result}))
             }
+            methods::STORE_PASTED_KEY => {
+                // Not parse_params: its errors can quote what they were given.
+                let value = params.get_mut("value").map(serde_json::Value::take);
+                let Some(serde_json::Value::String(value)) = value else {
+                    return Err(RpcError::Failed("The key is missing.".into()));
+                };
+                let value = zeroize::Zeroizing::new(value);
+                let keys = self.pasted_keys.clone().ok_or_else(|| {
+                    RpcError::Failed("This computer can't store pasted keys.".into())
+                })?;
+                let path = tokio::task::spawn_blocking(move || keys.store(value))
+                    .await
+                    .map_err(|e| RpcError::Failed(e.to_string()))?
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&zuse_protocol::pasted_keys::StoredPastedKey {
+                    path: path.to_string_lossy().into_owned(),
+                })
+            }
             methods::SUBMIT_PRIVATE_SECRET => {
                 // Intentionally bypass parse_params: parser errors must not include values.
                 let unavailable =
@@ -3862,13 +3892,18 @@ impl EngineRpc {
                     let serde_json::Value::String(value) = value else {
                         return Err(unavailable());
                     };
+                    // A reference that can't be read leaves the card open.
+                    let value = zeroize::Zeroizing::new(value);
+                    let value = zuse_providers::onepassword::resolve(&value)
+                        .await
+                        .map_err(|problem| RpcError::Failed(problem.to_string()))?;
                     crate::secret_broker::shared()
                         .submit_routed(
                             self.sessions.secret_namespace(),
                             &id,
                             &chat,
                             &request,
-                            zeroize::Zeroizing::new(value),
+                            value,
                         )
                         .map_err(|_| unavailable())?;
                 } else {
@@ -4986,6 +5021,12 @@ impl EngineRpc {
                 .await
                 .unwrap_or_default();
                 reply(catalog)
+            }
+            methods::CHECK_SECRET_REFERENCE => {
+                let p: zuse_protocol::secret_reference::CheckSecretReference =
+                    parse_params(params)?;
+                let read = zuse_providers::onepassword::check(&p.reference).await;
+                RpcReply::value(&zuse_protocol::secret_reference::SecretReferenceCheck::from(read))
             }
             methods::GET_CLAUDE_CONNECTION => {
                 RpcReply::value(&self.agent_accounts.get_claude_connection().await)
@@ -6240,6 +6281,18 @@ impl EngineRpc {
                         .set_defaults(defaults)
                         .map_err(|e| RpcError::Failed(e.to_string()))?,
                 )
+            }
+            methods::GET_GIT_DEFAULTS => RpcReply::value(&self.repos.git_defaults()),
+            methods::SET_GIT_DEFAULTS => {
+                let defaults: zuse_protocol::pull_request_settings::GitDefaults =
+                    parse_params(params)?;
+                let saved = self
+                    .repos
+                    .set_git_defaults(defaults)
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                // Open Git panels carry how a pull request opens.
+                self.source_control_refresh.invalidate("worktree:");
+                RpcReply::value(&saved)
             }
             methods::WATCH_PULL_REQUEST_LINKS => {
                 let links = self.pull_request_links.as_ref().ok_or_else(|| {
@@ -7627,7 +7680,7 @@ impl EngineRpc {
                 let p: ListAgentAccountsParams = parse_params(params)?;
                 let snapshot = self
                     .agent_accounts
-                    .list(p.force_usage.unwrap_or(false))
+                    .list_with_options(p.force_usage.unwrap_or(false), p.manual.unwrap_or(false))
                     .await
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&snapshot)

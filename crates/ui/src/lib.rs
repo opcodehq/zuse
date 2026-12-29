@@ -96,6 +96,7 @@ pub mod rail;
 mod recovery;
 mod roll_text;
 pub mod rounded_clip;
+mod secret_checks;
 pub mod sensitive_text;
 mod session_alerts;
 pub mod settings;

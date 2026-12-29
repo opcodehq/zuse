@@ -673,12 +673,14 @@ impl Render for RepositoryPanel {
         let page = self.render_page(window, cx);
         let palette =
             (self.picker && self.github_connected()).then(|| self.render_palette(window, cx));
+        let models = self.allowed_models_palette(window, cx);
         let toast = self.render_toast(window, cx);
         div()
             .key_context("CloudSettingsPanel")
             .on_action(cx.listener(|this, _: &SaveChanges, _, cx| this.save_changes(cx)))
             .child(page)
             .children(palette)
+            .children(models)
             .children(toast)
     }
 }
