@@ -134,6 +134,7 @@ mod tests {
         ("pull_request_flows.rs", "MergeQueue"),
         ("pull_request_flows.rs", "PullRequestFlowControl"),
         ("pull_request_link.rs", "PullRequestLinkControl"),
+        ("pull_request_review.rs", "ReviewDesk"),
         ("recovery.rs", "RecoveryCard"),
         ("settings/analytics.rs", "AnalyticsCard"),
         ("settings/managed_access.rs", "ManagedAccessCard"),

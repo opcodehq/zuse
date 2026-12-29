@@ -13,6 +13,8 @@ mod creation_sources;
 mod launcher;
 #[path = "pull_request_flows/mod.rs"]
 pub mod pull_request_flows;
+#[path = "pull_request_review/mod.rs"]
+pub mod pull_request_review;
 #[path = "source_control_review_threads.rs"]
 mod review_threads;
 #[path = "source_control_stack_merge.rs"]
@@ -489,6 +491,27 @@ impl GitHubCli {
         cache.in_flight.clear();
     }
 
+    /// Drop every read of a pull request that a write made stale, and have
+    /// whoever watches it read again.
+    async fn retire_pull_request(&self, url: &str) {
+        // GitHub doesn't mind the case of a repository's name, so the same one
+        // may have been read under another spelling.
+        let url = url.to_ascii_lowercase();
+        let about = |key: &str| key.to_ascii_lowercase().contains(&url);
+        if let Some(client) = self.direct_http()
+            && let Some((owner, name, number)) = parse_pr_url_parts(&url)
+        {
+            client
+                .invalidate_etags(&format!("repos/{owner}/{name}/pulls/{number}"))
+                .await;
+        }
+        let mut cache = self.pr_cache.lock().await;
+        cache.entries.retain(|entry| !about(&entry.0));
+        cache.in_flight.retain(|key, _| !about(key));
+        drop(cache);
+        self.invalidate_watches();
+    }
+
     /// Direct HTTP client when running locally (never bypasses a required cloud managed launcher or test mocks).
     pub(crate) fn direct_http(&self) -> Option<&crate::github_http::GitHubHttpClient> {
         if self
@@ -957,11 +980,7 @@ impl GitHubCli {
         };
         // Like a comment: the write may have landed even when the receipt is
         // lost, so every cached read of this pull request is stale now.
-        let mut cache = self.pr_cache.lock().await;
-        cache.entries.retain(|entry| !entry.0.contains(&url));
-        cache.in_flight.retain(|entry, _| !entry.contains(&url));
-        drop(cache);
-        self.invalidate_watches();
+        self.retire_pull_request(&url).await;
         if let Some(stacked) = stacked {
             return stacked;
         }
@@ -1021,17 +1040,7 @@ impl GitHubCli {
                     true,
                 )
                 .await;
-            client
-                .invalidate_etags(&format!(
-                    "repos/{}/{}/pulls/{}",
-                    parts[0], parts[1], parts[3]
-                ))
-                .await;
-            let mut cache = self.pr_cache.lock().await;
-            cache.entries.retain(|entry| !entry.0.contains(&url));
-            cache.in_flight.retain(|entry, _| !entry.contains(&url));
-            drop(cache);
-            self.invalidate_watches();
+            self.retire_pull_request(&url).await;
             let resp = resp?;
             Some(
                 serde_json::from_str::<serde_json::Value>(&resp.body)
@@ -1065,11 +1074,7 @@ impl GitHubCli {
                 .await;
             // A lost receipt may still represent an accepted write. Evict on every
             // attempt, including timeouts, and retire reads that predate it.
-            let mut cache = self.pr_cache.lock().await;
-            cache.entries.retain(|entry| !entry.0.contains(&url));
-            cache.in_flight.retain(|entry, _| !entry.contains(&url));
-            drop(cache);
-            self.invalidate_watches();
+            self.retire_pull_request(&url).await;
             let output = output.map_err(classify_run_error)?;
             if !output.success {
                 return Err(classify_github_failure(&output.stderr));
