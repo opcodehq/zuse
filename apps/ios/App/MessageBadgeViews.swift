@@ -46,7 +46,7 @@ struct MessageBadgeRow: View {
   ) -> some View {
     let content = HStack(spacing: 6) {
       AppIcon(name: icon, size: 11.5, weight: .medium).foregroundStyle(.secondary)
-      Text(label).font(.system(size: TextSize.small, weight: .medium)).lineLimit(1)
+      Text(label).font(.system(size: 12.5, weight: .medium)).lineLimit(1)
     }
     .padding(.horizontal, 10).frame(height: 28)
     .background(Color.primary.opacity(0.05), in: Capsule())

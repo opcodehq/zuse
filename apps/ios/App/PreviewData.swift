@@ -213,10 +213,12 @@
             "reset": .array(
               arguments.contains("--badges-preview")
                 ? PreviewConversation.badgeEntries()
-                : selected?.threadId == nil
-                ? PreviewConversation.entries(running: running)
-                : session.id == "preview-session"
-                  ? PreviewConversation.cloudEntries(finished: true) : [])
+                : arguments.contains("--pictures-preview")
+                  ? PreviewConversation.pictureEntries()
+                  : selected?.threadId == nil
+                    ? PreviewConversation.entries(running: running)
+                    : session.id == "preview-session"
+                      ? PreviewConversation.cloudEntries(finished: true) : [])
           ]))
         transcript = Transcript()
         transcript.replaceCanonical(

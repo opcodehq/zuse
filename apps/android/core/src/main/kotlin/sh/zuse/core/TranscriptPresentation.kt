@@ -13,6 +13,16 @@ data class TimelineAttachment(val id: String, val name: String, val mimeType: St
         get() = obj("id" to id.json(), "mimeType" to mimeType.json(), "originalName" to name.json())
 
     companion object {
+        /** The picture in an `image` message. */
+        fun of(message: Message): TimelineAttachment? {
+            val path = message.content.text("path") ?: return null
+            return TimelineAttachment(
+                path,
+                message.content.text("name") ?: path.substringAfterLast('/'),
+                message.content.text("mimeType") ?: mimeType(path),
+            )
+        }
+
         fun mimeType(path: String): String =
             when (path.substringAfterLast('/').substringAfterLast('.', "").lowercase()) {
                 "png" -> "image/png"
@@ -218,9 +228,13 @@ object TranscriptTimeline {
                     )
                 }
             }
-        val raw = message.content.text("text") ?: message.text
+        val raw = message.content.text("text") ?: message.text.takeIf { message.kind != "image" }.orEmpty()
         val (text, files) =
-            if (message.kind == "user_rich") raw to emptyList() else TimelineAttachment.split(raw)
+            when (message.kind) {
+                "user_rich" -> raw to emptyList()
+                "image" -> raw to listOfNotNull(TimelineAttachment.of(message))
+                else -> TimelineAttachment.split(raw)
+            }
         return userText(text, (references + files).distinctBy { it.id }, MessageOrigin.of(message.content.field("_source")))
     }
 

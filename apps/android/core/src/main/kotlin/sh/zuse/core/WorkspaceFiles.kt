@@ -77,6 +77,39 @@ class WorkspaceFiles(private val rpc: RpcClient, private val chatId: String) {
         val shown = if (file.flag("truncated")) "$text\n\n[File preview truncated by host]" else text
         return shown.split('\n')
     }
+
+    /** A file as it is, for a picture an agent points to. [path] may be inside the chat's folder or not. */
+    suspend fun bytes(path: String): ByteArray {
+        val data = java.io.ByteArrayOutputStream()
+        var known: kotlinx.serialization.json.JsonElement? = null
+        while (true) {
+            val chunk =
+                rpc.call(
+                    "ReadWorkspaceFileChunk",
+                    kotlinx.serialization.json.JsonObject(
+                        obj("chatId" to chatId.json(), "path" to path.json(), "offset" to data.size().json()) +
+                            // The rest must be of the same file as the start.
+                            (known?.let { mapOf("expectedContentHash" to it.field("contentHash"), "expectedCheckoutId" to it.field("checkoutId")) }
+                                ?: emptyMap())
+                    ),
+                )
+            val bytes =
+                runCatching { java.util.Base64.getDecoder().decode(chunk.text("data")) }.getOrNull()
+                    ?: throw ClientException("This file could not be read.")
+            val size = chunk.long("size") ?: throw ClientException("This file could not be read.")
+            if (size > MAX_BYTES) throw ClientException("This file is too large to show here.")
+            data.write(bytes)
+            if (chunk.long("nextOffset") != data.size().toLong() || data.size() > size)
+                throw ClientException("The file changed while it was loading.")
+            if (data.size().toLong() == size) return data.toByteArray()
+            if (bytes.isEmpty()) throw ClientException("This file could not be read.")
+            known = chunk
+        }
+    }
+
+    private companion object {
+        const val MAX_BYTES = 32L * 1024 * 1024
+    }
 }
 
 /** A folder tree flattened into the rows on screen. */

@@ -44,6 +44,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
 
     /** Every chat's panes, saved between launches. */
     val panes = ChatPaneStore(application, viewModelScope) { paneClient }
+    val visuals = VisualStore(viewModelScope)
 
     private val vault
         get() = app.vault
@@ -2370,6 +2371,10 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     val paneClient: RpcClient?
         get() = rpc?.takeIf { it.canonical && connected }
 
+    /** The connection pictures are read over, which older computers have too. */
+    val pictureClient: RpcClient?
+        get() = rpc?.takeIf { connected }
+
     fun selectSession(chosen: Session) {
         if (chosen.threadId == null || chosen.id == openCloudChat?.sessionId) threadChat = chosen
         selectedSession?.let { leaving ->
@@ -3924,7 +3929,8 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                                 result =
                                     CanonicalWorkspace(client)
                                         .download(
-                                            reference.text("path")
+                                            // A file sent from here is known by its path alone.
+                                            (reference.text("path") ?: reference.text("id"))
                                                 ?: throw ClientException(
                                                     "Missing host attachment path."
                                                 ),

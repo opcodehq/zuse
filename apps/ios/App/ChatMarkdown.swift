@@ -41,6 +41,15 @@ struct ChatMarkdown: View {
       ForEach(blocks) { block in
         if block.kind == .diagram {
           DiagramView(source: block.content)
+        } else if case .picture(let name) = block.kind {
+          // The block's place says which row it is, not which picture.
+          if block.isRemote {
+            RemotePicture(address: block.content, name: name)
+          } else {
+            InlinePicture(path: block.content, name: name).id(block.content)
+          }
+        } else if block.kind == .page {
+          AgentPageView(path: block.content).id(block.content)
         } else if block.kind == .fileCitation {
           Button {
             openChatFile?(

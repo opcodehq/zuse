@@ -9,8 +9,10 @@ import ZuseCore
 
 #if os(macOS)
   typealias NativeImage = NSImage
+  typealias NativeFont = NSFont
 #else
   typealias NativeImage = UIImage
+  typealias NativeFont = UIFont
 #endif
 
 @MainActor enum NativePlatform {

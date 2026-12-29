@@ -39,6 +39,7 @@ struct TimelineItemView: View {
   let item: TimelineItem
   /// Draws only the end of a long reply.
   var tail: Int?
+  let sessionID: String
   let rpc: RPCClient?
   var respond: ((ChatMessage, String) async throws -> Void)?
   var resize: RowResize?
@@ -56,6 +57,7 @@ struct TimelineItemView: View {
       // Cells are hosted outside the window's SwiftUI tree, so they route PR links themselves.
       .pullRequestLinks()
       .environment(\.openChatFile, openFile)
+      .environment(\.chatFiles, ChatFiles(sessionID: sessionID, rpc: rpc, resize: resize))
   }
   @ViewBuilder private var content: some View {
     switch item {
@@ -68,6 +70,7 @@ struct TimelineItemView: View {
     case .images(_, let attachments, let sessionID):
       AttachmentRow(attachments: attachments, sessionID: sessionID, rpc: rpc, alignment: .leading)
         .padding(.vertical, 6)
+    case .visual(let visual): VisualMessageView(visual: visual).id(visual.id)
     case .detail(let message):
       MessageDetails(
         message: message,
