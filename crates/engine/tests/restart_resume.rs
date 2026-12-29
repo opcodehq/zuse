@@ -45,7 +45,7 @@ fn run_request(prompt: &str, cwd: &str) -> RunRequest {
         reasoning: None,
         model_options: Default::default(),
         cwd: cwd.into(),
-        sandbox: SandboxLevel::WorkspaceWrite,
+        sandbox: SandboxLevel::DangerFullAccess,
         auto_approve: true,
         attachments: Vec::new(),
         worktree: None,
@@ -227,8 +227,8 @@ async fn update_restart_resumes_unfinished_turn_without_duplicate_user_message()
             "a resumed turn must not read as a brand new request"
         );
         assert!(
-            requests[0].auto_approve,
-            "preserve the original run configuration"
+            requests[0].auto_approves_tools(),
+            "a resumed turn keeps the access it started with"
         );
         assert_eq!(requests[0].cwd, "/tmp");
         assert_eq!(requests[0].resume.as_deref(), Some("update-session"));

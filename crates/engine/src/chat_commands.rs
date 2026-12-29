@@ -31,6 +31,14 @@ pub fn harness_name(harness: HarnessId) -> &'static str {
         HarnessId::Gemini => "Gemini",
         HarnessId::Opencode => "OpenCode",
         HarnessId::Zuse => "Zuse",
+        HarnessId::Grok => "Grok",
+        HarnessId::Kiro => "Kiro",
+        HarnessId::Antigravity => "Antigravity",
+        HarnessId::Devin => "Devin",
+        HarnessId::Hermes => "Hermes",
+        HarnessId::Pi => "Pi",
+        HarnessId::OhMyPi => "Oh My Pi",
+        HarnessId::Muse => "Muse Code",
         _ => "Agent",
     }
 }

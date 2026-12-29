@@ -4,6 +4,7 @@ import { omit } from "solid-js";
 import { writeClipboard } from "@/ui/clipboard";
 import { Icon } from "@/ui/Icon";
 import { GlyphSpinner } from "@/ui/loaders";
+import { startFocus } from "@/ui/primitives";
 import { Dialog as KDialog } from "@kobalte/core/dialog";
 import { Select as KSelect } from "@kobalte/core/select";
 import { type JSX } from "@solidjs/web";
@@ -282,12 +283,29 @@ export function SettingsDialog(props: {
   wide?: boolean;
   children?: JSX.Element;
   footer?: JSX.Element;
+  /** What to focus once it has closed. */
+  returnFocus?: () => HTMLElement | undefined;
 }) {
   return (
     <KDialog open={props.open} onOpenChange={(open) => !open && props.onClose()}>
       <KDialog.Portal>
         <KDialog.Overlay class="dialog-overlay" />
-        <KDialog.Content class={`dialog ${props.wide ? "st-wide-dialog" : ""}`}>
+        <KDialog.Content
+          class={`dialog ${props.wide ? "st-wide-dialog" : ""}`}
+          onKeyDown={(event: KeyboardEvent) => {
+            // Kobalte's own Escape shortcut misses these dialogs. A menu open above one closes first.
+            if (event.key !== "Escape" || event.defaultPrevented || document.querySelector('[role="listbox"], [role="menu"]')) return;
+            event.preventDefault();
+            props.onClose();
+          }}
+          onOpenAutoFocus={startFocus}
+          onCloseAutoFocus={(event: Event) => {
+            const next = props.returnFocus?.();
+            if (!next) return;
+            event.preventDefault();
+            next.focus({ preventScroll: true });
+          }}
+        >
           <KDialog.Title class="dialog-title">{props.title}</KDialog.Title>
           <Show when={props.description}>
             <KDialog.Description class="dialog-description">{props.description}</KDialog.Description>

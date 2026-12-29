@@ -32,6 +32,65 @@ The `zuse` command manages the engine, remote access, and services. It does not 
 
 Values above are illustrative. Each link is a one-time credential that expires after ten minutes; do not log it.
 
+## Usage from scripts
+
+`zuse usage --json` prints the usage of this computer. This example has one entry of each kind, and its values are illustrative:
+
+```json
+{
+  "version": 1,
+  "since": "2026-12-22",
+  "until": "2026-12-28",
+  "generatedAt": "2026-12-28T09:30:00Z",
+  "sessions": 7,
+  "total": {
+    "totalTokens": 11000500,
+    "inputTokens": 1000000,
+    "outputTokens": 100000,
+    "cacheReadTokens": 9000000,
+    "cacheCreationTokens": 900500,
+    "reasoningTokens": 0,
+    "costUsd": 18.2,
+    "costStatus": "known"
+  },
+  "agents": [{ "id": "claude", "name": "Claude Code", "totalTokens": 11000500 }],
+  "models": [{ "id": "claude-opus-5-6", "name": "claude-opus-5-6", "totalTokens": 11000500 }],
+  "days": [{ "id": "2026-12-28", "name": "2026-12-28", "totalTokens": 11000500 }],
+  "limits": [
+    {
+      "agent": "claude-code",
+      "name": "Claude Code",
+      "plan": "Max",
+      "checkedAt": "2026-12-28T09:10:00Z",
+      "error": null,
+      "windows": [{ "label": "Session", "usedPercent": 38, "resetsAt": "2026-12-28T13:00:00Z" }]
+    }
+  ]
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `version` | `1`. It goes up when a field is renamed or removed. New fields can appear at any time. |
+| `since`, `until` | The days counted, both included, in this computer's timezone. |
+| `sessions` | Agent sessions with usage in these days. |
+| `total` | All agents together. |
+| `agents`, `models` | The same numbers as in `total`, shortened above, for each agent and model. The most used come first. |
+| `days` | The same numbers for each day with usage, oldest first. |
+| `costUsd` | Estimated cost in US dollars, or `null` when no price is known. |
+| `costStatus` | `known`, `partial` when some usage has no price and the real cost is higher, or `unknown`. |
+| `limits` | The account each agent is using. `null` when Zuse could not read them. |
+| `checkedAt` | When Zuse last read the limits, or `null`. |
+| `error` | Why the last attempt to read them failed, or `null`. |
+| `usedPercent` | How much of the limit is used, from 0 to 100. |
+| `resetsAt` | When the limit resets, or `null`. |
+
+Times are in UTC. Errors go to standard error, so the output stays valid JSON. For example, this prints today's cost:
+
+```sh
+zuse usage --since "$(date +%F)" --json | jq .total.costUsd
+```
+
 ## Health checks
 
 `zuse status` exits with code `1` when the saved sign-in needs attention and `0` otherwise, including a healthy local-only setup. `zuse daemon status` reports the background service. Commands that need a running engine fail with "No Zuse server is running on agent port …" when none answers.

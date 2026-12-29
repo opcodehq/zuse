@@ -439,6 +439,7 @@ impl zuse_providers::Harness for Hang {
                     prefill: None,
                     multiline: false,
                     multi_select: false,
+                    takes_files: false,
                 };
                 let answer = request_input(vec![question]);
                 tokio::select! {

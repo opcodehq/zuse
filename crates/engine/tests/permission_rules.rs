@@ -79,6 +79,7 @@ impl Harness for Approvals {
                         },
                         allow_label: "Yes".into(),
                         deny_label: "No".into(),
+                        choices: vec![],
                     }),
                     approval: (!content).then_some(approval),
                     header: "Approval".into(),
@@ -87,6 +88,7 @@ impl Harness for Approvals {
                     multi_select: false,
                     prefill: None,
                     multiline: false,
+                    takes_files: false,
                 };
                 let answers = (controls.request_input)(vec![question])
                     .await
@@ -200,9 +202,8 @@ async fn run_in(
                     }
                     assert_eq!(
                         display.persistent_allowed,
-                        prompt != "forced"
-                            && prompt != "reserved"
-                            && mode.sandbox != SandboxLevel::Auto
+                        questions[0].options.len() > 2,
+                        "a lasting answer is offered with its choices"
                     );
                 }
                 options.push(questions[0].options.clone());
@@ -220,6 +221,7 @@ async fn run_in(
                         vec![UserInputAnswer {
                             question_id,
                             labels: vec![pick.unwrap_or("No").into()],
+                            attachments: Vec::new(),
                         }],
                     )
                     .unwrap();
@@ -232,16 +234,13 @@ async fn run_in(
     (prompts, replies, options)
 }
 #[tokio::test]
-async fn forged_persistent_answers_cannot_silence_forced_or_native_review_escalations() {
+async fn forged_persistent_answers_cannot_silence_forced_prompts() {
     let dir = tempfile::tempdir().unwrap();
     let core = assemble(dir.path());
     let cwd = dir.path().to_str().unwrap();
-    for (mode, prompt) in [
-        (SandboxLevel::WorkspaceWrite, "forced"),
-        (SandboxLevel::Auto, "tool"),
-    ] {
+    for mode in [SandboxLevel::WorkspaceWrite, SandboxLevel::Auto] {
         let (prompts, replies, options) =
-            run(&core, cwd, mode, prompt, Some(permission::ALLOW_PROJECT)).await;
+            run(&core, cwd, mode, "forced", Some(permission::ALLOW_PROJECT)).await;
         assert_eq!(prompts, 2);
         assert_eq!(replies, ["No", "No"]);
         assert!(options.iter().all(|o| o == &["Yes", "No"]));
@@ -265,6 +264,68 @@ async fn forged_persistent_answers_cannot_silence_forced_or_native_review_escala
         prompts, 2,
         "a provider's reserved label cannot create a grant"
     );
+}
+
+/// Full access asks nothing, also when the agent asks anyway.
+#[tokio::test]
+async fn full_access_never_reaches_the_user() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = assemble(dir.path());
+    let cwd = dir.path().to_str().unwrap();
+    let full = SandboxLevel::DangerFullAccess;
+    for command in ["cmd:cargo test", "cmd:cat /etc/hosts > a", "cmd:cat .env"] {
+        let (prompts, replies, _) = run(&core, cwd, full, command, None).await;
+        assert_eq!((prompts, replies), (0, vec!["Yes".into(); 2]), "{command}");
+    }
+    // A plan changes nothing, whatever the access.
+    let plan = RunPosture {
+        sandbox: full,
+        plan: true,
+    };
+    let (prompts, replies, _) = run(&core, cwd, plan, "tool", None).await;
+    assert_eq!((prompts, replies), (0, vec!["No".into(); 2]));
+}
+
+/// One answer for a category settles the next command of that kind, on
+/// "Ask for approval" and "Approve for me" alike.
+#[tokio::test]
+async fn one_answer_covers_a_category() {
+    for mode in [SandboxLevel::WorkspaceWrite, SandboxLevel::Auto] {
+        let dir = tempfile::tempdir().unwrap();
+        let core = assemble(dir.path());
+        core.registry
+            .register(Arc::new(Approvals(HarnessId::ClaudeCode)));
+        let cwd = dir.path().to_str().unwrap();
+        let ask = |prompt: &'static str, pick: &'static str| {
+            let core = &core;
+            async move { run_on(core, cwd, mode, prompt, Some(pick), HarnessId::ClaudeCode).await }
+        };
+        let family = "Always allow in project: cargo test commands";
+        let (prompts, replies, options) = ask("cmd:cargo test -p a", family).await;
+        assert_eq!((prompts, replies), (1, vec!["Yes".into(); 2]), "{mode:?}");
+        assert_eq!(
+            options[0],
+            [
+                "Yes",
+                "No",
+                "Always allow in this chat: cargo test commands",
+                family,
+                "Always allow in this chat: All commands",
+                "Always allow in project: All commands",
+                permission::ALLOW_CHAT,
+                permission::ALLOW_PROJECT,
+            ]
+        );
+        let (prompts, _, _) = ask("cmd:cargo test -p b", "No").await;
+        assert_eq!(prompts, 0, "{mode:?}");
+        let (prompts, _, _) = ask("cmd:cargo publish", "No").await;
+        assert_eq!(prompts, 2, "{mode:?}");
+        // The answer of one chat stays there.
+        let (prompts, _, _) = ask("cmd:make", "Always allow in this chat: All commands").await;
+        assert_eq!(prompts, 1);
+        let (prompts, _, _) = ask("cmd:make", "No").await;
+        assert_eq!(prompts, 2);
+    }
 }
 
 #[tokio::test]

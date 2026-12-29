@@ -16,6 +16,8 @@ test("uiBlock and visual keep their position relative to the reply when a turn s
     { id: "t1", kind: "tool", call: { kind: "exec", name: "exec", command: "ls" }, resolved: true },
     { id: "ui1", kind: "uiBlock", spec: 'root = BarChart("Sales", [{label: "A", value: 1}], "")' },
     { id: "v1", kind: "visual", path: "/tmp/chart.luau", title: "Chart" },
+    { id: "t2", kind: "tool", call: { kind: "mcp", name: "map", server: "places", tool: "map" }, resolved: true, output: "Lisbon" },
+    { id: "m1", kind: "mcpApp", toolId: "t2", title: "Map", server: "places" },
     { id: "reply", kind: "text", text: "Here is the summary." },
   ];
   const live: SessionMessageEntry = {
@@ -26,8 +28,11 @@ test("uiBlock and visual keep their position relative to the reply when a turn s
   const liveItems = buildItems(live.id, parts, filledOf(parts), true, foldsTurn(live));
   const settledItems = buildItems(settled.id, parts, filledOf(parts), false, foldsTurn(settled));
 
-  assert.deepEqual(liveItems.map((item) => item.kind), ["group", "uiBlock", "visual", "text"]);
-  assert.deepEqual(settledItems.map((item) => item.kind), ["fold", "uiBlock", "visual", "text"]);
+  assert.deepEqual(liveItems.map((item) => item.kind), ["group", "uiBlock", "visual", "group", "mcpApp", "text"]);
+  assert.deepEqual(settledItems.map((item) => item.kind), ["fold", "uiBlock", "visual", "mcpApp", "text"]);
+  // The plain result, for a view that can't be shown.
+  const view = settledItems.find((item) => item.kind === "mcpApp");
+  assert.equal(view?.tool?.output, "Lisbon");
 });
 
 test("text before the closing reply is folded once its turn settles", () => {

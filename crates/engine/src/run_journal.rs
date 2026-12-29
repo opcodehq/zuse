@@ -10,6 +10,9 @@
 //! Bounded-window compaction is deferred (whole file kept for now, per M2 scope); a torn
 //! trailing line from a crash mid-write is tolerated everywhere.
 
+mod failures;
+pub(crate) use failures::Failure;
+
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
@@ -328,7 +331,7 @@ impl RunJournal {
 
     /// The last event in a chat's journal, if any (ignores a torn tail line).
     pub fn last_event(&self, chat_id: &str) -> Result<Option<(u64, AgentEvent)>, JournalError> {
-        last_valid_line(&self.path_for(chat_id))
+        last_turn_event(&self.path_for(chat_id))
     }
 
     /// Valid events newest-first, read backwards from the end of the file — for
@@ -355,7 +358,7 @@ impl RunJournal {
                 continue;
             };
             // Tail read only: journals reach tens of MB and boot scans every one.
-            match last_valid_line(&path)? {
+            match last_turn_event(&path)? {
                 Some((_, AgentEvent::Done { .. })) | None => {}
                 Some(_) => stale.push(chat_id.to_string()),
             }
@@ -408,10 +411,12 @@ fn parse_line(path: &Path, line: &str) -> Option<(u64, AgentEvent)> {
     }
 }
 
-/// The last valid event in the file — what `read_lines(path).last()` returns, without
-/// reading more than the tail.
-fn last_valid_line(path: &Path) -> Result<Option<(u64, AgentEvent)>, JournalError> {
-    RevEvents::open(path)?.next().transpose()
+/// The last event of a turn, read from the file's tail. A tool's view can be recorded
+/// after its turn has ended, and says nothing about the turn.
+fn last_turn_event(path: &Path) -> Result<Option<(u64, AgentEvent)>, JournalError> {
+    RevEvents::open(path)?
+        .find(|event| !matches!(event, Ok((_, AgentEvent::McpApp { .. }))))
+        .transpose()
 }
 
 /// Next seq (last valid seq + 1, starting at 1) and whether the file ends mid-line.
@@ -617,6 +622,14 @@ mod tests {
         assert_eq!(journal.stale_sessions().unwrap(), vec!["dead".to_string()]);
         // Closing the stale journal with a Done clears the flag.
         journal.append("dead", &done()).unwrap();
+        // A view that took longer than its turn doesn't reopen it.
+        let view = AgentEvent::McpApp {
+            id: "app:1".into(),
+            tool_id: "t1".into(),
+            title: "Board".into(),
+            server: "board".into(),
+        };
+        journal.append("clean", &view).unwrap();
         assert!(journal.stale_sessions().unwrap().is_empty());
     }
 

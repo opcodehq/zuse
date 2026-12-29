@@ -1,0 +1,21 @@
+/* A view from an MCP server. Its header says where it came from, because the page below it can look like anything. */
+.mcp-app { position: static; display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; width: 100%; max-width: none; min-width: 0; color: var(--text); background: transparent; border: 0; overflow: visible; font: inherit; }
+.mcp-app:not([open]) { display: none; }
+.mcp-app-head { display: flex; align-items: center; gap: 8px; min-height: 24px; font-size: var(--text-sm); }
+.mcp-app-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; color: var(--text); }
+.mcp-app-server { flex: 1; min-width: 40px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-faint); }
+.mcp-app-ended { flex: none; padding: 1px 7px; border-radius: 99px; background: var(--wash); color: var(--text-muted); font-size: var(--text-xs); line-height: 18px; }
+.mcp-app-stage { position: relative; min-width: 0; overflow: hidden; }
+.mcp-app-stage[data-border] { box-sizing: content-box; margin-inline: -1px; border: 1px solid var(--border); border-radius: var(--radius-lg); }
+.mcp-app-stage iframe { display: block; width: 100%; height: 100%; border: 0; background: transparent; }
+.mcp-app-stage iframe:not([data-started]) { opacity: 0; }
+.mcp-app-note { position: absolute; inset: 0; display: grid; place-items: center; color: var(--text-faint); font-size: var(--text-sm); pointer-events: none; }
+.mcp-app-failed { display: flex; flex-direction: column; gap: 6px; }
+.mcp-app-failed-head { display: flex; align-items: center; gap: 8px; color: var(--text-muted); font-size: var(--text-sm); }
+.mcp-app-failed-head > :first-child { flex: none; color: var(--warning); }
+.mcp-app-failed-head > :nth-child(2) { flex: 1; min-width: 0; }
+.mcp-app:modal { position: fixed; inset: 0; gap: 0; width: 100vw; height: 100dvh; max-height: none; background: var(--bg); }
+.mcp-app:modal::backdrop { background: var(--bg); }
+.mcp-app:modal .mcp-app-head { flex: none; min-height: 44px; padding: 0 12px 0 16px; border-bottom: 1px solid var(--border); }
+.mcp-app:modal .mcp-app-stage { flex: 1; min-height: 0; height: auto !important; margin: 0; border: 0; border-radius: 0; }
+@media (hover: none), (pointer: coarse) { .mcp-app-head .icon-btn { width: 44px; height: 44px; } }

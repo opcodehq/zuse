@@ -12,9 +12,13 @@ test-support = ["zuse-plugins/test-support"]
 [dependencies]
 zuse-handoff = { path = "../handoff" }
 zuse-analytics.workspace = true
+zuse-telemetry.workspace = true
+zuse-i18n.workspace = true
+zuse-wsl.workspace = true
 zuse-simulator.workspace = true
 zuse-automations.workspace = true
 zuse-usage.workspace = true
+zuse-wrapped.workspace = true
 zuse-cloud-projection.workspace = true
 jsonwebtoken = { version = "11.1", default-features = false, features = ["rust_crypto"] }
 p256 = { version = "0.13", features = ["ecdsa", "pkcs8"] }
@@ -43,6 +47,7 @@ zuse-rpc.workspace = true
 zuse-update.workspace = true
 zuse-visual.workspace = true
 zuse-ui-block.workspace = true
+zuse-mcp-apps.workspace = true
 loro.workspace = true
 tokio.workspace = true
 tokio-tungstenite.workspace = true
@@ -77,6 +82,8 @@ fff-search.workspace = true
 
 same-file = "1"
 subtle.workspace = true
+# The processes Zuse runs, for Settings → Diagnostics.
+sysinfo = { version = "0.40.3", default-features = false, features = ["system"] }
 tempfile.workspace = true
 if-addrs = "0.15"
 

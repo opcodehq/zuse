@@ -54,7 +54,7 @@ pub struct StoragePage {
 }
 
 /// Decimal units, as the Finder and disk makers count.
-fn size(bytes: u64) -> String {
+pub(super) fn size(bytes: u64) -> String {
     let mut value = bytes as f64;
     for unit in ["B", "KB", "MB"] {
         if value < 999.5 {

@@ -316,7 +316,7 @@ pub fn render<T: 'static>(
                                 .line_height(px(20.))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(if enabled { colors.text } else { colors.muted })
-                                .child(label),
+                                .child(SensitiveText::new(label)),
                         )
                         .when_some(badge, |d, badge| {
                             d.child(div().id(("plugin-owner-badge", index)).flex_none().child(badge))

@@ -41,6 +41,12 @@ The sidebar groups sections under four headings. Some sections appear only when 
 | **Usage** | Model and compute usage |
 | **Billing** | Your Cloud plan, vCPU-hours, and payment. Shown when you are signed in |
 
+The Cost card on the usage dashboard (**Usage → Tokens** on the desktop) says when some models are unpriced. Click **Set price** next to it to enter what a model costs per million input, output and cached tokens in US dollars, or to say that it costs the same as another model. Your totals and history use the price at once. In the breakdown, a model you priced is marked **your price**. To go back, open **Your prices**, choose the model and click **Remove price**.
+
+- Every computer that is online keeps the price. One that is offline or runs an older Zuse keeps estimating without it until you save the price again.
+- Costs that an agent reported itself don't change.
+- Prices are set on the desktop and in the web client, not on phones.
+
 ### This computer
 
 | Section | What it covers |
@@ -75,7 +81,7 @@ While it is on, Zuse covers these with a block:
 
 This applies to chats, terminals, files, documents, spreadsheets, diffs, text you type and settings. Notifications and the tray menu show dots instead. Only the screen changes: copying, sending and saving use the real text.
 
-While it is on, a closed eye stays in the top right corner of the window. Click it to show the text again. The setting belongs to this computer and stays on after a restart.
+While it is on, a closed eye stays in the top right corner of the window. Click it to show the text again. The **Cloud setup** window is covered completely and has a button for this. The setting belongs to this computer and stays on after a restart.
 
 Zuse recognizes known formats and names such as `password=`. Check the screen before you share it, because these stay readable:
 

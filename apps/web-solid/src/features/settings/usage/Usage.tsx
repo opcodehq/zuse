@@ -11,6 +11,7 @@ import { type JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import { t } from "../i18n";
 import { Chart, COST_SERIES, SERIES } from "./Chart";
+import { PricesLink } from "./Prices";
 import { delta, money, share, tokens } from "./format";
 import { checkOwner, clearDay, coverage, currentProject, LIMITS, loadSessions, open, type Overview, type Period, PROVIDERS, refresh, type SessionSort, setComputer, setOffset, setPeriod, setProvider, setQuery, setScope, setSort, setUsage, toggleSessions, total, usage, usageComputers, type UsageGroup, viewDay, } from "./state";
 
@@ -69,7 +70,7 @@ export function Usage() {
       role="region"
       aria-label={t("usage-usage_dashboard_usage", "Usage")}
       onKeyDown={(e) => {
-        if (e.key !== "Escape" || e.defaultPrevented || document.querySelector('[role="listbox"]')) return;
+        if (e.key !== "Escape" || e.defaultPrevented || document.querySelector('[role="listbox"], [role="dialog"]')) return;
         e.preventDefault();
         close();
       }}
@@ -227,7 +228,9 @@ function Daily(props: { report: Overview }) {
               <div class="us-total">{usage.cost ? money(props.report.summary.costUsd) : tokens(total(props.report.summary))}</div>
               <div class="us-hint">
                 {usage.cost
-                  ? "Estimated from local usage at published provider rates. Actual billing may vary."
+                  ? Object.keys(props.report.customPrices ?? {}).length
+                    ? t("usage-prices_total", "Estimated from local usage at published rates and your own prices. Actual billing may vary.")
+                    : "Estimated from local usage at published provider rates. Actual billing may vary."
                   : `${props.report.summary.recordCount} recorded usage records in this period.`}
               </div>
             </div>
@@ -302,7 +305,7 @@ function Metrics(props: { report: Overview }) {
       {
         name: "Cost",
         value: money(s.costUsd),
-        hint: s.costStatus === "partial" ? "Some models are unpriced" : s.costStatus === "unknown" ? "Pricing unavailable" : "Estimated from local usage",
+        hint: s.costStatus === "partial" ? t("usage-prices_some_missing", "Some models are unpriced") : s.costStatus === "unknown" ? t("usage-prices_all_missing", "Pricing unavailable") : t("usage-prices_estimated", "Estimated from local usage"),
         change: delta(s.costUsd, p?.costUsd),
       },
       { name: "Tokens", value: tokens(total(s)), hint: `${tokens(s.inputTokens)} in · ${tokens(s.outputTokens)} out`, change: delta(total(s), p ? total(p) : null) },
@@ -323,18 +326,19 @@ function Metrics(props: { report: Overview }) {
   return (
     <section class="us-frame" aria-label="Summary">
       <div class="us-metrics">
-        <For each={rows()}>
-          {(row) => (
+        <For keyed={false} each={rows()}>
+          {(row, index) => (
             <div class="us-card us-metric">
               <div class="us-metric-head">
-                <span>{row.name}</span>
-                <Show when={row.change}>
-                  <span>{row.change}</span>
+                <span>{row().name}</span>
+                <Show when={row().change}>
+                  <span>{row().change}</span>
                 </Show>
               </div>
-              <div class="us-metric-value">{row.value}</div>
-              <div class="us-metric-hint" title={row.hint}>
-                {row.hint}
+              <div class="us-metric-value">{row().value}</div>
+              <div class="us-metric-hint">
+                <span title={row().hint}>{row().hint}</span>
+                <Show when={index === 0}><PricesLink report={props.report} /></Show>
               </div>
             </div>
           )}
@@ -435,7 +439,8 @@ function Breakdown(props: { report: Overview }) {
       rows: (usage.expanded ? sorted : sorted.slice(0, 5)).map((g) => {
         const prior = previous.find((p) => p.key === g.key);
         const change = delta(total(g), prior ? total(prior) : null);
-        return { key: g.key, label: g.label, share: `${share((total(g) / sum) * 100)}${change ? ` · ${change}` : ""}`, tokens: tokens(total(g)), cost: money(g.costUsd) };
+        const label = contributor() === 1 && r.customPrices?.[g.key] ? t("usage-prices_yours", "{ $model } · your price", { model: g.label }) : g.label;
+        return { key: g.key, label, share: `${share((total(g) / sum) * 100)}${change ? ` · ${change}` : ""}`, tokens: tokens(total(g)), cost: money(g.costUsd) };
       }),
     };
   });

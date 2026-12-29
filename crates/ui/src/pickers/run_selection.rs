@@ -221,6 +221,15 @@ impl<'a> Catalog<'a> {
         }
     }
 
+    /// `harness`'s models, once they speak for the current target.
+    pub fn fresh_models(&self, harness: HarnessId) -> &'a Loadable<Vec<Model>> {
+        static NOT_YET: Loadable<Vec<Model>> = Loadable::Idle;
+        self.models
+            .get(&harness)
+            .filter(|_| !self.stale(harness))
+            .unwrap_or(&NOT_YET)
+    }
+
     fn models_of(&self, harness: HarnessId) -> Option<&'a [Model]> {
         self.models
             .get(&harness)

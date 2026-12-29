@@ -99,6 +99,7 @@ mod panel_layout;
 mod panel_menu;
 mod pr_watch;
 mod project_setup;
+pub(crate) mod prompt_links;
 mod pull_request_links;
 mod remote_conversation;
 mod remote_workspaces;
@@ -148,6 +149,7 @@ mod workspace_identity;
 mod workspace_layout;
 #[cfg(test)]
 mod workspace_switch_tests;
+mod wrapped;
 use side_chats::SideChatTab;
 use sidebar_model::RowId;
 mod cloud_activity;
@@ -617,13 +619,15 @@ pub enum SettingsSection {
     Archived,
     /// What Zuse keeps on a computer's disk, and removing it.
     Storage,
+    /// What Zuse runs on a computer, recent errors and the checks.
+    Diagnostics,
 }
 
 impl SettingsSection {
     /// Sections shown in Settings. `Agents` is a legacy Accounts route alias.
     /// App settings first, followed by the workspace, plan, local agents and
     /// cloud computer. See [`Self::heading`].
-    pub const ALL: [SettingsSection; 25] = [
+    pub const ALL: [SettingsSection; 26] = [
         SettingsSection::General,
         SettingsSection::Appearance,
         SettingsSection::Notifications,
@@ -645,6 +649,7 @@ impl SettingsSection {
         SettingsSection::Defaults,
         SettingsSection::Devices,
         SettingsSection::Storage,
+        SettingsSection::Diagnostics,
         SettingsSection::Cloud,
         SettingsSection::CloudEnvironments,
         SettingsSection::CloudMachine,
@@ -791,6 +796,7 @@ impl SettingsSection {
             SettingsSection::Experimental => "experimental",
             SettingsSection::Archived => "archived",
             SettingsSection::Storage => "storage",
+            SettingsSection::Diagnostics => "diagnostics",
         }
     }
 
@@ -823,6 +829,7 @@ impl SettingsSection {
             "experimental" => SettingsSection::Experimental,
             "archived" => SettingsSection::Archived,
             "storage" => SettingsSection::Storage,
+            "diagnostics" => SettingsSection::Diagnostics,
             _ => return None,
         })
     }
@@ -857,6 +864,7 @@ impl SettingsSection {
             SettingsSection::Experimental => "Experimental",
             SettingsSection::Archived => "Archived chats",
             SettingsSection::Storage => "Storage",
+            SettingsSection::Diagnostics => "Diagnostics",
         }
     }
 }
@@ -2737,6 +2745,8 @@ pub struct Shell {
     archived_page: Option<Entity<ArchivedPage>>,
     /// Settings → Storage, by computer.
     storage_pages: std::collections::HashMap<String, Entity<settings::storage::StoragePage>>,
+    diagnostics_pages:
+        std::collections::HashMap<String, Entity<settings::diagnostics::DiagnosticsPage>>,
     archive_project: Option<String>,
     usage_settings_tokens: bool,
     agent_usage: agent_usage::AgentUsage,
@@ -2754,6 +2764,8 @@ pub struct Shell {
     bedtime_page: Option<Entity<settings::bedtime::BedtimePage>>,
     /// The bedtime lock screen, while it covers this window.
     bedtime_lock: Option<Entity<crate::bedtime::lock_screen::LockScreen>>,
+    /// The story of the year, while it covers this window.
+    wrapped: Option<Entity<crate::wrapped::Wrapped>>,
     pr_settings_page: Option<Entity<settings::pull_requests::PullRequestsPage>>,
     shortcuts_page: Option<Entity<ShortcutsPage>>,
     workspace_card: Option<Entity<zuse_viewport::workspace_team::TeamCard>>,
@@ -2833,6 +2845,7 @@ pub struct Shell {
     project_parent_setup: Option<project_setup::ProjectSetup>,
     /// "Choose folder" for a project that isn't on this computer.
     missing_folder: Option<missing_folder::MissingFolder>,
+    prompt_review: Option<prompt_links::PromptReview>,
     /// The New project palette's collapsed-breadcrumbs (`…`) menu.
     project_crumb_menu: popover::Popup<()>,
     command_palette: Option<command_palette::CommandPalette>,
@@ -3395,6 +3408,11 @@ impl Shell {
             },
         )
         .detach();
+        // A prompt link waits for onboarding to close.
+        cx.observe(&onboarding, |this: &mut Self, _, cx| {
+            this.open_pending_prompt_link(cx)
+        })
+        .detach();
 
         // An invitation opened from outside: confirm, then connect.
         cx.subscribe(
@@ -3655,6 +3673,7 @@ impl Shell {
             cloud_computers_page: None,
             archived_page: None,
             storage_pages: Default::default(),
+            diagnostics_pages: Default::default(),
             archive_project: None,
             usage_settings_tokens: false,
             agent_usage: Default::default(),
@@ -3670,6 +3689,7 @@ impl Shell {
             notifications_page: None,
             bedtime_page: None,
             bedtime_lock: None,
+            wrapped: None,
             pr_settings_page: None,
             shortcuts_page: None,
             workspace_card: None,
@@ -3724,6 +3744,7 @@ impl Shell {
             project_setup: None,
             project_parent_setup: None,
             missing_folder: None,
+            prompt_review: None,
             project_crumb_menu: popover::Popup::default(),
             command_palette: None,
             search_warm: None,
@@ -4092,6 +4113,7 @@ impl Shell {
         if let Some(notice) = state.update(cx, |state, _| state.take_deep_link_notice()) {
             self.show_notice(crate::toast::ToastKind::Info, notice, cx);
         }
+        self.open_pending_prompt_link(cx);
         // Capture knob: the add-space palette needs only the device registry.
         if self.debug_dialog.as_deref() == Some("add-space") && !state.read(cx).devices.is_empty() {
             self.debug_dialog = None;
@@ -4426,6 +4448,7 @@ impl Shell {
         self.reset_pull_request_pane();
         self.archived_page = None;
         self.storage_pages.clear();
+        self.diagnostics_pages.clear();
         self.project_archives.clear();
         self.project_archive_events.clear();
         self.archive_project = None;
@@ -4455,6 +4478,7 @@ impl Shell {
         self.add_space = None;
         self.project_setup = None;
         self.missing_folder = None;
+        self.prompt_review = None;
         self.sidebar_session_transfer = None;
         self.pinned_session_drag = None;
         self.cloud_delete_commands.clear();
@@ -7129,7 +7153,9 @@ impl Shell {
                     SettingsSection::Notifications => SettingsPage::Notifications,
                     // Counted with General until analytics has its own names
                     // for these pages.
-                    SettingsSection::Bedtime | SettingsSection::Storage => SettingsPage::General,
+                    SettingsSection::Bedtime
+                    | SettingsSection::Storage
+                    | SettingsSection::Diagnostics => SettingsPage::General,
                     SettingsSection::PullRequests => SettingsPage::PullRequests,
                     SettingsSection::Voice => SettingsPage::Voice,
                     SettingsSection::Shortcuts => SettingsPage::Shortcuts,
@@ -7578,6 +7604,11 @@ impl Shell {
                 page.update(cx, |page, cx| page.on_visit(cx));
             }
         }
+        if section == SettingsSection::Diagnostics && self.route != Route::Settings(section) {
+            for page in self.diagnostics_pages.values() {
+                page.update(cx, |page, cx| page.on_visit(cx));
+            }
+        }
         if !matches!(self.route, Route::Settings(_)) {
             self.settings_focus_pending = true;
             self.settings_return_route = self.route;
@@ -7648,6 +7679,10 @@ impl Shell {
                 .is_some_and(|page| page.update(cx, |page, cx| page.dismiss_on_escape(cx))),
             SettingsSection::Storage => self
                 .storage_pages
+                .get(&self.settings_states(cx).0)
+                .is_some_and(|page| page.update(cx, |page, cx| page.dismiss_on_escape(cx))),
+            SettingsSection::Diagnostics => self
+                .diagnostics_pages
                 .get(&self.settings_states(cx).0)
                 .is_some_and(|page| page.update(cx, |page, cx| page.dismiss_on_escape(cx))),
             SettingsSection::PullRequests => self
@@ -8219,6 +8254,7 @@ impl Shell {
             SettingsSection::Experimental => self.experimental_settings(window, cx),
             SettingsSection::Archived => self.computer_archived_page(cx),
             SettingsSection::Storage => self.computer_storage_page(cx),
+            SettingsSection::Diagnostics => self.computer_diagnostics_page(cx),
         }
     }
 
@@ -8846,6 +8882,7 @@ impl Shell {
             || self.snooze_dialog.is_some()
             || self.missing_folder.is_some()
             || self.bug_report_open()
+            || self.prompt_review.is_some()
             || self
                 .chat(cx)
                 .composer()
@@ -10368,6 +10405,7 @@ impl Shell {
             SettingsSection::Experimental => icons::FLAG,
             SettingsSection::Archived => icons::ARCHIVE_MINIMALISTIC,
             SettingsSection::Storage => icons::HARD_DRIVE,
+            SettingsSection::Diagnostics => icons::DASHBOARD_SPEED,
             SettingsSection::CloudRepositories => icons::GIT_BRANCH,
             SettingsSection::CloudEnvironments => icons::TERMINAL,
             SettingsSection::CloudMachine => icons::MONITOR,
@@ -12901,6 +12939,7 @@ impl Shell {
             .is_none()
             .then(|| self.render_github_star_banner(theme, cx))
             .flatten();
+        let wrapped_card = self.render_wrapped_card(theme, cx);
         let whats_new_card = self.render_whats_new_card(theme, cx);
 
         let rail = self.rail_enabled();
@@ -12939,6 +12978,7 @@ impl Shell {
             // "Star on GitHub" banner until dismissed (persisted), above the
             // footer, below the lists. App updates live in the footer itself.
             .when_some(github_star_banner, |el, banner| el.child(banner))
+            .children(wrapped_card)
             // The running release's notes, until dismissed (persisted per version).
             .when_some(whats_new_card, |el, card| el.child(card))
             .children(setup_checklist)
@@ -13928,6 +13968,10 @@ impl Shell {
             self.close_bug_report(cx);
             return true;
         }
+        if self.prompt_review.is_some() {
+            self.close_prompt_review(cx);
+            return true;
+        }
         if self
             .chat_menu
             .as_open()
@@ -14183,9 +14227,12 @@ impl Shell {
             && !modifiers.alt
             && !modifiers.platform
         {
-            // The Snooze and folder dialogs are modal but don't trap focus
-            // themselves: consume Tab so it can't walk behind the open dialog.
-            if self.snooze_dialog.is_some() || self.missing_folder.is_some() {
+            // These dialogs are modal but don't trap focus themselves:
+            // consume Tab so it can't walk behind the open dialog.
+            if self.snooze_dialog.is_some()
+                || self.missing_folder.is_some()
+                || self.prompt_review.is_some()
+            {
                 cx.stop_propagation();
                 return;
             }
@@ -14681,6 +14728,7 @@ impl Shell {
 
         overlays.extend(self.render_missing_folder_dialog(viewport, window, cx));
         overlays.extend(self.render_bug_report(viewport, window, cx));
+        overlays.extend(self.render_prompt_review(viewport, window, cx));
         if let Some(update) = self.render_update_prompt(viewport, cx) {
             overlays.push(update);
         }
@@ -16916,7 +16964,7 @@ fn header_icon_button_with(
     header_icon_button_base(id, glyph, on_click).tip(label)
 }
 
-fn header_icon_button_base(
+pub(crate) fn header_icon_button_base(
     id: &'static str,
     glyph: impl IntoElement,
     on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
@@ -17213,12 +17261,25 @@ impl Shell {
         };
         lock.update(cx, |lock, cx| lock.set_locked(locked, working, window, cx));
         self.render_time = None;
+        self.render_takeover("bedtime-root", gpui::rgb(0x050505).into(), lock, window, cx)
+    }
+
+    /// A window that shows only `content`, with its own frame and caption
+    /// controls, in place of the app.
+    fn render_takeover(
+        &mut self,
+        id: &'static str,
+        ground: gpui::Hsla,
+        content: impl IntoElement,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let font = Theme::of(cx).font_sans.clone();
         let root = div()
-            .id("bedtime-root")
+            .id(id)
             .relative()
             .size_full()
-            .bg(gpui::rgb(0x050505))
+            .bg(ground)
             .font(gpui::Font {
                 family: font,
                 fallbacks: Some(zuse_viewport::language_fonts::fallbacks(
@@ -17230,13 +17291,13 @@ impl Shell {
             .when(Self::linux_window_floating(window), |el| {
                 el.rounded(px(LINUX_WINDOW_CORNER_RADIUS)).overflow_hidden()
             })
-            .child(lock);
+            .child(content);
         let root = if cfg!(target_os = "macos") {
             root
         } else {
             root.child(
                 self.titlebar_drag_region(
-                    "bedtime-titlebar-drag",
+                    "takeover-titlebar-drag",
                     div()
                         .absolute()
                         .top_0()
@@ -17367,6 +17428,9 @@ impl Render for Shell {
             return self.render_bedtime_lock(locked, window, cx);
         }
         self.bedtime_lock = None;
+        if let Some(wrapped) = self.wrapped.clone() {
+            return self.render_wrapped(wrapped, window, cx);
+        }
         let active_files_key = self.panel_key(cx);
         let explorers = self
             .chat(cx)
@@ -17577,7 +17641,7 @@ impl Render for Shell {
             self.chat(cx)
                 .transcript()
                 .clone()
-                .update(cx, |transcript, _| transcript.release_html_visuals());
+                .update(cx, |transcript, _| transcript.release_embedded_pages());
         }
         #[cfg(target_os = "macos")]
         let browser_resize_inset = if self.right_pane_open(cx)
@@ -20427,14 +20491,11 @@ impl Shell {
 }
 
 #[cfg(feature = "appshots-fixture")]
-impl ChatSurface {
-    pub fn fixture_appshots_composer(&self) -> Entity<Composer> {
-        self.chat.composer().clone()
-    }
-}
-
-#[cfg(feature = "appshots-fixture")]
 impl Shell {
+    pub fn fixture_appshots_composer(&self, cx: &App) -> Entity<Composer> {
+        self.chat(cx).composer().clone()
+    }
+
     pub fn fixture_appshots_sidebar(&mut self, collapsed: bool, cx: &mut Context<Self>) {
         self.settings.sidebar_collapsed = collapsed;
         cx.notify();

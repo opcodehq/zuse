@@ -92,6 +92,7 @@ export type MessagePart =
   | { kind: "image"; id: string; path: string; name: string; mimeType: string }
   | { kind: "visual"; id: string; path: string; title: string }
   | { kind: "uiBlock"; id: string; spec: string }
+  | { kind: "mcpApp"; id: string; toolId: string; title: string; server: string }
   | { kind: "reasoning"; id: string; text: string }
   | {
       kind: "tool";
@@ -109,7 +110,7 @@ export type MessagePart =
       subagentStatus?: string;
       subagentTail?: string;
     }
-  | { kind: "input"; id: string; requestId: string; questions: unknown[]; resolved?: boolean }
+  | { kind: "input"; id: string; requestId: string; questions: unknown[]; resolved?: boolean; answers?: { questionId: string; labels: string[]; attachments?: string[] }[] }
   | { kind: "error"; id: string; message: string }
   | { kind: "fork"; id: string; sourceChatId: string; sourceTitle: string };
 

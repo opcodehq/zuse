@@ -89,6 +89,7 @@ impl Operation {
             multi_select: false,
             prefill: None,
             multiline: false,
+            takes_files: false,
         }
     }
 }

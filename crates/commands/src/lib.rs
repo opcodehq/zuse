@@ -6,6 +6,7 @@ mod auth;
 mod cli;
 pub mod config;
 mod daemon;
+mod doctor;
 pub mod legacy;
 mod logging;
 pub mod paths;
@@ -14,6 +15,7 @@ mod serve;
 mod ssh_proxy;
 mod sync;
 mod update;
+mod usage;
 #[cfg(target_os = "linux")]
 mod wsl_host;
 
@@ -99,11 +101,13 @@ pub fn run(global: Global, command: Command, l10n: &Localizer) -> anyhow::Result
             }
             Ok(())
         }
+        Command::Doctor { json } => doctor::main(global.ipc_port, json, l10n),
         Command::Login { no_browser } => {
             block_on(auth::login(config::engine_config(port), no_browser))
         }
         Command::Logout => block_on(auth::logout(config::engine_config(port))),
         Command::Sync => block_on(sync::run(port)),
+        Command::Usage(args) => block_on(usage::run(args, port, l10n)),
         Command::Mcp => mcp(),
         Command::Automations(args) => block_on(async {
             let mut config = zuse_mcp::McpConfig::from_env();

@@ -289,7 +289,7 @@ impl Shell {
         true
     }
 
-    fn open_shared_project_session(
+    pub(super) fn open_shared_project_session(
         &mut self,
         space: zuse_protocol::Space,
         from: Option<Entity<crate::composer::Composer>>,
@@ -356,6 +356,15 @@ impl Shell {
         }
     }
 
+    /// Whether chats can be written now: no gate and no onboarding is up.
+    pub(super) fn composer_on_screen(&self, cx: &App) -> bool {
+        let gate = self
+            .debug_gate
+            .clone()
+            .unwrap_or_else(|| self.state.read(cx).gate());
+        gate == GatePhase::Ready && !self.onboarding.read(cx).visible()
+    }
+
     fn start_computer_canvas(
         &mut self,
         project: crate::pickers::ComputerProject,
@@ -363,14 +372,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.with_chat(cx, |chat, cx| chat.reset_computer_canvas(project, cx));
-        let composer_on_screen = {
-            let gate = self
-                .debug_gate
-                .clone()
-                .unwrap_or_else(|| self.state.read(cx).gate());
-            gate == GatePhase::Ready && !self.onboarding.read(cx).visible()
-        };
-        if composer_on_screen {
+        if self.composer_on_screen(cx) {
             let to = self.chat(cx).composer().clone();
             if from == to {
                 return;
@@ -4981,6 +4983,7 @@ mod tests {
                     multi_select: false,
                     prefill: None,
                     multiline: false,
+                    takes_files: false,
                 }],
                 answers: Vec::new(),
             }],

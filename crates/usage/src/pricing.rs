@@ -1,11 +1,13 @@
 //! Published token rates. Estimates belong to report projections, never the raw ledger.
 mod cache;
+mod custom;
 pub use cache::Pricing;
 
-use crate::{Data, TokenCounts};
+use crate::{CustomPrices, Data, TokenCounts};
 use serde::de::{Deserialize, Deserializer, MapAccess, Visitor};
 use serde_json::Value;
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, HashMap},
     fmt,
     sync::{Arc, OnceLock},
@@ -56,7 +58,7 @@ const EFFORT_SUFFIXES: &[&str] = &[
     "-trial",
 ];
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Rates {
     base: [Option<f64>; 4],
     /// Long-context tier: `(prompt_token_threshold, [input, output, cache_creation, cache_read])`.
@@ -318,22 +320,32 @@ impl Catalogue {
     pub fn estimate(&self, model: &str, tokens: &TokenCounts, fast: bool) -> Option<f64> {
         self.entries.get(self.find(model)?)?.1.cost(tokens, fast)
     }
-    pub fn apply(&self, data: &mut Data) {
+    /// Estimates what the logs left out, at the user's own prices first.
+    pub fn apply(&self, data: &mut Data, custom: CustomPrices) {
         let mut matches = HashMap::new();
         for record in &mut data.records {
             if record.cost_usd.is_some() {
                 continue;
             }
-            let index = matches
+            let rates = matches
                 .entry(record.model.as_str())
-                .or_insert_with(|| self.find(&record.model));
-            record.cost_usd = index.and_then(|i| {
-                let rates = &self.entries[i].1;
-                if record.service_tier_known == Some(false) && rates.has_distinct_fast_rate() {
+                .or_insert_with(|| self.rates(&record.model, &custom));
+            record.cost_usd = rates.as_ref().and_then(|rates| {
+                // Without knowing the tier, a model with a price for each
+                // cannot be estimated, unless the user said what it costs.
+                if record.service_tier_known == Some(false)
+                    && rates.has_distinct_fast_rate()
+                    && !custom.contains_key(&record.model)
+                {
                     return None;
                 }
                 rates.cost(&record.tokens, record.fast)
             });
         }
+        drop(matches);
+        data.custom_prices = custom;
+    }
+    fn published(&self, model: &str) -> Option<Cow<'_, Rates>> {
+        Some(Cow::Borrowed(&self.entries[self.find(model)?].1))
     }
 }

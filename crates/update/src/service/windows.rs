@@ -7,6 +7,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use super::ServiceState;
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
 
@@ -26,6 +27,25 @@ pub struct State {
     pub engine: Option<u32>,
     pub restarts: u32,
     pub last_exit: Option<i32>,
+}
+
+/// Read from the files alone: the scheduled task only starts the supervisor.
+pub(super) fn service_state() -> anyhow::Result<ServiceState> {
+    let folder = Folder::of_this_user()?;
+    if folder.definition()?.is_none() {
+        return Ok(ServiceState::NotInstalled);
+    }
+    let state = folder.state()?.filter(|_| folder.is_running());
+    Ok(match state {
+        Some(State {
+            engine: Some(_), ..
+        }) => ServiceState::Running,
+        Some(State {
+            last_exit: Some(code),
+            ..
+        }) if code != 0 => ServiceState::Failed,
+        _ => ServiceState::Stopped,
+    })
 }
 
 pub struct Folder(PathBuf);

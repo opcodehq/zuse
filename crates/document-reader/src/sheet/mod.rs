@@ -72,6 +72,8 @@ pub struct Row {
 pub struct Cell {
     /// Its place in [`Sheet::columns`].
     pub column: usize,
+    /// How many columns it covers: more than one where cells are merged.
+    pub span: usize,
     pub text: Arc<str>,
     pub align: Align,
 }
@@ -139,6 +141,8 @@ impl Workbook {
             while let Some(tag) = xml.next_tag()? {
                 if tag.name == "col" {
                     grid.column(&tag);
+                } else if tag.name == "mergeCell" {
+                    grid.merge(&tag);
                 } else if tag.name == "row" && !grid.row(&xml.read(tag)?) {
                     break;
                 }

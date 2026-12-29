@@ -18,6 +18,7 @@ TEAM = 'HMCST4VV42'
 RESOURCES = %w[
   UIParser.js Assets.xcassets
   Diagram.html Mermaid.js Mermaid-LICENSE.txt ThirdPartyNotices.txt PrivacyInfo.xcprivacy
+  ../../../crates/markdown/src/visualization.css ../../../crates/markdown/src/visualization-charts.js
 ].freeze
 
 project = Xcodeproj::Project.new(PROJECT_PATH)

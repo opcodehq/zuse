@@ -363,19 +363,26 @@ public struct CanonicalWorkspace: Sendable {
   public func setReasoning(chatID: String, level: String) async throws {
     try await set("reasoning", to: .string(level), chatID: chatID)
   }
+  /// Changes the account a computer's chat runs on, from its next message. A cloud chat's is
+  /// picked with `CloudChatChoices`.
+  public func setAccount(chatID: String, account: String) async throws {
+    try await configure(chatID) { $0.settingAccount(to: account) }
+  }
   private func set(_ field: String, to value: JSONValue, chatID: String) async throws {
-    guard let chat = try await rpc.chats.row(chatID),
-      case .object(var config) = chat["config"]
+    try await configure(chatID) { $0.setting(field, to: value) }
+  }
+  private func configure(_ chatID: String, _ change: (JSONValue) -> JSONValue) async throws {
+    guard let chat = try await rpc.chats.row(chatID), case .object = chat["config"]
     else { throw ClientError("This chat no longer exists.") }
-    config[field] = value
+    let config = change(chat["config"])
     _ = try await rpc.call(
       "Mutate",
       [
         "op": .string("setChatConfig"), "chatId": .string(chatID),
         "expectedConfig": .object(["deviceId": chat["deviceId"], "config": chat["config"]]),
-        "config": .object(config),
+        "config": config,
       ])
-    await configured(chatID, as: .object(config))
+    await configured(chatID, as: config)
   }
 
   /// Waits for the list to carry a config just written, so the next change builds on it.
@@ -385,6 +392,7 @@ public struct CanonicalWorkspace: Sendable {
         $0["config"]["model"] == config["model"] && $0["config"]["sandbox"] == config["sandbox"]
           && $0["config"]["harness"] == config["harness"]
           && $0["config"]["reasoning"] == config["reasoning"]
+          && $0["config"].account == config.account
       } ?? true
     }
   }

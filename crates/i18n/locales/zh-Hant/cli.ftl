@@ -181,3 +181,32 @@ cli-paired_link_file = 包含配對連結的私密檔案，用於連線
 cli-desktop_missing = 這裡沒有安裝 Zuse 桌面應用程式，因此無法開啟視窗。請改用下列指令。
 
 cli-status_remote = 遠端存取
+
+cli-usage_about = 顯示這台電腦的 token、費用和方案額度
+cli-usage_since = 統計的第一天，格式為 YYYY-MM-DD。省略時為截至最後一天的一週
+cli-usage_until = 統計的最後一天，格式為 YYYY-MM-DD。省略時為今天
+cli-usage_json = 輸出 JSON，供指令碼使用
+cli-usage_backwards = --since 不能晚於 --until。
+cli-usage_no_engine = 這台電腦上沒有執行 Zuse：連接埠 { $port } 沒有回應。請開啟 Zuse 或啟動 zuse serve，然後重試。如果引擎使用其他連接埠，請傳入 --ipc-port。
+cli-usage_heading = 這台電腦從 { $since } 到 { $until } 的用量
+cli-usage_empty = 這台電腦從 { $since } 到 { $until } 沒有用量記錄。
+cli-usage_agent = 代理程式
+cli-usage_model = 模型
+cli-usage_tokens = Token
+cli-usage_input = 輸入
+cli-usage_output = 輸出
+cli-usage_cached = 快取
+cli-usage_cost = 費用
+cli-usage_total = 總計
+cli-usage_estimated = 費用為估算值。
+cli-usage_unpriced = 費用為估算值。部分模型沒有價格，因此實際費用更高。
+cli-usage_limits = 方案額度
+cli-usage_window = 額度
+cli-usage_left = 剩餘
+cli-usage_resets = 重設
+cli-usage_checked = 檢查時間
+cli-usage_no_limits = 尚無方案額度資訊。在 Zuse 中開啟用量，即可從代理程式讀取。
+
+cli-doctor = 檢查此安裝，並說明如何修正問題
+
+cli-doctor_json = 以 JSON 輸出報告，供指令碼使用

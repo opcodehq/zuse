@@ -4,6 +4,10 @@ Explicit product events cover chat lifecycle, client navigation, models, message
 settings, execution, reliability, engagement, and feature adoption across the
 Rust engine, native desktop, Solid browser, and Expo clients.
 
+Sending traces and metrics to a collector the user runs is separate: it lives in
+`crates/telemetry`, is off by default, and neither one switches the other. See
+`apps/docs/content/docs/reference/telemetry.mdx`.
+
 ## Questions the instrumentation answers
 
 | Question | Event or dimension | Interpretation |

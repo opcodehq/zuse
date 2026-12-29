@@ -11,7 +11,12 @@ publish.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+zuse-protocol.workspace = true
 zuse-remote.workspace = true
 serde_json.workspace = true
 wasm-bindgen = "0.2"
 js-sys = "0.3"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+# zuse-protocol makes ids; in a browser they need its source of randomness.
+uuid = { workspace = true, features = ["js"] }

@@ -28,6 +28,7 @@ mod preview_slider;
 pub(crate) use computers::{ComputerChoice, ComputerPicked, ComputerProject};
 mod creation_sources;
 mod import_chat;
+mod linked_run;
 mod model_detail;
 mod model_menu;
 mod run_selection;
@@ -1020,6 +1021,7 @@ pub struct Pickers {
     computers: Vec<ComputerChoice>,
     state: Entity<AppState>,
     config: DraftConfig,
+    linked_run: Option<linked_run::PendingRun>,
     source_picker: Entity<zuse_viewport::creation_sources::SourcePicker>,
     import_picker: Entity<zuse_viewport::import_chat::ImportMenu>,
     import_tasks: HashMap<u64, Task<()>>,
@@ -1479,6 +1481,7 @@ impl Pickers {
                 checkout,
                 ..Default::default()
             },
+            linked_run: None,
             source_picker,
             import_picker,
             import_tasks: Default::default(),
@@ -2666,6 +2669,7 @@ impl Pickers {
         if self.harness_locked(cx) {
             return;
         }
+        self.linked_run = None;
         if self.is_settings_model() {
             self.config.harness = Some(harness);
             self.config.model = None;
@@ -2730,6 +2734,7 @@ impl Pickers {
         if self.cloud_launch_frozen() {
             return;
         }
+        self.linked_run = None;
         self.setting_menu = None;
         if self.settings_model.defaults {
             self.choose_default_model(model_id, cx);

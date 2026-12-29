@@ -8,6 +8,9 @@
         #"{"providers":{"Preview":{"displayName":"OpenAI · sample","defaultModelId":"sample-balanced","models":[{"id":"sample-balanced","label":"GPT-6.1 Sol","optionDescriptors":[{"id":"reasoning","kind":"select","defaultId":"medium","options":[{"id":"low","label":"Low"},{"id":"medium","label":"Medium"},{"id":"high","label":"High"},{"id":"max","label":"Max"}]}]},{"id":"sample-fast","label":"GPT-6.1 mini"},{"id":"sample-reasoning","label":"o3"},{"id":"sample-code","label":"o4-mini"}]},"sample-anthropic":{"displayName":"Anthropic · sample","models":[{"id":"sample-sonnet","label":"Claude Sonnet 4"},{"id":"sample-opus","label":"Claude Opus 4"}]},"sample-google":{"displayName":"Google · sample","models":[{"id":"sample-pro","label":"Gemini 2.5 Pro"},{"id":"sample-flash","label":"Gemini 2.5 Flash"}]}}}"#
       return try ModelProvider.parse(JSONDecoder().decode(JSONValue.self, from: Data(json.utf8)))
     }
+    static let previewLogins = ["Personal", "Work"].enumerated().map { index, name in
+      AgentLogin(id: "sample-\(index)", agent: "Preview", name: name, active: index == 0)
+    }
     func choosePreviewModel(_ model: String) {
       guard ProcessInfo.processInfo.arguments.contains("--native-preview"),
         let current = selectedSession,
@@ -114,7 +117,9 @@
           "preview-8": 70_000, "preview-archived": 30_000, "preview-fork-0": 300,
           "preview-fork-1": 9_000,
         ]
-        interns.loadPreviewActivity(ago.mapValues { Date(timeIntervalSinceNow: -60 * Double($0)) })
+        interns.loadPreviewActivity(
+          ago.mapValues { Date(timeIntervalSinceNow: -60 * Double($0)) },
+          running: ["preview-0": .working, "preview-5": .awaitingInput, "preview-1": .errored])
       }
       selectedProject = projects.first
       let arguments = ProcessInfo.processInfo.arguments
@@ -206,10 +211,14 @@
         try fold.apply(
           .object([
             "reset": .array(
-              selected?.threadId == nil
-                ? PreviewConversation.entries(running: running)
-                : session.id == "preview-session"
-                  ? PreviewConversation.cloudEntries(finished: true) : [])
+              arguments.contains("--badges-preview")
+                ? PreviewConversation.badgeEntries()
+                : arguments.contains("--pictures-preview")
+                  ? PreviewConversation.pictureEntries()
+                  : selected?.threadId == nil
+                    ? PreviewConversation.entries(running: running)
+                    : session.id == "preview-session"
+                      ? PreviewConversation.cloudEntries(finished: true) : [])
           ]))
         transcript = Transcript()
         transcript.replaceCanonical(

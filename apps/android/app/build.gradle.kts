@@ -182,3 +182,15 @@ val buildIcons by
 android.sourceSets["main"].kotlin.srcDir(zuseIcons)
 
 tasks.named("preBuild").configure { dependsOn(buildIcons) }
+
+// Agents' web pages wear the same styles as on desktop.
+val pageAssets = layout.buildDirectory.dir("generated/page-assets")
+val copyPageAssets by
+    tasks.registering(Sync::class) {
+        from(rootProject.file("../../crates/markdown/src")) { include("visualization.css", "visualization-charts.js") }
+        into(pageAssets.map { it.dir("native") })
+    }
+
+android.sourceSets["main"].assets.srcDir(pageAssets)
+
+tasks.named("preBuild").configure { dependsOn(copyPageAssets) }

@@ -34,11 +34,20 @@ struct ModelPicker {
   /// New chats remember the pick for the next one.
   var newChat = false
   var modelOptions: Binding<[String: String]> = .constant([:])
+  /// The logins the agents here can run on, and the one picked.
+  var logins: [AgentLogin] = []
+  var account: String? = nil
+  var selectAccount: (AgentLogin) -> Void = { _ in }
   /// Why there is no list, when it couldn't be read.
   var problem: String? = nil
   var refresh: () -> Void = {}
   let select: (String, String) -> Void
 
+  /// The account in use, where there are several.
+  private var login: AgentLogin? {
+    AgentLogin.current(
+      account, of: AgentLogin.choices(in: logins, agent: providerID, model: modelID), in: logins)
+  }
   private var model: ModelProvider.Model? {
     catalog.first { $0.id == providerID }?.models.first { $0.id == modelID }
   }
@@ -50,11 +59,12 @@ struct ModelPicker {
         : AgentLabel.label(.object(["harness": .string(providerID), "model": .string(modelID)])))
   }
   /// The level in use, beside the model; nothing for models without levels.
-  @MainActor @ViewBuilder var reasoningMenu: some View {
+  @MainActor @ViewBuilder func reasoningMenu(presented: Binding<Bool>? = nil) -> some View {
     if let descriptor = model?.reasoning, let levels = descriptor.options, levels.count > 1 {
       ReasoningButton(
         levels: levels,
-        selected: modelOptions.wrappedValue[descriptor.id] ?? descriptor.defaultId ?? ""
+        selected: modelOptions.wrappedValue[descriptor.id] ?? descriptor.defaultId ?? "",
+        shown: presented
       ) { picked in
         modelOptions.wrappedValue[descriptor.id] = picked
         if newChat, !sample {
@@ -70,17 +80,29 @@ struct ModelPicker {
       HStack(spacing: 5) {
         // Until the chat says which agent it has, there is no logo to show.
         if !providerID.isEmpty { ProviderMark(providerID: providerID, model: label, size: 15) }
+        if let login { AccountBadge(login: login) }
         Text(label).lineLimit(1)
       }.font(.system(size: 15, weight: .medium)).foregroundStyle(.secondary)
         .padding(.horizontal, 4).frame(minHeight: 44).contentShape(Rectangle())
     }.buttonStyle(.plain).accessibilityIdentifier("model-picker")
-      .accessibilityLabel("Current model: " + label)
+      .accessibilityLabel("Current model: " + label + (login.map { ", account " + $0.name } ?? ""))
   }
   @MainActor var sheet: some View {
     ModelSheet(
       catalog: catalog.filter { lockedProvider == nil || $0.id == lockedProvider },
       agent: providerID, model: modelID, sample: sample, remembers: newChat && !sample,
-      options: modelOptions, problem: problem, refresh: refresh, select: select)
+      options: modelOptions, logins: logins, account: account, selectAccount: selectAccount,
+      problem: problem, refresh: refresh, select: select)
+  }
+}
+
+/// Which of an agent's accounts is in use, in a letter or two beside its logo.
+private struct AccountBadge: View {
+  let login: AgentLogin
+  var body: some View {
+    Text(login.initials).font(.system(size: 10, weight: .semibold)).lineLimit(1).fixedSize()
+      .padding(.horizontal, 4).frame(minWidth: 16, minHeight: 16)
+      .background(Color.secondary.opacity(0.18), in: Capsule())
   }
 }
 
@@ -91,8 +113,21 @@ struct ModelPickerButton: View {
   let showsReasoning: Bool
   /// Why the model can't be changed now: the button is dimmed, and a tap says so.
   let blocked: String?
+  /// Presents the sheet from a view that outlasts this button.
+  var open: (() -> Void)? = nil
+  var reasoningShown: Binding<Bool>? = nil
   @State private var presented = false
   @State private var explains = false
+  init(
+    picker: ModelPicker, showsReasoning: Bool = false, blocked: String? = nil,
+    reasoningShown: Binding<Bool>? = nil, open: @escaping () -> Void
+  ) {
+    self.picker = picker
+    self.showsReasoning = showsReasoning
+    self.blocked = blocked
+    self.reasoningShown = reasoningShown
+    self.open = open
+  }
   init(
     catalog: [ModelProvider], providerID: String, modelID: String, lockedProvider: String? = nil,
     sample: Bool = false, showsReasoning: Bool = false,
@@ -113,7 +148,7 @@ struct ModelPickerButton: View {
         if blocked != nil {
           explains = true
         } else {
-          presented = true
+          if let open { open() } else { presented = true }
           picker.refresh()
         }
       }
@@ -123,11 +158,13 @@ struct ModelPickerButton: View {
         #if DEBUG
           .task {
             if ProcessInfo.processInfo.arguments.contains("--model-sheet-preview") {
-              presented = true
+              if let open { open() } else { presented = true }
             }
           }
         #endif
-      if showsReasoning { picker.reasoningMenu.disabled(blocked != nil) }
+      if showsReasoning {
+        picker.reasoningMenu(presented: reasoningShown).disabled(blocked != nil)
+      }
     }
   }
 }
@@ -136,6 +173,9 @@ private struct ModelSheet: View {
   let catalog: [ModelProvider]
   let sample: Bool
   let remembers: Bool
+  let logins: [AgentLogin]
+  let account: String?
+  let selectAccount: (AgentLogin) -> Void
   let problem: String?
   let refresh: () -> Void
   let select: (String, String) -> Void
@@ -146,9 +186,13 @@ private struct ModelSheet: View {
   @State private var search = ""
   init(
     catalog: [ModelProvider], agent: String, model: String, sample: Bool, remembers: Bool,
-    options: Binding<[String: String]>, problem: String?, refresh: @escaping () -> Void,
-    select: @escaping (String, String) -> Void
+    options: Binding<[String: String]>, logins: [AgentLogin], account: String?,
+    selectAccount: @escaping (AgentLogin) -> Void, problem: String?,
+    refresh: @escaping () -> Void, select: @escaping (String, String) -> Void
   ) {
+    self.logins = logins
+    self.account = account
+    self.selectAccount = selectAccount
     self.problem = problem
     self.refresh = refresh
     self.catalog = catalog
@@ -203,6 +247,28 @@ private struct ModelSheet: View {
               choose(provider, memory.choices.model(in: provider))
             }
             .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+          }
+        }
+        let accounts = AgentLogin.choices(in: logins, agent: agent, model: model, picked: account)
+        if !accounts.isEmpty {
+          let current = AgentLogin.current(account, of: accounts, in: logins)
+          Section {
+            PillRow(
+              pills: accounts.map { .init(id: $0.id, title: $0.name) }, selected: current?.id ?? ""
+            ) { id in
+              if id != current?.id, let login = accounts.first(where: { $0.id == id }) {
+                selectAccount(login)
+              }
+            }
+            // Another agent's accounts start from the beginning of the row.
+            .id(accounts.first?.agent)
+            .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+            .sensoryFeedback(.selection, trigger: current?.id)
+            .accessibilityIdentifier("model-accounts")
+          } header: {
+            Text("Account")
+          } footer: {
+            if current == nil { Text("The account picked before isn’t available now.") }
           }
         }
         let favorites = favorites
@@ -321,12 +387,15 @@ private struct ModelSearch: ViewModifier {
 private struct ReasoningButton: View {
   let levels: [ModelProvider.Model.OptionDescriptor.Option]
   let selected: String
+  /// Kept by the composer, which stays open meanwhile.
+  var shown: Binding<Bool>? = nil
   let select: (String) -> Void
-  @State private var presented = false
+  @State private var opened = false
+  private var presented: Binding<Bool> { shown ?? $opened }
   var body: some View {
     let label = levels.first { $0.id == selected }?.label ?? "Reasoning"
     Button {
-      presented = true
+      presented.wrappedValue = true
     } label: {
       // Dimmer than the model it belongs to.
       Text(label).font(.system(size: 15, weight: .medium)).lineLimit(1)
@@ -335,7 +404,7 @@ private struct ReasoningButton: View {
     }
     .buttonStyle(.plain)
     .accessibilityLabel("Reasoning: " + label).accessibilityIdentifier("reasoning-picker")
-    .popover(isPresented: $presented) {
+    .popover(isPresented: presented) {
       ReasoningSlider(levels: levels, selected: selected, select: select)
         .padding(18)
         // Nearly the width of a phone; narrower ones clamp it.

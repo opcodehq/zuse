@@ -11,6 +11,7 @@ export type Item =
   | { kind: "image"; key: string; part: Part<"image"> }
   | { kind: "visual"; key: string; part: Part<"visual"> }
   | { kind: "uiBlock"; key: string; part: Part<"uiBlock"> }
+  | { kind: "mcpApp"; key: string; part: Part<"mcpApp">; tool?: ToolPart }
   | { kind: "input"; key: string; part: Part<"input">; answerTool?: ToolPart }
   | { kind: "error"; key: string; part: Part<"error"> }
   | { kind: "fork"; key: string; part: Part<"fork"> }
@@ -123,6 +124,9 @@ export function buildItems(
       case "image": items.push({ kind: "image", key, part }); return;
       case "visual": items.push({ kind: "visual", key, part }); return;
       case "uiBlock": items.push({ kind: "uiBlock", key, part }); return;
+      case "mcpApp":
+        items.push({ kind: "mcpApp", key, part, tool: parts.find((tool): tool is ToolPart => tool.kind === "tool" && tool.id === part.toolId) });
+        return;
       case "error": items.push({ kind: "error", key, part }); return;
       case "fork": items.push({ kind: "fork", key, part }); return;
       case "input":

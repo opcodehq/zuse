@@ -20,10 +20,12 @@ members = [
     "crates/orb",
     "crates/veil",
     "crates/sensitive",
+    "crates/telemetry",
     "crates/theme",
     "crates/audio",
     "crates/protocol",
     "crates/usage",
+    "crates/wrapped",
     "crates/preview",
     "crates/doc",
     "crates/sync",
@@ -38,6 +40,7 @@ members = [
     "crates/document-reader",
     "crates/client",
     "crates/mcp",
+    "crates/mcp-apps",
     "crates/text",
     "crates/visual",
     "crates/visual-gpu",
@@ -79,6 +82,7 @@ zuse-simulator = { path = "crates/simulator" }
 zuse-revyl = { path = "crates/revyl" }
 zuse-automations = { path = "crates/automations" }
 zuse-usage = { path = "crates/usage" }
+zuse-wrapped = { path = "crates/wrapped" }
 zuse-cloud-projection = { path = "crates/cloud-projection" }
 zuse-icons = { path = "crates/icons" }
 zuse-remote = { path = "crates/remote" }
@@ -104,8 +108,10 @@ zuse-ui = { path = "crates/ui" }
 zuse-syntax = { path = "crates/syntax" }
 zuse-markdown = { path = "crates/markdown" }
 zuse-document-reader = { path = "crates/document-reader" }
+zuse-telemetry = { path = "crates/telemetry" }
 zuse-theme = { path = "crates/theme" }
 zuse-mcp = { path = "crates/mcp" }
+zuse-mcp-apps = { path = "crates/mcp-apps" }
 zuse-visual = { path = "crates/visual" }
 zuse-visual-gpu = { path = "crates/visual-gpu" }
 zuse-ui-block = { path = "crates/ui-block" }

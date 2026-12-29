@@ -228,6 +228,20 @@ describe("questions and answers", () => {
     assert.ok(blocks[1]!.kind === "tool" && blocks[1]!.detail === "ls");
   });
 
+  test("an answer's files follow it, without the paths its agent was given", () => {
+    const output = 'The user answered: "Which layout?"="This one\n\nAttached images (local files):\n- /up/1a2b3c4d-shot.png".';
+    const chat = buildExport({ id: "x" }, [entry("m", "assistant", [
+      { kind: "tool", id: "q", resolved: true, call: { kind: "unknown", name: "AskUserQuestion" } as never, output },
+      { kind: "input", id: "i", requestId: "r", resolved: true, questions: [{ id: "1", question: "Which layout?" }, { id: "2", question: "Which logo?" }],
+        answers: [{ questionId: "1", labels: ["This one"], attachments: ["/up/1a2b3c4d-shot.png"] }, { questionId: "2", labels: [], attachments: ["/up/logo.svg"] }] },
+    ])]);
+    const [question, ...files] = chat.messages[0]!.blocks;
+    assert.ok(question?.kind === "question");
+    assert.deepEqual(question.items.map((item) => item.answer), ["This one", "logo.svg"]);
+    assert.deepEqual(files.map((block) => block.kind === "attachment" && block.attachment.path), ["/up/1a2b3c4d-shot.png", "/up/logo.svg"]);
+    assert.ok(!renderMarkdown(chat).includes("/up/"));
+  });
+
   test("an open question has no answer, and its tool call stays", () => {
     const blocks = asked(null).messages[0]!.blocks;
     assert.equal(blocks.filter((b) => b.kind === "tool").length, 2);

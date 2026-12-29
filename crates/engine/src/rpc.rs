@@ -67,11 +67,14 @@ pub mod handoff;
 mod interns;
 mod list_watch;
 pub(crate) mod mcp_access;
+mod mcp_apps;
 mod message_search;
 pub(crate) mod port_tunnels;
+mod running;
 mod simulators;
 mod storage;
 mod t3_import;
+mod telemetry;
 #[cfg(unix)]
 pub mod to_cloud;
 mod transcript_window;
@@ -80,6 +83,7 @@ mod visuals;
 mod voice_chat;
 mod voice_remote;
 mod workspace_authority;
+mod wrapped;
 use async_trait::async_trait;
 use base64::Engine as _;
 use futures::StreamExt;
@@ -817,6 +821,7 @@ enum MutateParams {
 pub struct EngineRpc {
     website_connector: std::sync::Arc<dyn crate::website::Connector>,
     analytics: Option<zuse_analytics::Analytics>,
+    telemetry: Option<zuse_telemetry::Exporter>,
     archives: crate::archives::Archives,
     keep_awake: Option<crate::keep_awake::KeepAwake>,
     code_reviews: crate::code_reviews::CodeReviews,
@@ -912,6 +917,7 @@ impl EngineRpc {
         Self {
             website_connector: std::sync::Arc::new(crate::website::PublicHttps),
             analytics: None,
+            telemetry: None,
             archives,
             keep_awake: None,
             code_reviews,
@@ -985,6 +991,11 @@ impl EngineRpc {
 
     pub fn with_analytics(mut self, analytics: zuse_analytics::Analytics) -> Self {
         self.analytics = Some(analytics);
+        self
+    }
+
+    pub fn with_telemetry(mut self, telemetry: zuse_telemetry::Exporter) -> Self {
+        self.telemetry = Some(telemetry);
         self
     }
 
@@ -3919,6 +3930,7 @@ impl EngineRpc {
                         vec![zuse_protocol::UserInputAnswer {
                             question_id: format!("private-secret:{id}"),
                             labels: vec![if saved { "saved" } else { "declined" }.into()],
+                            attachments: Vec::new(),
                         }],
                     )
                     .map_err(|_| unavailable())?;
@@ -3960,7 +3972,9 @@ impl EngineRpc {
                             .map_err(failed)?;
                     }
                 }
-                RpcReply::value(&rules.snapshot(&project, chat).map_err(failed)?)
+                let mut snapshot = rules.snapshot(&project, chat).map_err(failed)?;
+                snapshot.running_access = self.sessions.running_access(chat);
+                RpcReply::value(&snapshot)
             }
 
             zuse_protocol::external_chat::LIST | zuse_protocol::external_chat::IMPORT => {
@@ -3980,6 +3994,8 @@ impl EngineRpc {
                 let request = parse_params(params)?;
                 RpcReply::value(&self.intern_usage(request).await?)
             }
+            zuse_protocol::wrapped::YEAR => self.wrapped_year(parse_params(params)?).await,
+            zuse_protocol::wrapped::STORY => self.wrapped_story(parse_params(params)?).await,
             zuse_protocol::usage::SUMMARY => {
                 let scope: zuse_protocol::usage::SummaryRequest = parse_params(params)?;
                 if scope
@@ -4043,6 +4059,13 @@ impl EngineRpc {
                     partial,
                     chrono::Utc::now(),
                 ))
+            }
+            zuse_protocol::usage_prices::SET_PRICE => {
+                let usage = self.usage.as_ref().ok_or_else(|| {
+                    RpcError::Failed("Recorded usage is unavailable on this host.".into())
+                })?;
+                usage.set_price(parse_params(params)?).await?;
+                RpcReply::value(&())
             }
             zuse_protocol::usage::OVERVIEW | zuse_protocol::usage::SESSIONS => {
                 let usage = self.usage.as_ref().ok_or_else(|| {
@@ -5469,8 +5492,16 @@ impl EngineRpc {
                     // Historical approvals belong to the source runtime; they
                     // must never block or send answers from the new composer.
                     for part in &mut entry.parts {
-                        if let zuse_doc::MessagePart::Input { resolved, .. } = part {
-                            *resolved = true;
+                        match part {
+                            zuse_doc::MessagePart::Input { resolved, .. } => *resolved = true,
+                            zuse_doc::MessagePart::McpApp { id, .. } => {
+                                let views =
+                                    |chat| crate::mcp_apps::Store::new(self.uploads.dir(), chat);
+                                if let Err(error) = views(&source.id).share(id, &views(&chat.id)) {
+                                    tracing::warn!(%error, "a view was not copied");
+                                }
+                            }
+                            _ => {}
                         }
                     }
                     target
@@ -7005,6 +7036,13 @@ impl EngineRpc {
             methods::CLEAR_ARCHIVE_FILES => {
                 RpcReply::value(&self.clear_archive_files(parse_params(params)?).await?)
             }
+            methods::RUNNING_NOW => self.running_now().await,
+            methods::STOP_RUNNING => self.stop_running(parse_params(params)?).await,
+            methods::RECENT_ERRORS => self.recent_errors().await,
+            methods::GET_TELEMETRY_SETTINGS => self.telemetry_settings(),
+            methods::SET_TELEMETRY_SETTINGS => self.set_telemetry(parse_params(params)?),
+            methods::TEST_TELEMETRY => self.test_telemetry(parse_params(params)?).await,
+            methods::EXAMINE => self.examine(params).await,
             zuse_protocol::project_creation::GITHUB_STATUS => {
                 RpcReply::value(&self.github.project_auth_status().await)
             }
@@ -7824,6 +7862,7 @@ impl EngineRpc {
             methods::OPEN_VISUAL | methods::CONTROL_VISUAL | methods::DRAW_VISUAL => {
                 self.visual_rpc(method, params).await
             }
+            methods::OPEN_MCP_APP | methods::CALL_MCP_APP => self.mcp_app_rpc(method, params).await,
             methods::PUBLISH_VISUAL => {
                 let p: PublishVisualParams = parse_params(params)?;
                 let title: String = p

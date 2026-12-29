@@ -1,5 +1,5 @@
 //! The question and its options in a tray docked on the composer, which takes
-//! the typed answer.
+//! the typed answer and, when the question does, its files.
 use super::*;
 use crate::localization::message as tr;
 use crate::question_card;
@@ -203,13 +203,47 @@ impl Composer {
                 .flex_none()
                 .text_size(px(12.))
         };
+        let strip = question
+            .takes_files
+            .then(|| self.render_image_strip(&theme, cx))
+            .flatten();
+        let attach = question.takes_files.then(|| {
+            let label = tr(cx, msg::native::attach_images_or_files);
+            div()
+                .id("question-attach")
+                .debug_selector(|| "question-attach".into())
+                .role(Role::Button)
+                .aria_label(label.clone())
+                .tip(label)
+                .tab_index(0)
+                .flex_none()
+                .size(px(26.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(8.))
+                .cursor_pointer()
+                .hover(|d| d.bg(crate::theme::ink(0.06)))
+                .child(
+                    crate::icons::icon(crate::icons::PLUS)
+                        .size(px(14.))
+                        .text_color(theme.text_muted),
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.open_file_picker(cx)))
+        });
+        // Why a file was left out, or the last answer did not go.
+        let failure = self
+            .failure
+            .clone()
+            .filter(|_| self.failure_key.as_ref() == Some(&self.current_key));
         let footer = div()
             .flex()
             .items_center()
             .gap(px(4.))
-            .pl(px(16.))
+            .pl(px(if attach.is_some() { 8. } else { 16. }))
             .pr(px(8.))
             .pb(px(8.))
+            .children(attach)
             .child(
                 div()
                     .flex_1()
@@ -246,6 +280,7 @@ impl Composer {
             } else {
                 crate::theme::flatten(theme.composer_glass_bg(), theme.bg)
             })
+            .children(strip)
             .child(
                 div()
                     .min_h(px(44.))
@@ -255,6 +290,15 @@ impl Composer {
                     .child(editor),
             )
             .children(references.map(|check| div().px(px(16.)).pb(px(8.)).child(check)))
+            .children(failure.map(|failure| {
+                div()
+                    .debug_selector(|| "question-failure".into())
+                    .px(px(16.))
+                    .pb(px(6.))
+                    .text_size(px(12.))
+                    .text_color(theme.warning)
+                    .child(SensitiveText::new(failure))
+            }))
             .child(footer);
         // Where the tray is drawn: an answer's move starts there.
         let open_card = self.open_card_bounds.clone();
@@ -283,6 +327,7 @@ mod tests {
     use crate::composer::tests::composer_focus_window;
     use gpui::{Modifiers, TestAppContext, VisualTestContext};
     use serde_json::json;
+    use std::sync::Arc;
 
     /// The engine the answers go to.
     struct Engine {
@@ -313,6 +358,23 @@ mod tests {
         let entered = runtime.enter();
         let (send, requests) = tokio::sync::mpsc::channel(64);
         let (_, answers) = tokio::sync::mpsc::channel(1);
+        let client = zuse_rpc::RpcClient::new(send, answers);
+        let (dir, composer, cx) = open_chat(questions, intern, dir, handle, client, cx);
+        let engine = Engine {
+            requests,
+            runtime,
+            _entered: entered,
+        };
+        (dir, engine, composer, cx)
+    }
+    fn open_chat(
+        questions: serde_json::Value,
+        intern: bool,
+        dir: tempfile::TempDir,
+        handle: gpui::WindowHandle<Composer>,
+        client: zuse_rpc::RpcClient,
+        cx: &mut TestAppContext,
+    ) -> (tempfile::TempDir, Entity<Composer>, &mut VisualTestContext) {
         let composer = handle
             .update(cx, |composer, _, cx| {
                 if intern {
@@ -325,9 +387,7 @@ mod tests {
                 composer.state.update(cx, |state, _| {
                     state.selected_chat = Some("c".into());
                     state.apply_cloud_account(json!({"user":{"id":"owner"},"orgId":null}));
-                    state.set_test_engine(crate::state::EngineHandle::from_test_client(
-                        zuse_rpc::RpcClient::new(send, answers),
-                    ));
+                    state.set_test_engine(crate::state::EngineHandle::from_test_client(client));
                     state.transcript = vec![
                         serde_json::from_value(json!({
                             "id":"m","role":"assistant","createdAt":0,"deviceId":"local",
@@ -344,12 +404,7 @@ mod tests {
         cx.simulate_resize(gpui::size(px(900.), px(900.)));
         composer.update(cx, |c, cx| c.on_state_changed(cx));
         cx.run_until_parked();
-        let engine = Engine {
-            requests,
-            runtime,
-            _entered: entered,
-        };
-        (dir, engine, composer, cx)
+        (dir, composer, cx)
     }
     /// As the built-in agent asks: its questions are all multiline.
     fn question(id: &str, options: &[&str], multi: bool) -> serde_json::Value {
@@ -363,6 +418,21 @@ mod tests {
     }
     /// The answers sent so far, as `(question, labels)`, once any move ends.
     fn sent(engine: &mut Engine, cx: &mut VisualTestContext) -> Vec<(String, Vec<String>)> {
+        let asked = requests(engine, cx).into_iter();
+        let answers = asked.filter_map(|request| answers_of(&request));
+        answers
+            .flatten()
+            .map(|a| (a.question_id, a.labels))
+            .collect()
+    }
+    /// The answers in a request to the engine, if it is one.
+    fn answers_of(request: &serde_json::Value) -> Option<Vec<UserInputAnswer>> {
+        let command = &request["params"]["command"];
+        (command["kind"] == "respondInput")
+            .then(|| serde_json::from_value(command["answers"].clone()).unwrap())
+    }
+    /// What the engine was asked since the last time.
+    fn requests(engine: &mut Engine, cx: &mut VisualTestContext) -> Vec<serde_json::Value> {
         cx.executor().advance_clock(Duration::from_secs(3));
         for _ in 0..8 {
             cx.run_until_parked();
@@ -372,13 +442,7 @@ mod tests {
         }
         let mut said = Vec::new();
         while let Ok(line) = engine.requests.try_recv() {
-            let request: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
-            let command = &request["params"]["command"];
-            if command["kind"] == "respondInput" {
-                let answers: Vec<UserInputAnswer> =
-                    serde_json::from_value(command["answers"].clone()).unwrap();
-                said.extend(answers.into_iter().map(|a| (a.question_id, a.labels)));
-            }
+            said.push(serde_json::from_str(line.trim()).unwrap());
         }
         said
     }
@@ -488,5 +552,249 @@ mod tests {
                 ["API", "Desktop", "CLI"].map(str::to_owned).to_vec()
             )]
         );
+    }
+
+    /// A computer that takes uploads, or refuses them.
+    #[derive(Default)]
+    struct Desk {
+        refuses: std::sync::atomic::AtomicBool,
+        answers: std::sync::Mutex<Vec<Vec<UserInputAnswer>>>,
+    }
+    #[async_trait::async_trait]
+    impl zuse_rpc::RpcService for Desk {
+        async fn handle(
+            &self,
+            method: &str,
+            params: serde_json::Value,
+        ) -> Result<zuse_rpc::RpcReply, zuse_rpc::RpcError> {
+            use zuse_rpc::methods;
+            if self.refuses.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err(zuse_rpc::RpcError::Failed("The disk is full".into()));
+            }
+            let reply = match method {
+                methods::UPLOAD_COMMIT => {
+                    let name = params["fileName"].as_str().unwrap();
+                    json!({"path": format!("/up/{name}")})
+                }
+                _ => json!({"ok": true}),
+            };
+            if let Some(answers) = answers_of(&json!({ "params": params })) {
+                self.answers.lock().unwrap().push(answers);
+            }
+            Ok(zuse_rpc::RpcReply::Value(reply))
+        }
+    }
+
+    /// A chat whose agent asks `questions` on `desk`.
+    fn asked_on<'a>(
+        desk: &Arc<Desk>,
+        questions: serde_json::Value,
+        intern: bool,
+        cx: &'a mut TestAppContext,
+    ) -> (Asked, Entity<Composer>, &'a mut VisualTestContext) {
+        let (dir, handle) = composer_focus_window(cx);
+        let runtime: &'static tokio::runtime::Runtime = Box::leak(Box::new(
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap(),
+        ));
+        let entered = runtime.enter();
+        let client = zuse_rpc::memory_client(desk.clone());
+        let (dir, composer, cx) = open_chat(questions, intern, dir, handle, client, cx);
+        let asked = Asked {
+            runtime,
+            _entered: entered,
+            _dir: dir,
+        };
+        (asked, composer, cx)
+    }
+    struct Asked {
+        runtime: &'static tokio::runtime::Runtime,
+        _entered: tokio::runtime::EnterGuard<'static>,
+        _dir: tempfile::TempDir,
+    }
+    impl Asked {
+        /// Let the answer's move, its uploads and its delivery run.
+        fn deliver(&self, cx: &mut VisualTestContext) {
+            for _ in 0..40 {
+                cx.executor().advance_clock(Duration::from_millis(20));
+                cx.run_until_parked();
+                self.runtime
+                    .block_on(async { tokio::task::yield_now().await });
+            }
+        }
+    }
+    fn free(id: &str, options: &[&str]) -> serde_json::Value {
+        let mut question = question(id, options, false);
+        question["takesFiles"] = json!(true);
+        question
+    }
+    fn attach(name: &str, composer: &Entity<Composer>, cx: &mut VisualTestContext) {
+        let file = StagedAttachment::from_file(name, vec![1, 2, 3]);
+        composer.update(cx, |c, cx| {
+            let destination = c.attachment_destination(cx);
+            c.finish_attachment_staging(destination, vec![Ok(file)], cx);
+        });
+        cx.run_until_parked();
+    }
+    fn attached(composer: &Entity<Composer>, cx: &mut VisualTestContext) -> Vec<String> {
+        composer.read_with(cx, |c, cx| {
+            let files = c.attached(cx).iter();
+            files.map(|file| file.name.clone()).collect()
+        })
+    }
+    fn show_transcript(
+        composer: &Entity<Composer>,
+        chat: &str,
+        transcript: Vec<SessionMessageEntry>,
+        cx: &mut VisualTestContext,
+    ) {
+        composer.update(cx, |c, cx| {
+            c.state.update(cx, |state, _| {
+                state.selected_chat = Some(chat.into());
+                state.transcript = transcript;
+            });
+            c.on_state_changed(cx);
+        });
+        cx.run_until_parked();
+    }
+
+    /// Files follow their question from page to page, alone or beside text
+    /// or a pick, and reach the agent's computer before the answer does.
+    #[gpui::test]
+    fn each_question_sends_the_files_it_was_given(cx: &mut TestAppContext) {
+        let desk = Arc::new(Desk::default());
+        let ask = json!([
+            free("look", &[]),
+            free("where", &["API", "Web"]),
+            question("fixed", &["Yes", "No"], false)
+        ]);
+        let (asked, composer, cx) = asked_on(&desk, ask, false, cx);
+        attach("notes.txt", &composer, cx);
+        attach("extra.txt", &composer, cx);
+        assert_eq!(attached(&composer, cx), ["notes.txt", "extra.txt"]);
+        let extra = composer.read_with(cx, |c, cx| c.attached(cx)[1].id.clone());
+        composer.update(cx, |c, cx| c.remove_attachment(&extra, cx));
+        // The files are the answer.
+        click("question-send", cx);
+        assert_eq!(attached(&composer, cx), [""; 0]);
+        attach("plan.md", &composer, cx);
+        click("question-previous", cx);
+        assert_eq!(attached(&composer, cx), ["notes.txt"]);
+        click("question-send", cx);
+        assert_eq!(attached(&composer, cx), ["plan.md"]);
+        click("question-option-1", cx);
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        // A fixed choice has no button for them.
+        composer.read_with(cx, |c, _| assert_eq!(c.wizard.as_ref().unwrap().page, 2));
+        assert!(cx.debug_bounds("question-attach").is_none());
+        click("question-option-0", cx);
+        asked.deliver(cx);
+        let answers = desk.answers.lock().unwrap().clone();
+        let said: Vec<_> = answers[0]
+            .iter()
+            .map(|a| (a.labels.join("+"), a.attachments.join("+")))
+            .collect();
+        let expected = [("", "/up/notes.txt"), ("Web", "/up/plan.md"), ("Yes", "")];
+        assert_eq!(said, expected.map(|(a, b)| (a.to_owned(), b.to_owned())));
+    }
+
+    /// An answer that could not be sent comes back whole, saying why.
+    #[gpui::test]
+    fn a_failed_answer_keeps_its_words_and_files(cx: &mut TestAppContext) {
+        let desk = Arc::new(Desk::default());
+        let refuse = |refuses| {
+            let ordering = std::sync::atomic::Ordering::Relaxed;
+            desk.refuses.store(refuses, ordering);
+        };
+        refuse(true);
+        let (asked, composer, cx) = asked_on(&desk, json!([free("q", &[])]), false, cx);
+        attach("notes.txt", &composer, cx);
+        composer.update(cx, |c, cx| {
+            c.input
+                .update(cx, |input, cx| input.set_text("Like this", cx))
+        });
+        click("question-send", cx);
+        asked.deliver(cx);
+        composer.update(cx, |c, cx| c.on_state_changed(cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("question-failure").is_some());
+        assert_eq!(attached(&composer, cx), ["notes.txt"]);
+        composer.read_with(cx, |c, cx| {
+            assert_eq!(c.input.read(cx).text(), "Like this");
+            assert!(c.failure.as_ref().unwrap().contains("The disk is full"));
+        });
+        refuse(false);
+        click("question-send", cx);
+        asked.deliver(cx);
+        let answers = desk.answers.lock().unwrap().clone();
+        assert_eq!(answers[0][0].labels, ["Like this"]);
+        assert_eq!(answers[0][0].attachments, ["/up/notes.txt"]);
+    }
+
+    /// Without a connection the question stays open, whole, and says so.
+    #[gpui::test]
+    fn an_answer_without_a_connection_stays_and_says_so(cx: &mut TestAppContext) {
+        let desk = Arc::new(Desk::default());
+        let (_asked, composer, cx) = asked_on(&desk, json!([free("q", &[])]), false, cx);
+        attach("notes.txt", &composer, cx);
+        composer.update(cx, |c, cx| {
+            c.state.update(cx, |state, cx| {
+                state.detach_cloud_conversation_execution(cx)
+            })
+        });
+        click("question-send", cx);
+        composer.update(cx, |c, cx| c.on_state_changed(cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("question-failure").is_some());
+        assert_eq!(attached(&composer, cx), ["notes.txt"]);
+        composer.read_with(cx, |c, cx| {
+            assert!(c.answer_morph.is_none());
+            assert!(c.state.read(cx).answer_in_flight.is_none());
+        });
+    }
+
+    /// Leaving the chat keeps a half-written answer, and a question that
+    /// closes without it leaves its files to the next message.
+    #[gpui::test]
+    fn files_of_an_unsent_answer_are_never_lost(cx: &mut TestAppContext) {
+        let desk = Arc::new(Desk::default());
+        let (_asked, composer, cx) = asked_on(&desk, json!([free("q", &[])]), false, cx);
+        let open = composer.read_with(cx, |c, cx| c.state.read(cx).transcript.clone());
+        attach("notes.txt", &composer, cx);
+        show_transcript(&composer, "other", Vec::new(), cx);
+        assert_eq!(attached(&composer, cx), [""; 0]);
+        composer.read_with(cx, |c, cx| {
+            assert_eq!(c.unsent_input_key(cx).as_deref(), Some("c"))
+        });
+        show_transcript(&composer, "c", open.clone(), cx);
+        assert_eq!(attached(&composer, cx), ["notes.txt"]);
+        // Answered on another device, while this one is elsewhere.
+        show_transcript(&composer, "other", Vec::new(), cx);
+        let mut answered = open;
+        let MessagePart::Input { resolved, .. } = &mut answered[0].parts[0] else {
+            unreachable!()
+        };
+        *resolved = true;
+        show_transcript(&composer, "c", answered, cx);
+        composer.read_with(cx, |c, _| {
+            assert!(c.wizard.is_none());
+            assert_eq!(c.staged()[0].name, "notes.txt");
+        });
+    }
+
+    /// The message box answers an Intern, files included.
+    #[gpui::test]
+    fn an_intern_gets_files_from_the_message_box(cx: &mut TestAppContext) {
+        let desk = Arc::new(Desk::default());
+        let (asked, composer, cx) = asked_on(&desk, json!([free("q", &["API"])]), true, cx);
+        attach("notes.txt", &composer, cx);
+        composer.read_with(cx, |c, _| assert!(c.staged().is_empty()));
+        composer.update(cx, |c, cx| c.submit_for_test(cx));
+        asked.deliver(cx);
+        let answers = desk.answers.lock().unwrap().clone();
+        assert_eq!(answers[0][0].attachments, ["/up/notes.txt"]);
     }
 }

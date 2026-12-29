@@ -22,6 +22,9 @@ pub use queue::{
     queue_edit_lease, queue_edit_review_matches, queue_primary_action, queue_row_details,
 };
 
+/// Where people who do not have Zuse yet can get it.
+pub const WEBSITE: &str = "https://www.zuse.sh";
+
 use crate::Model;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;

@@ -13,6 +13,16 @@ data class TimelineAttachment(val id: String, val name: String, val mimeType: St
         get() = obj("id" to id.json(), "mimeType" to mimeType.json(), "originalName" to name.json())
 
     companion object {
+        /** The picture in an `image` message. */
+        fun of(message: Message): TimelineAttachment? {
+            val path = message.content.text("path") ?: return null
+            return TimelineAttachment(
+                path,
+                message.content.text("name") ?: path.substringAfterLast('/'),
+                message.content.text("mimeType") ?: mimeType(path),
+            )
+        }
+
         fun mimeType(path: String): String =
             when (path.substringAfterLast('/').substringAfterLast('.', "").lowercase()) {
                 "png" -> "image/png"
@@ -74,6 +84,12 @@ data class TimelineUserText(
     val sender: String? = null,
     /** Set for an activity notice: the one line that shows instead of the message. */
     val report: String? = null,
+    /** The sender's own chat. */
+    val senderChatId: String? = null,
+    /** Set when it came from GitHub or Slack. */
+    val origin: MessageOrigin? = null,
+    /** What it carries for the agent beside its words. */
+    val badges: List<MessageBadge> = emptyList(),
 )
 
 /** One file a settled turn changed, with its line counts. */
@@ -212,11 +228,34 @@ object TranscriptTimeline {
                     )
                 }
             }
-        val raw = message.content.text("text") ?: message.text
+        val raw = message.content.text("text") ?: message.text.takeIf { message.kind != "image" }.orEmpty()
         val (text, files) =
-            if (message.kind == "user_rich") raw to emptyList() else TimelineAttachment.split(raw)
-        val sent = SentMessage.of(text)
-        return TimelineUserText(sent?.text ?: text, (references + files).distinctBy { it.id }, sent?.name, sent?.report)
+            when (message.kind) {
+                "user_rich" -> raw to emptyList()
+                "image" -> raw to listOfNotNull(TimelineAttachment.of(message))
+                else -> TimelineAttachment.split(raw)
+            }
+        return userText(text, (references + files).distinctBy { it.id }, MessageOrigin.of(message.content.field("_source")))
+    }
+
+    /** The same for words that have no message yet, like one still being sent. */
+    fun userText(
+        text: String,
+        attachments: List<TimelineAttachment> = emptyList(),
+        origin: MessageOrigin? = null,
+    ): TimelineUserText {
+        val (words, badges) = MessageBadge.split(origin?.text ?: text)
+        val task = SentMessage.withoutDelegation(words)
+        val sent = SentMessage.of(task)
+        return TimelineUserText(
+            sent?.text ?: task,
+            attachments,
+            sent?.label,
+            sent?.report,
+            sent?.chatId,
+            origin,
+            badges,
+        )
     }
 
     /** A message that draws nothing: an image note, empty words with no files, or what asked an Intern to speak first. */
@@ -224,7 +263,7 @@ object TranscriptTimeline {
         if (!startsTurn(message) || message.kind == "image") return false
         if (SentMessage.isIntroduction(message.content.text("_entryId") ?: message.id)) return true
         val user = userText(message)
-        return user.attachments.isEmpty() && user.report == null && (user.text.isBlank() || isImageNote(user.text))
+        return user.attachments.isEmpty() && user.badges.isEmpty() && user.report == null && (user.text.isBlank() || isImageNote(user.text))
     }
 
     /**

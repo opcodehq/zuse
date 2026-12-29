@@ -990,7 +990,10 @@ impl RuntimeControl {
                     }
                 }
             }
-        } else if !assets.is_empty() {
+        } else if !assets.is_empty()
+            // The computer that asked said its question takes files.
+            && !matches!(payload, SessionCommandPayload::RespondInput { .. })
+        {
             return Err(ApiError::bad_request(
                 "cloud_task_control_attachments_invalid",
             ));
