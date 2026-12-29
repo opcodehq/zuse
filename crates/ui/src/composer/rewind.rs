@@ -8,7 +8,7 @@ use super::draft_store::DraftTake;
 use super::tray::{TrayPill, tray_text_action};
 use super::*;
 use crate::attachments::{self, StagedAttachment};
-use crate::state::EngineHandle;
+use crate::state::Controller;
 use crate::{icons, popover};
 use gpui::AnyElement;
 use zuse_doc::{MessagePart, MessageRole};
@@ -27,8 +27,8 @@ const FILES_HEIGHT: f32 = FILE_ROW * 6.5;
 #[derive(Default)]
 pub(super) struct Rewind {
     question: Option<Question>,
-    /// The draft the last one returned here, for Undo to take out again.
-    returned: Option<Returned>,
+    /// By chat: what the last one put in the draft, for Undo to take out again.
+    pub(super) returned: HashMap<String, Returned>,
     undoing: bool,
 }
 
@@ -43,7 +43,7 @@ struct Question {
 /// A chat on its way back to just before `message`.
 #[derive(Clone)]
 struct Going {
-    engine: EngineHandle,
+    computer: Controller,
     scope: String,
     chat: String,
     device: String,
@@ -51,11 +51,13 @@ struct Going {
     prompt: String,
 }
 
-struct Returned {
+/// What a returned message added to its chat's draft.
+pub(super) struct Returned {
     rewind: String,
     before: String,
     after: String,
-    files: Vec<String>,
+    /// Ids of its files, captures, review comments and context items.
+    items: HashSet<String>,
 }
 
 fn call_params(request: &impl serde::Serialize, device: &str) -> serde_json::Value {
@@ -65,9 +67,13 @@ fn call_params(request: &impl serde::Serialize, device: &str) -> serde_json::Val
 }
 
 /// Whether the chat's computer answered at all: without an answer the chat
-/// may have gone back.
+/// may have gone back. A computer in between passes that on as text.
 fn unanswered(error: &RpcError) -> bool {
-    matches!(error, RpcError::Transport(_) | RpcError::Closed)
+    match error {
+        RpcError::Transport(_) | RpcError::Closed => true,
+        RpcError::Failed(said) => said.starts_with("transport: ") || said == "connection closed",
+        _ => false,
+    }
 }
 
 /// The message's files read back. One that can't be stays on the draft and says so.
@@ -80,7 +86,8 @@ async fn read_files(
     for file in attached {
         let executor = cx.background_executor();
         let device = Some(going.device.as_str());
-        match attachments::read_back(&going.engine, executor, device, &file.path).await {
+        let engine = going.computer.engine();
+        match attachments::read_back(&engine, executor, device, &file.path).await {
             Some(staged) => {
                 files.push(staged);
                 paths.push(file.path);
@@ -107,8 +114,8 @@ impl Composer {
             .transcript
             .iter()
             .rfind(|entry| entry.id == message && entry.role == MessageRole::User);
-        let (Some(engine), Some(chat), Some(entry)) =
-            (state.engine().cloned(), state.selected_chat_row(), entry)
+        let (Some(computer), Some(chat), Some(entry)) =
+            (state.controller(), state.selected_chat_row(), entry)
         else {
             return;
         };
@@ -117,7 +124,7 @@ impl Composer {
             _ => None,
         });
         let going = Going {
-            engine,
+            computer,
             scope: self.profile_scope.clone(),
             chat: chat.id.clone(),
             device: chat.device_id.clone(),
@@ -131,7 +138,7 @@ impl Composer {
                 message_id: going.message.clone(),
             };
             let preview = going
-                .engine
+                .computer
                 .client()
                 .call_as::<RewindPreview>(PREVIEW_REWIND, call_params(&target, &going.device))
                 .await;
@@ -185,7 +192,7 @@ impl Composer {
                 restore_files,
             };
             let result = going
-                .engine
+                .computer
                 .client()
                 .call_as::<RewindOutcome>(REWIND_CHAT, call_params(&request, &going.device))
                 .await;
@@ -222,25 +229,35 @@ impl Composer {
     ) {
         self.leave_history(cx);
         let before = self.own_draft_text(chat, cx);
-        let files = take.files().iter().map(|file| file.id.clone()).collect();
+        let mut returned = Returned {
+            rewind,
+            items: take.item_ids().map(str::to_owned).collect(),
+            before: before.clone(),
+            after: String::new(),
+        };
+        // Going back twice in a row is one Undo, so it takes both out.
+        let earlier = self.rewind.returned.remove(chat);
+        if let Some(earlier) = earlier.filter(|earlier| earlier.after == before) {
+            returned.before = earlier.before;
+            returned.items.extend(earlier.items);
+        }
         let take = self.drafts.number_after(chat, take, &before);
         self.return_draft(take, chat, &[], None, cx);
-        self.rewind.returned = Some(Returned {
-            rewind,
-            after: self.own_draft_text(chat, cx),
-            before,
-            files,
-        });
+        returned.after = self.own_draft_text(chat, cx);
+        self.rewind.returned.insert(chat.to_owned(), returned);
         if chat == self.current_key {
             self.focus_pending = true;
         }
     }
 
+    /// Whether the editor holds `chat`'s own draft, and not something else's.
+    fn edits_own_draft(&self, chat: &str) -> bool {
+        chat == self.current_key && self.wizard.is_none() && !self.drafts.editor_borrowed()
+    }
+
     /// What `chat`'s own draft says, also while something else has the editor.
     fn own_draft_text(&self, chat: &str, cx: &App) -> String {
-        let in_front =
-            chat == self.current_key && self.wizard.is_none() && !self.drafts.editor_borrowed();
-        if in_front {
+        if self.edits_own_draft(chat) {
             self.input.read(cx).text().to_owned()
         } else {
             let held = self.drafts.held(chat, None);
@@ -295,18 +312,27 @@ impl Composer {
     /// The message is back in the chat: take it out of the draft, unless it
     /// was changed there.
     fn withdraw_message(&mut self, chat: &str, rewind: &str, cx: &mut Context<Self>) {
-        let returned = self.rewind.returned.take_if(|it| it.rewind == rewind);
-        let Some(returned) = returned else {
+        let Some(returned) = self.rewind.returned.remove(chat) else {
             return;
         };
-        if chat != self.current_key || self.own_draft_text(chat, cx) != returned.after {
+        if returned.rewind != rewind || self.own_draft_text(chat, cx) != returned.after {
             return;
         }
+        self.state.update(cx, |state, cx| {
+            for id in &returned.items {
+                state.remove_review_comment(chat, id);
+                state.remove_context_item(chat, id);
+            }
+            cx.notify();
+        });
         self.drafts
-            .retain_files(chat, |file| !returned.files.contains(&file.id));
-        self.input
-            .update(cx, |input, cx| input.set_text(returned.before, cx));
+            .withdraw(chat, &returned.items, returned.before.clone());
+        if self.edits_own_draft(chat) {
+            self.input
+                .update(cx, |input, cx| input.set_text(returned.before, cx));
+        }
         self.sync_attachment_chips(cx);
+        self.draft_changed(cx);
     }
 
     /// "Went back 3 messages · Undo", until something new is in the chat.

@@ -606,7 +606,7 @@ impl SessionDoc {
                 .insert("forkHistorySession", session_id)?;
             self.commit_whole();
         }
-        self.set_history_owed(false)
+        Ok(())
     }
 
     /// The agent's next session has none of the messages the chat shows, and

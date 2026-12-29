@@ -6,7 +6,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use zuse_doc::SessionMessageEntry;
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Removed {
     pub rewind_id: String,
@@ -19,7 +19,7 @@ pub(crate) struct Removed {
 }
 
 /// Which of its own conversations the chat's agent was in.
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct AgentMemory {
     pub session: Option<AgentSession>,
@@ -41,14 +41,23 @@ impl Removed {
         let mut file = tempfile::NamedTempFile::new_in(folder)?;
         file.write_all(&bytes)?;
         file.as_file().sync_all()?;
-        file.persist(path).map_err(|e| e.error)?;
-        Ok(())
+        file.persist(&path).map_err(|e| e.error)?;
+        Ok(sync_folder(folder)?)
     }
 
     /// Something was sent, or the chat was deleted.
     pub fn forget(data: &Path, chat: &str) {
         let _ = std::fs::remove_file(path(data, chat));
     }
+}
+
+/// Make a file just renamed into `folder` survive a power failure.
+pub(crate) fn sync_folder(folder: &Path) -> std::io::Result<()> {
+    // Windows can't open a folder as a file, and its journal covers renames.
+    if cfg!(unix) {
+        std::fs::File::open(folder)?.sync_all()?;
+    }
+    Ok(())
 }
 
 fn path(data: &Path, chat: &str) -> PathBuf {

@@ -74,6 +74,7 @@ impl Harness for Writer {
             }
             _ => {}
         }
+        let unread = order == "stop before reading";
         let started = AgentEvent::SessionStarted {
             harness: HarnessId::Mock,
             model: "writer".into(),
@@ -88,6 +89,10 @@ impl Harness for Writer {
             error: None,
             session_id: Some(session),
         };
+        if unread {
+            let end = done(DoneStatus::Interrupted);
+            return Ok(futures::stream::iter([Ok(started), Ok(end)]).boxed());
+        }
         let begun = futures::stream::iter([
             Ok(started),
             Ok(AgentEvent::TextDelta {
@@ -128,7 +133,7 @@ struct Fixture {
     client: zuse_rpc::RpcClient,
     requests: Arc<Mutex<Vec<RunRequest>>>,
     tree: PathBuf,
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
 }
 
 impl Fixture {
@@ -163,7 +168,7 @@ impl Fixture {
             client,
             requests,
             tree,
-            _dir: dir,
+            dir,
         };
         this.add_chat("chat", &this.tree);
         this
@@ -185,6 +190,10 @@ impl Fixture {
     }
 
     async fn start(&self, id: &str, text: &str) {
+        self.start_in("chat", id, text).await;
+    }
+
+    async fn start_in(&self, chat: &str, id: &str, text: &str) {
         let request = RunRequest {
             plan: false,
             mcp: None,
@@ -202,7 +211,7 @@ impl Fixture {
         };
         self.core
             .sessions
-            .dispatch("chat", HarnessId::Mock, request, Some(id.into()))
+            .dispatch(chat, HarnessId::Mock, request, Some(id.into()))
             .await
             .unwrap();
     }
@@ -321,8 +330,16 @@ async fn an_agent_that_can_copy_its_session_continues_the_copy() {
     let f = Fixture::new(true).await;
     f.send("m1", "first").await;
     f.send("m2", "second").await;
+    let handle = f.core.doc_host.open("chat").unwrap();
+    let doc = handle.doc();
+    doc.update_context_usage(Some(150_000), Some(200_000))
+        .unwrap();
+    doc.set_cached_until(Some(5)).unwrap();
+    let usage = doc.context_usage();
     f.rewind("m2", "r1", false).await.unwrap();
+    assert_eq!(doc.context_usage(), None, "that was the longer chat's");
     f.undo("r1").await.unwrap();
+    assert_eq!(doc.context_usage(), usage);
     f.send("m3", "third").await;
     assert_eq!(f.last_request().resume.as_deref(), Some("session 0"));
     f.rewind("m3", "r2", false).await.unwrap();
@@ -353,6 +370,94 @@ async fn going_back_to_the_first_message_empties_the_chat_and_twice_is_one_undo(
         None,
         "nothing of it is left to know"
     );
+    assert_eq!(f.last_request().prompt, "again");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edit_between_two_steps_back_stays_whatever_it_says() {
+    let f = Fixture::new(true).await;
+    f.send("m1", "write a.txt two").await;
+    f.send("m2", "write a.txt three").await;
+    f.rewind("m2", "r1", true).await.unwrap();
+    // By hand to what the next step back would write.
+    std::fs::write(f.tree.join("a.txt"), "one").unwrap();
+    f.rewind("m1", "r2", true).await.unwrap();
+    assert_eq!(f.undo("r2").await.unwrap().not_restored, ["a.txt"]);
+    assert_eq!(f.file("a.txt").as_deref(), Some("one"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_step_back_that_fails_leaves_the_one_before_it() {
+    let f = Fixture::new(true).await;
+    f.send("m1", "write a.txt two").await;
+    f.send("m2", "write a.txt three").await;
+    let before = f.entries();
+    f.rewind("m2", "r1", true).await.unwrap();
+    // What was removed can't be saved.
+    let records = f.dir.path().join("data/rewinds");
+    let aside = f.dir.path().join("aside");
+    std::fs::rename(&records, &aside).unwrap();
+    std::fs::write(&records, "").unwrap();
+    assert!(f.rewind("m1", "r2", true).await.is_err());
+    assert_eq!(f.entries(), before[..2]);
+    assert_eq!(f.file("a.txt").as_deref(), Some("two"));
+    std::fs::remove_file(&records).unwrap();
+    std::fs::rename(&aside, &records).unwrap();
+    f.undo("r1").await.unwrap();
+    assert_eq!(f.entries(), before);
+    assert_eq!(f.file("a.txt").as_deref(), Some("three"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn undo_waits_until_the_files_can_return() {
+    let f = Fixture::new(true).await;
+    f.send("m1", "write a.txt two").await;
+    f.rewind("m1", "r1", true).await.unwrap();
+    let away = f.tree.with_extension("away");
+    std::fs::rename(&f.tree, &away).unwrap();
+    assert!(f.undo("r1").await.is_err());
+    std::fs::rename(&away, &f.tree).unwrap();
+
+    f.add_chat("other", &f.tree);
+    f.start_in("other", "o1", "wait").await;
+    f.until(|| f.core.sessions.has_run("other")).await;
+    assert!(f.undo("r1").await.is_err());
+    assert!(f.entries().is_empty(), "nothing returned halfway");
+    assert_eq!(f.file("a.txt").as_deref(), Some("one"));
+    f.core.sessions.interrupt("other").await.unwrap();
+    let idle = async { while f.undo("r1").await.is_err() {} };
+    tokio::time::timeout(std::time::Duration::from_secs(20), idle)
+        .await
+        .expect("the other chat is done");
+    assert_eq!(f.file("a.txt").as_deref(), Some("two"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn undo_that_comes_too_late_stops_nothing() {
+    let f = Fixture::new(true).await;
+    f.send("m1", "first").await;
+    f.send("m2", "second").await;
+    f.rewind("m2", "r1", false).await.unwrap();
+    f.start("m3", "wait").await;
+    f.until(|| f.core.sessions.has_run("chat") && f.entries().len() == 4)
+        .await;
+    assert!(f.undo("r1").await.is_err());
+    assert!(f.core.sessions.has_run("chat"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn kept_messages_stay_owed_until_the_agent_reads_them() {
+    let f = Fixture::new(false).await;
+    f.send("m1", "remember blue").await;
+    f.send("m2", "second").await;
+    f.rewind("m2", "r1", false).await.unwrap();
+    for (id, order) in [("m3", "stop before reading"), ("m4", "answer")] {
+        f.start(id, order).await;
+        f.until(|| !f.core.sessions.has_run("chat")).await;
+        assert!(f.last_request().prompt.contains("remember blue"), "{id}");
+    }
+    f.start("m5", "again").await;
+    f.until(|| !f.core.sessions.has_run("chat")).await;
     assert_eq!(f.last_request().prompt, "again");
 }
 

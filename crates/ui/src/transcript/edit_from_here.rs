@@ -24,7 +24,8 @@ impl Transcript {
             && self.doc_override.is_none()
             // One at a time.
             && (busy || going.is_none())
-            && state.can_go_back();
+            && state.can_go_back()
+            && state.holds_message(&row.entry_id);
         EditFromHere {
             button: offered.then(|| self.edit_from_here_button(row, busy, theme, cx)),
             busy: offered && busy,

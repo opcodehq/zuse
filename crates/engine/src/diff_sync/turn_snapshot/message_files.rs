@@ -37,6 +37,9 @@ pub(super) struct Undo {
     pub before: SavedTree,
     /// What was put back. A file that differs from it was edited since.
     pub put_back: SavedTree,
+    /// Files edited between two steps back, which stay as they are.
+    #[serde(default, skip_serializing_if = "HashSet::is_empty")]
+    pub edited: HashSet<Vec<u8>>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -112,6 +115,7 @@ impl MessageFiles {
         file.write_all(&bytes)?;
         file.as_file().sync_all()?;
         file.persist(self.dir.join(INDEX)).map_err(|e| e.error)?;
+        crate::rewind::sync_folder(&self.dir)?;
         let kept = index.stores();
         for entry in std::fs::read_dir(self.stores())?.flatten() {
             if !kept.contains(entry.file_name().to_string_lossy().as_ref()) {
@@ -224,6 +228,31 @@ impl MessageFiles {
         index.messages.drain(..index.messages.len() - fits);
     }
 
+    /// Nothing was sent for `unused`: only what Undo still needs stays.
+    pub fn expire(&self, unused: Duration) -> Result<(), EngineError> {
+        if unused_for(&self.dir).is_none_or(|time| time <= unused) {
+            return Ok(());
+        }
+        let mut index = self.load()?;
+        if index.undo.is_none() {
+            self.forget();
+            return Ok(());
+        }
+        index.messages.clear();
+        self.save(&index)
+    }
+
+    #[cfg(test)]
+    pub fn age(&self, by: Duration) {
+        let index = std::fs::File::options()
+            .write(true)
+            .open(self.dir.join(INDEX))
+            .unwrap();
+        index
+            .set_modified(std::time::SystemTime::now() - by)
+            .unwrap();
+    }
+
     pub fn forget(&self) {
         for entry in std::fs::read_dir(self.stores())
             .into_iter()
@@ -250,17 +279,22 @@ fn pack_bytes(store: &Path) -> u64 {
         .sum()
 }
 
-/// Chats with saved files, and how long ago each last changed.
-pub(super) fn chats(data: &Path) -> Vec<(String, Duration)> {
+/// How long ago the saved files in `dir` last changed.
+fn unused_for(dir: &Path) -> Option<Duration> {
+    let changed = std::fs::metadata(dir.join(INDEX)).ok()?.modified().ok()?;
+    Some(changed.elapsed().unwrap_or_default())
+}
+
+/// Chats with saved files.
+pub(super) fn chats(data: &Path) -> Vec<String> {
     std::fs::read_dir(data.join(DIR))
         .into_iter()
         .flatten()
         .flatten()
         .filter_map(|entry| {
-            let path = entry.path().join(INDEX);
-            let index: Index = serde_json::from_slice(&std::fs::read(&path).ok()?).ok()?;
-            let changed = std::fs::metadata(&path).ok()?.modified().ok()?;
-            Some((index.chat_id, changed.elapsed().unwrap_or_default()))
+            let index = std::fs::read(entry.path().join(INDEX)).ok()?;
+            let index: Index = serde_json::from_slice(&index).ok()?;
+            Some(index.chat_id)
         })
         .collect()
 }

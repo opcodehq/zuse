@@ -103,7 +103,7 @@ impl EngineRpc {
             _ => None,
         };
 
-        let mut outcome = RewindOutcome::default();
+        let mut files = None;
         if request.restore_files {
             let checkout = match self.own_worktree(chat).await? {
                 Ok(checkout) => checkout,
@@ -114,12 +114,16 @@ impl EngineRpc {
                     ));
                 }
             };
-            outcome.not_restored = self
+            let put_back = self
                 .diff_sync
                 .put_files_back(&chat.id, &request.message_id, &checkout)
                 .await
                 .map_err(failed)?;
+            files = Some((checkout, put_back));
         }
+        let outcome = RewindOutcome {
+            not_restored: files.iter().flat_map(|(_, files)| files.stays()).collect(),
+        };
 
         let sent = |entries: &[SessionMessageEntry]| {
             entries
@@ -140,7 +144,7 @@ impl EngineRpc {
             removed: sent(cut),
             files: request.restore_files,
         };
-        if let Some((earlier, first)) = earlier {
+        if let Some((earlier, first)) = earlier.clone() {
             removed.entries.extend(first.entries);
             removed = Removed {
                 rewind_id: removed.rewind_id,
@@ -154,10 +158,17 @@ impl EngineRpc {
             .write(self.repos.data_dir(), &chat.id)
             .and_then(|()| Ok(doc.remove_messages(from, &mark)?));
         if let Err(error) = stored {
-            if request.restore_files
-                && let Ok(checkout) = self.checkout(chat).await
+            if let Some((checkout, put_back)) = files
+                && let Err(error) = self
+                    .diff_sync
+                    .take_files_back(&chat.id, &checkout, put_back)
+                    .await
             {
-                let _ = self.diff_sync.undo_put_back(&chat.id, &checkout).await;
+                tracing::warn!(chat = %chat.id, %error, "files not returned");
+            }
+            // The step back before this one can still be undone.
+            if let Some((_, first)) = earlier {
+                let _ = first.write(self.repos.data_dir(), &chat.id);
             }
             return Err(failed(error));
         }
@@ -183,8 +194,10 @@ impl EngineRpc {
         to_the_end(async move {
             let (this, chat, request) = (&this, &chat, &request);
             let returning = |handle: HeldChat| async move {
+                // Too late is said before anything newer is stopped.
+                let (mark, removed) = this.undoable(chat, &handle, &request.rewind_id)?;
                 let _still = this.stop_for_rewind(chat, &handle).await?;
-                this.go_forward(chat, &handle, &request.rewind_id).await
+                this.go_forward(chat, &handle, mark, removed).await
             };
             let returned = this.doc_host.with_prompts_held(&chat.id, returning).await;
             returned.map_err(failed)?
@@ -192,30 +205,51 @@ impl EngineRpc {
         .await
     }
 
-    async fn go_forward(
+    /// What `rewind_id` removed, while it is the chat's last step.
+    fn undoable(
         &self,
         chat: &zuse_protocol::Chat,
         handle: &crate::doc_host::ChatDocHandle,
         rewind_id: &str,
-    ) -> Result<RewindOutcome, RpcError> {
-        let doc = handle.doc();
-        let data = self.repos.data_dir();
-        let removed = is_last(doc, rewind_id)
-            .then(|| Removed::read(data, &chat.id))
-            .flatten()
-            .filter(|removed| removed.rewind_id == rewind_id)
+    ) -> Result<(RewindMark, Removed), RpcError> {
+        handle
+            .doc()
+            .rewind()
+            .filter(|mark| mark.id == rewind_id)
+            .and_then(|mark| Some((mark, Removed::read(self.repos.data_dir(), &chat.id)?)))
+            .filter(|(_, removed)| removed.rewind_id == rewind_id)
             .ok_or_else(|| {
                 RpcError::Failed("Something was sent since, so this can't be undone.".into())
-            })?;
-        let not_restored = match self.checkout(chat).await {
-            Ok(checkout) => self
+            })
+    }
+
+    async fn go_forward(
+        &self,
+        chat: &zuse_protocol::Chat,
+        handle: &crate::doc_host::ChatDocHandle,
+        mark: RewindMark,
+        removed: Removed,
+    ) -> Result<RewindOutcome, RpcError> {
+        let doc = handle.doc();
+        let mut not_restored = Vec::new();
+        if mark.files {
+            let checkout = self.checkout(chat).await.map_err(failed)?;
+            // Edits by others stay, but not ones made while files are written.
+            let others = self.chats_in_folder(chat, checkout.root.clone()).await?;
+            if others
+                .iter()
+                .any(|it| self.sessions.works_in_folder(&it.id))
+            {
+                return Err(RpcError::Failed(
+                    "Another chat is working in this folder. Try again when it is done.".into(),
+                ));
+            }
+            not_restored = self
                 .diff_sync
                 .undo_put_back(&chat.id, &checkout)
                 .await
-                .map_err(failed)?,
-            // A chat outside Git never had files put back.
-            Err(_) => Vec::new(),
-        };
+                .map_err(failed)?;
+        }
         let returned = (|| {
             doc.return_messages(&removed.entries)?;
             if let Some(session) = &removed.agent.history_session {
@@ -224,7 +258,10 @@ impl EngineRpc {
             doc.set_history_owed(removed.agent.history_owed)?;
             doc.set_thread_goal(removed.goal.as_ref())?;
             match &removed.context {
-                Some(usage) => doc.update_context_usage(usage.tokens, usage.window),
+                Some(usage) => {
+                    doc.update_context_usage(usage.tokens, usage.window)?;
+                    doc.set_cached_until(usage.cached_until)
+                }
                 None => Ok(()),
             }
         })();
@@ -232,7 +269,7 @@ impl EngineRpc {
         self.sessions
             .set_agent_session(&chat.id, removed.agent.session.as_ref());
         self.after_rewind(chat, handle, removed.entries.last())?;
-        Removed::forget(data, &chat.id);
+        Removed::forget(self.repos.data_dir(), &chat.id);
         Ok(RewindOutcome { not_restored })
     }
 

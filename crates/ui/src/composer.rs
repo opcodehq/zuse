@@ -6940,6 +6940,7 @@ struct ProfileDrafts {
     retired_cloud_canvas_keys: HashSet<String>,
     known_cloud_canvas_keys: HashSet<String>,
     cloud_canvas_scope: Option<(Option<String>, Option<String>)>,
+    returned: HashMap<String, rewind::Returned>,
 }
 
 pub struct Composer {
@@ -8762,6 +8763,7 @@ impl Composer {
     /// raw image bytes, and a deleted chat's stage could never be sent again.
     pub fn purge_chat(&mut self, chat_id: &str, cx: &mut Context<Self>) {
         self.drafts.discard(chat_id);
+        self.rewind.returned.remove(chat_id);
         self.kept_questions.drop_chat(chat_id);
         self.forget_draft(chat_id, cx);
         self.state.update(cx, |state, _| {
@@ -10627,6 +10629,7 @@ impl Composer {
             retired_cloud_canvas_keys: std::mem::take(&mut self.retired_cloud_canvas_keys),
             known_cloud_canvas_keys: std::mem::take(&mut self.known_cloud_canvas_keys),
             cloud_canvas_scope: std::mem::take(&mut self.cloud_canvas_scope),
+            returned: std::mem::take(&mut self.rewind.returned),
         };
         self.profile_drafts
             .insert(self.profile_scope.clone(), saved);
@@ -10650,6 +10653,7 @@ impl Composer {
         self.permission_rules_task = None;
         self.permission_inspector = None;
         self.rewind = Default::default();
+        self.rewind.returned = restored.returned;
         self.advance_task = None;
         self.action_task = None;
         self.unarchive_task = None;

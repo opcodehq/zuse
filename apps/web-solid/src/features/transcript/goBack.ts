@@ -10,7 +10,7 @@ import { uuid } from "@/core/util";
 import { view } from "@/core/view";
 import { openCloud } from "@/features/composer/cloudTarget";
 import { readableDraft } from "@/features/composer/completion";
-import { addAttachment, attachmentsFor, draftFor, focusComposer, removeAttachment, setDraft, snapshotDraft, type Draft } from "@/features/composer/drafts";
+import { addAttachment, attachmentsFor, focusComposer, removeAttachment, setDraft, snapshotDraft, type Draft } from "@/features/composer/drafts";
 import { besides } from "@/features/composer/pastedKeys";
 import { queueEdit } from "@/features/composer/queueEdit";
 import { stageFiles } from "@/features/composer/send";
@@ -64,8 +64,11 @@ export async function editFromHere(chatId: string, messageId: string) {
   }
 }
 
-/** The draft the last one returned here, for Undo to take out again. */
-let returned: { rewindId: string; before: Draft; text: string; files: string[] } | null = null;
+/** By chat: what the last one put in the draft, for Undo to take out again. */
+const returned = new Map<string, { rewindId: string; before: Draft; after: string; files: string[] }>();
+const written = (chatId: string) => JSON.stringify(snapshotDraft(chatId));
+/** The chat may have gone back. A computer in between passes a lost answer on as text. */
+const unanswered = (error: unknown) => error instanceof RpcError && (error.outcomeUnknown || error.message.startsWith("transport: ") || error.message === "connection closed");
 
 export async function goBack(chatId: string, messageId: string, restoreFiles: boolean) {
   setQuestion(null);
@@ -81,7 +84,7 @@ export async function goBack(chatId: string, messageId: string, restoreFiles: bo
       sayWhatStayed(await rpc.call<RewindOutcome>(M.REWIND_CHAT, chatRequest(chatId, { messageId, rewindId, restoreFiles })));
     } catch (error) {
       // Without an answer the chat may have gone back: the message must not be lost with it.
-      if (!(error instanceof RpcError && error.outcomeUnknown)) throw error;
+      if (!unanswered(error)) throw error;
       wentWrong("go back", error);
     }
     const files = attachments.flatMap(({ path, name }) => {
@@ -102,6 +105,9 @@ const withoutChips = (text: string) => text.replace(/\[((?:[^\]\\]|\\.)*)\]\(zus
 /** Put a removed message into its chat's draft, ahead of what is there. */
 function placeMessage(chatId: string, rewindId: string, text: string, files: File[], lost: string[]) {
   const before = snapshotDraft(chatId);
+  // Going back twice in a row is one Undo, so it takes both out.
+  const last = returned.get(chatId);
+  const earlier = last?.after === written(chatId) ? last : undefined;
   const message = readableDraft(withoutChips(text));
   const typed = besides(before, message.keys ?? []);
   setDraft(chatId, {
@@ -114,7 +120,8 @@ function placeMessage(chatId: string, rewindId: string, text: string, files: Fil
   // One that can't be read stays, saying so, until it is removed.
   for (const name of lost) addAttachment(chatId, { id: uuid(), name, mime: "", size: 0, file: new File([], name), error: "This file could not be returned. Attach it again." });
   queueMicrotask(() => {
-    returned = { rewindId, before, text: draftFor(chatId).text, files: attachmentsFor(chatId).map(file => file.id).filter(id => !own.has(id)) };
+    const files = attachmentsFor(chatId).map(file => file.id).filter(id => !own.has(id));
+    returned.set(chatId, { rewindId, before: earlier?.before ?? before, after: written(chatId), files: [...(earlier?.files ?? []), ...files] });
   });
   focusComposer();
 }
@@ -125,11 +132,12 @@ export async function undoGoingBack(chatId: string, mark: RewindMark) {
   try {
     sayWhatStayed(await rpc.call<RewindOutcome>(M.UNDO_REWIND, chatRequest(chatId, { rewindId: mark.id })));
     // The message is back in the chat: take it out of the draft, unless it was changed there.
-    if (returned?.rewindId === mark.id && draftFor(chatId).text === returned.text) {
-      setDraft(chatId, returned.before);
-      for (const id of returned.files) removeAttachment(chatId, id);
+    const last = returned.get(chatId);
+    returned.delete(chatId);
+    if (last?.rewindId === mark.id && last.after === written(chatId)) {
+      setDraft(chatId, last.before);
+      for (const id of last.files) removeAttachment(chatId, id);
     }
-    returned = null;
   } catch (error) {
     wentWrong("undo", error);
   } finally {

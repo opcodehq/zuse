@@ -73,13 +73,16 @@ pub fn chip_names_attachment(
 
 /// Number restored attachments after the chips in `text` that name them, so
 /// those chips stay live; an attachment no chip names is left unnumbered.
+/// Attachments of the same name each get a chip of their own, in order.
 pub fn pair_with_chips(text: &str, attachments: &mut [StagedAttachment]) {
     let chips = zuse_protocol::attachment_mentions::attachment_mentions(text);
+    let mut paired = std::collections::HashSet::new();
     for att in attachments {
         att.mention = chips
             .iter()
-            .find(|chip| chip_names_attachment(chip, &att.name))
-            .map(|chip| chip.index);
+            .filter(|chip| chip_names_attachment(chip, &att.name))
+            .map(|chip| chip.index)
+            .find(|index| paired.insert(*index));
     }
 }
 

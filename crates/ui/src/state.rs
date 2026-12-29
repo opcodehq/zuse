@@ -3912,6 +3912,13 @@ impl AppState {
         update: zuse_doc::TranscriptUpdate,
         cx: &mut Context<Self>,
     ) -> Result<(), TranscriptDesync> {
+        // Going back takes messages out on purpose: they are not late.
+        if update.rewind.is_some()
+            && self.rewind != update.rewind
+            && let Some(chat) = &self.selected_chat
+        {
+            self.confirmed_echoes.remove(chat);
+        }
         self.receive_transcript_frame(update.frame, cx)?;
         if let Some(doc_id) = self.selected_chat.clone()
             && self.apply_rejected_sends(&doc_id, &update.rejected_sends)
@@ -4118,6 +4125,13 @@ impl AppState {
             .filter(|it| first.is_none_or(|first| it.created_at >= first.created_at))
             .filter(|it| !self.transcript.iter().any(|row| row.id == it.id))
             .collect()
+    }
+
+    /// Whether the chat itself holds the shown message `id`: not one still on
+    /// its way, nor one that ended without running.
+    pub(crate) fn holds_message(&self, id: &str) -> bool {
+        let mut elsewhere = self.pending_echoes().iter().chain(&self.unrun);
+        !elsewhere.any(|it| it.id == id) || self.transcript.iter().any(|row| row.id == id)
     }
 
     /// Drop an echo (send failed — the prompt returns to the draft).

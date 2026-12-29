@@ -31,6 +31,38 @@ pub(crate) enum FilesSince {
     },
 }
 
+/// Files that were put back, until the messages are gone too.
+pub(crate) struct PutBack {
+    plan: Plan,
+    now: TreeSnapshot,
+    staged: String,
+    /// The Undo there was before.
+    undone: Option<Undo>,
+}
+
+impl PutBack {
+    /// What stayed as it was.
+    pub(crate) fn stays(&self) -> Vec<String> {
+        self.plan.stays.iter().map(|path| shown(path)).collect()
+    }
+}
+
+/// A write that failed, and whether everything it did was returned.
+struct Stopped {
+    error: EngineError,
+    returned: bool,
+}
+
+impl Stopped {
+    fn new(error: EngineError, returned: Result<(), EngineError>) -> Self {
+        if let Err(error) = &returned {
+            tracing::warn!(%error, "files were only partly returned");
+        }
+        let returned = returned.is_ok();
+        Self { error, returned }
+    }
+}
+
 struct Change {
     path: Vec<u8>,
     /// The state being left has a file here.
@@ -108,13 +140,13 @@ impl CheckoutDiffSync {
     }
 
     /// Put the files back to how they were before `message`, keeping the
-    /// current ones for [`Self::undo_put_back`]. Returns what stayed as it was.
+    /// current ones for [`Self::undo_put_back`].
     pub(crate) async fn put_files_back(
         &self,
         chat: &str,
         message: &str,
         checkout: &CheckoutIdentity,
-    ) -> Result<Vec<String>, EngineError> {
+    ) -> Result<PutBack, EngineError> {
         let root = &checkout.root;
         let gate = saved_files_gate(&self.inner, chat);
         let _gate = gate.lock().await;
@@ -134,10 +166,14 @@ impl CheckoutDiffSync {
         let undone = index.undo.clone();
         let previous = index.undo.take().filter(|undo| &undo.before.root == root);
         let mut plan = Plan::new(root, &now, &target).await?;
-        if let Some(previous) = &previous {
-            plan.spare_edits(root, &now, &files.open(&previous.put_back)?)
-                .await?;
-        }
+        let edited = match &previous {
+            Some(previous) => {
+                let put_back = files.open(&previous.put_back)?;
+                previous.edited_since(root, &now, &put_back).await?
+            }
+            None => HashSet::new(),
+        };
+        plan.leave(|change| edited.contains(&change.path));
         let before = match previous {
             Some(previous) => previous.before,
             None => files.pack(root, &now, Some(staged.clone())).await?,
@@ -145,19 +181,49 @@ impl CheckoutDiffSync {
         index.undo = Some(Undo {
             before,
             put_back: saved,
+            edited,
         });
         files.save(&index)?;
         let written = plan.write(root, &now, &target, None, &staged).await;
         self.republish(checkout).await;
-        if let Err(error) = written {
-            index.undo = undone;
-            files.save(&index)?;
-            return Err(error);
+        if let Err(stopped) = written {
+            // Otherwise the copy stays, for the Undo of the next try.
+            if stopped.returned {
+                index.undo = undone;
+                files.save(&index)?;
+            }
+            return Err(stopped.error);
         }
         // Too large to save, and new since the message.
         let unsaved = now.skipped.iter().filter(|p| !target.skipped.contains(p));
         plan.stays.extend(unsaved.cloned());
-        Ok(plan.stays.iter().map(|path| shown(path)).collect())
+        Ok(PutBack {
+            plan,
+            now,
+            staged,
+            undone,
+        })
+    }
+
+    /// The messages stayed after all: return the files to where they were just
+    /// before `put_back`. The Undo of an earlier step back is still there.
+    pub(crate) async fn take_files_back(
+        &self,
+        chat: &str,
+        checkout: &CheckoutIdentity,
+        put_back: PutBack,
+    ) -> Result<(), EngineError> {
+        let gate = saved_files_gate(&self.inner, chat);
+        let _gate = gate.lock().await;
+        let _exclusive = self.inner.discard_lock.lock().await;
+        let PutBack { plan, now, .. } = &put_back;
+        let returned = plan.take_back(&checkout.root, now, &put_back.staged).await;
+        self.republish(checkout).await;
+        returned?;
+        let files = MessageFiles::of(self.inner.repos.data_dir(), chat)?;
+        let mut index = files.load()?;
+        index.undo = put_back.undone;
+        files.save(&index)
     }
 
     /// Return the files to where they were before [`Self::put_files_back`],
@@ -180,13 +246,14 @@ impl CheckoutDiffSync {
         let now = snapshot_tree_onto(&self.inner.repos, root, Some(&target)).await?;
         let staged = staged_tree(root, &now).await?;
         let mut plan = Plan::new(root, &now, &target).await?;
-        plan.spare_edits(root, &now, &files.open(&undo.put_back)?)
-            .await?;
+        let put_back = files.open(&undo.put_back)?;
+        let edited = undo.edited_since(root, &now, &put_back).await?;
+        plan.leave(|change| edited.contains(&change.path));
         let written = plan
             .write(root, &now, &target, undo.before.staged.as_deref(), &staged)
             .await;
         self.republish(checkout).await;
-        written?;
+        written.map_err(|stopped| stopped.error)?;
         files.save(&index)?;
         Ok(plan.stays.iter().map(|path| shown(path)).collect())
     }
@@ -221,6 +288,33 @@ pub(super) async fn forget_message_files(inner: &DiffSyncInner, chat: &str) {
     }
 }
 
+/// Nothing was sent in this chat for `unused`: free what only a later step
+/// back could need.
+pub(super) async fn expire_message_files(inner: &DiffSyncInner, chat: &str, unused: Duration) {
+    let gate = saved_files_gate(inner, chat);
+    let _gate = gate.lock().await;
+    let files = MessageFiles::of(inner.repos.data_dir(), chat);
+    if let Err(error) = files.and_then(|files| files.expire(unused)) {
+        tracing::debug!(%chat, %error, "diff-sync: old files before messages kept");
+    }
+}
+
+impl Undo {
+    /// The files that no longer are what going back made them, `edited` ones
+    /// from between two steps back included. There is no other copy of those.
+    async fn edited_since(
+        &self,
+        root: &Path,
+        now: &TreeSnapshot,
+        put_back: &TreeSnapshot,
+    ) -> Result<HashSet<Vec<u8>>, EngineError> {
+        let changed = changes(root, now, put_back).await?;
+        let mut edited = self.edited.clone();
+        edited.extend(changed.into_iter().map(|change| change.path));
+        Ok(edited)
+    }
+}
+
 /// What to write to get from one state to another, and what to leave alone.
 struct Plan {
     changes: Vec<Change>,
@@ -237,22 +331,6 @@ impl Plan {
             changes,
             stays: submodules.into_iter().map(|change| change.path).collect(),
         })
-    }
-
-    /// Leave files alone that no longer are what `put_back` made them.
-    async fn spare_edits(
-        &mut self,
-        root: &Path,
-        now: &TreeSnapshot,
-        put_back: &TreeSnapshot,
-    ) -> Result<(), EngineError> {
-        let edited: HashSet<Vec<u8>> = changes(root, now, put_back)
-            .await?
-            .into_iter()
-            .map(|change| change.path)
-            .collect();
-        self.leave(|change| edited.contains(&change.path));
-        Ok(())
     }
 
     fn leave(&mut self, mut stays: impl FnMut(&Change) -> bool) {
@@ -274,7 +352,7 @@ impl Plan {
         to: &TreeSnapshot,
         staged: Option<&str>,
         staged_now: &str,
-    ) -> Result<(), EngineError> {
+    ) -> Result<(), Stopped> {
         // Look at everything to delete before deleting anything.
         self.leave(|change| {
             let full = root.join(path_argument(&change.path));
@@ -284,9 +362,8 @@ impl Plan {
         });
         // Deleting first turns `a` into `a/b`, and the other way round.
         if let Err(error) = self.delete(root, |change| !change.wanted) {
-            return self
-                .undo_write(root, now, |change| !change.wanted, None, error)
-                .await;
+            let returned = self.check_out(root, now, now, |change| !change.wanted);
+            return Err(Stopped::new(error, returned.await));
         }
         self.leave(|change| {
             let full = root.join(path_argument(&change.path));
@@ -305,34 +382,24 @@ impl Plan {
         match written.await {
             Ok(()) => Ok(()),
             Err(error) => {
-                // Everything else was looked at: a new file here is ours.
-                let _ = self.delete(root, |change| !change.held);
-                self.undo_write(root, now, |change| change.held, Some(staged_now), error)
-                    .await
+                let returned = self.take_back(root, now, staged_now).await;
+                Err(Stopped::new(error, returned))
             }
         }
     }
 
-    /// Return `touched` files to `now`, and report why the write stopped.
-    async fn undo_write(
+    /// Return every file that was written to `now`.
+    async fn take_back(
         &self,
         root: &Path,
         now: &TreeSnapshot,
-        touched: impl Fn(&Change) -> bool,
-        staged: Option<&str>,
-        error: EngineError,
+        staged: &str,
     ) -> Result<(), EngineError> {
-        let returned = async {
-            self.check_out(root, now, now, touched).await?;
-            match staged {
-                Some(staged) => self.stage(root, now, Some(staged)).await,
-                None => Ok(()),
-            }
-        };
-        if let Err(returning) = returned.await {
-            tracing::warn!(%returning, "files were only partly returned");
-        }
-        Err(error)
+        // `write` looked at everything else: a new file here is ours.
+        let deleted = self.delete(root, |change| !change.held);
+        self.check_out(root, now, now, |change| change.held).await?;
+        self.stage(root, now, Some(staged)).await?;
+        deleted
     }
 
     fn delete(&self, root: &Path, gone: impl Fn(&Change) -> bool) -> Result<(), EngineError> {

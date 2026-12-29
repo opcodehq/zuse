@@ -172,6 +172,15 @@ impl DraftTake {
         self._hold.as_ref().map(Rc::downgrade).unwrap_or_default()
     }
 
+    /// Names everything besides the words.
+    pub(super) fn item_ids(&self) -> impl Iterator<Item = &str> {
+        let files = self.files.iter().map(|it| it.id.as_str());
+        files
+            .chain(self.captures.iter().map(|it| it.id.as_str()))
+            .chain(self.comments.iter().map(|it| it.id.as_str()))
+            .chain(self.contexts.iter().map(|it| it.id.as_str()))
+    }
+
     pub(crate) fn text(&self) -> &str {
         &self.text
     }
@@ -446,6 +455,18 @@ impl DraftStore {
         self.files(key)
             .iter()
             .any(|file| file.mention == Some(index) && !file.workspace_handoff)
+    }
+
+    /// Take a returned message out of `key`'s own draft again: the files and
+    /// captures in `items`, and its words, which leaves `text`.
+    pub(super) fn withdraw(&mut self, key: &str, items: &HashSet<String>, text: String) {
+        self.on_own_draft(key, |store| {
+            let draft = store.draft(key);
+            draft.files.retain(|file| !items.contains(&file.id));
+            draft.captures.retain(|it| !items.contains(&it.id));
+            draft.text = text;
+            store.prune(key);
+        });
     }
 
     /// Take the files and captures of `key` along with `text` (which holds
@@ -834,6 +855,24 @@ mod tests {
         // Undo on the source brings the chip and its file back.
         assert!(from.reconcile("", &[1]));
         assert!(from.files("").iter().any(|file| file.mention == Some(1)));
+    }
+
+    #[test]
+    fn returned_files_of_the_same_name_keep_their_own_chips() {
+        let link = |index| attachment_mentions::attachment_mention_link(index, Some("notes.md"));
+        let mut store = DraftStore::default();
+        store.stage("chat", vec![file("own.txt")], Some(""));
+        let files = vec![file("notes.md"), file("notes.md")];
+        let ids: Vec<_> = files.iter().map(|file| file.id.clone()).collect();
+        let sent = format!("{} then {}", link(1), link(2));
+        let take = store.number_after("chat", DraftTake::detached(sent, files), "");
+        assert_eq!(take.text(), format!("{} then {}", link(2), link(3)));
+        let numbered = store.files("chat").iter().skip(1);
+        let numbered: Vec<_> = numbered.map(|it| (it.id.clone(), it.mention)).collect();
+        assert_eq!(
+            numbered,
+            [(ids[0].clone(), Some(2)), (ids[1].clone(), Some(3))]
+        );
     }
 
     fn png() -> StagedAttachment {

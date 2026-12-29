@@ -1,4 +1,5 @@
 use super::*;
+use crate::state::EngineHandle;
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 use zuse_protocol::attachment_mentions::attachment_mention_link;
@@ -173,7 +174,7 @@ impl Desk {
     /// What the chat's computer syncs once it went back.
     fn went_back(&self, cx: &mut gpui::TestAppContext) -> RewindMark {
         let mark = cx.read(|cx| {
-            let returned = self.composer.read(cx).rewind.returned.as_ref();
+            let returned = self.composer.read(cx).rewind.returned.get(CHAT);
             RewindMark {
                 id: returned.expect("a returned message").rewind.clone(),
                 after: Some("reply".into()),
@@ -188,6 +189,13 @@ impl Desk {
             cx.notify();
         });
         mark
+    }
+
+    fn undo(&self, mark: RewindMark, cx: &mut gpui::TestAppContext) {
+        let _entered = self.runtime.enter();
+        self.composer
+            .update(cx, |composer, cx| composer.undo_going_back(mark, cx));
+        self.settle(cx);
     }
 
     fn undo_offered(&self, cx: &mut gpui::TestAppContext) -> bool {
@@ -272,12 +280,7 @@ fn what_was_being_written_stays_below_and_undo_leaves_only_it(cx: &mut gpui::Tes
 
     let mark = desk.went_back(cx);
     assert!(desk.undo_offered(cx));
-    {
-        let _entered = desk.runtime.enter();
-        desk.composer
-            .update(cx, |composer, cx| composer.undo_going_back(mark, cx));
-        desk.settle(cx);
-    }
+    desk.undo(mark, cx);
     assert_eq!(host.asked().last().unwrap(), UNDO_REWIND);
     assert_eq!(desk.text(cx), own);
     assert_eq!(desk.files(cx), ["own.txt"]);
@@ -290,11 +293,111 @@ fn undo_never_takes_a_message_that_was_changed(cx: &mut gpui::TestAppContext) {
     desk.edit("second", cx);
     let mark = desk.went_back(cx);
     desk.type_text("Something better", cx);
-    let _entered = desk.runtime.enter();
-    desk.composer
-        .update(cx, |composer, cx| composer.undo_going_back(mark, cx));
-    desk.settle(cx);
+    desk.undo(mark, cx);
     assert_eq!(desk.text(cx), "Something better");
+}
+
+#[gpui::test]
+fn undo_after_going_back_twice_takes_both_messages_out(cx: &mut gpui::TestAppContext) {
+    let host = Arc::new(Host::that_would(nothing_to_ask()));
+    let desk = Desk::new(&host, cx);
+    desk.type_text("Mine", cx);
+    desk.edit("second", cx);
+    desk.went_back(cx);
+    desk.edit("first", cx);
+    assert!(desk.text(cx).starts_with("Hello\n\nRead "));
+    let mark = desk.went_back(cx);
+    desk.undo(mark, cx);
+    assert_eq!(desk.text(cx), "Mine");
+    assert!(desk.files(cx).is_empty());
+}
+
+#[gpui::test]
+fn undo_leaves_a_queued_message_being_edited_alone(cx: &mut gpui::TestAppContext) {
+    let host = Arc::new(Host::that_would(nothing_to_ask()));
+    let desk = Desk::new(&host, cx);
+    desk.type_text("Mine", cx);
+    desk.edit("second", cx);
+    let mark = desk.went_back(cx);
+    desk.composer.update(cx, |composer, cx| {
+        composer.swap_in_queued_draft("Queued".into(), vec![], vec![], cx)
+    });
+    desk.type_text("Queued, changed", cx);
+    desk.undo(mark, cx);
+    assert_eq!(desk.text(cx), "Queued, changed");
+    let own = desk
+        .composer
+        .update(cx, |composer, _| composer.drafts.return_editor(CHAT));
+    assert_eq!(own.as_deref(), Some("Mine"));
+    assert!(desk.files(cx).is_empty());
+}
+
+#[gpui::test]
+fn undo_takes_the_notes_of_the_message_too(cx: &mut gpui::TestAppContext) {
+    let host = Arc::new(Host::that_would(nothing_to_ask()));
+    let desk = Desk::new(&host, cx);
+    let note = |body| crate::comments::ReviewComment::file("src/main.rs", 7, body);
+    desk.state.update(cx, |state, _| {
+        state.add_review_comment(CHAT, note("mine"));
+    });
+    let quote = crate::context_items::chat_annotation(CHAT, "Quoted", "is this right?");
+    let sent = crate::comments::with_comments("Look", &[note("sent")]);
+    let sent = crate::context_items::with_contexts(&sent, &[quote]);
+    let staged = |cx: &gpui::TestAppContext| {
+        cx.read(|cx| {
+            let state = desk.state.read(cx);
+            let notes = state.review_comments(CHAT).iter();
+            let notes: Vec<_> = notes.map(|it| it.body.clone()).collect();
+            (notes, state.context_items(CHAT).len())
+        })
+    };
+    desk.composer.update(cx, |composer, cx| {
+        let take = DraftTake::from_prompt(&sent, vec![], "second");
+        composer.place_message(take, CHAT, "r1".into(), cx);
+    });
+    assert_eq!(staged(cx), (vec!["mine".into(), "sent".into()], 1));
+    desk.composer.update(cx, |composer, cx| {
+        composer.withdraw_message(CHAT, "r1", cx);
+    });
+    assert_eq!(staged(cx), (vec!["mine".into()], 0));
+    assert_eq!(desk.text(cx), "");
+}
+
+#[gpui::test]
+fn an_answer_lost_on_the_way_never_loses_the_message(cx: &mut gpui::TestAppContext) {
+    let shared = json!({"stopsWork": true, "files": {"state": "unchanged"}});
+    let host = Arc::new(Host::that_would(shared));
+    let desk = Desk::new(&host, cx);
+    desk.edit("second", cx);
+    // How a computer in between reports that the chat's own went quiet.
+    *host.fails.lock().unwrap() = Some("transport: no reply from device studio within 20s");
+    desk.answer(false, cx);
+    assert!(desk.text(cx).starts_with("Read "));
+    assert_eq!(desk.files(cx), ["notes.md"]);
+}
+
+#[gpui::test]
+fn a_message_just_sent_is_gone_once_the_chat_went_back(cx: &mut gpui::TestAppContext) {
+    let host = Arc::new(Host::default());
+    let desk = Desk::new(&host, cx);
+    desk.state.update(cx, |state, cx| {
+        let sent = entry("third", "user", "Just sent");
+        state.push_echo(CHAT, sent.clone());
+        assert!(!state.holds_message("third"), "still on its way");
+        let mut entries = state.transcript.clone();
+        let before = entries.clone();
+        entries.push(sent);
+        state.apply_transcript(entries);
+        assert!(state.holds_message("third"));
+        let update = serde_json::from_value(json!({
+            "reset": before,
+            "rewind": {"id": "r1", "after": "work", "removed": 1, "files": false},
+        }))
+        .unwrap();
+        state.receive_transcript_update(update, cx).unwrap();
+        assert!(state.pending_echoes().is_empty());
+        assert_eq!(state.transcript.len(), 4);
+    });
 }
 
 #[gpui::test]

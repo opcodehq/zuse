@@ -422,6 +422,17 @@ fn stop_target_is_past(
         .any(|m| m.role == MessageRole::User && !sent_before.contains(&m.id))
 }
 
+/// Whether running this command writes to the transcript: one at a time, and
+/// none while the chat goes back to an earlier message.
+fn adds_messages(payload: &SessionCommandPayload) -> bool {
+    matches!(
+        payload,
+        SessionCommandPayload::Run { .. }
+            | SessionCommandPayload::Steer { .. }
+            | SessionCommandPayload::ChatCommand { .. }
+    )
+}
+
 /// The queued-attachment transfers a command's `pending://` refs imply —
 /// shared by the retry escort and the retry re-issue.
 fn command_transfers(
@@ -3439,11 +3450,12 @@ impl DocHost {
             .await
             .map_err(|_| "recovery deferred: remote history has not converged".to_string())?;
         }
-        if !handle
-            .doc()
-            .read_entries()
-            .map_err(|e| e.to_string())?
-            .is_empty()
+        if handle.doc().rewind().is_some()
+            || !handle
+                .doc()
+                .read_entries()
+                .map_err(|e| e.to_string())?
+                .is_empty()
         {
             return Ok(()); // transcript present — nothing lost
         }
@@ -3462,6 +3474,7 @@ impl DocHost {
         let _drain = handle.drain_lock.lock().await;
         let _import = lock(&handle.transcript_import);
         if Arc::strong_count(&handle.doc) > 1
+            || handle.doc().rewind().is_some()
             || !handle
                 .doc()
                 .read_entries()
@@ -5774,10 +5787,7 @@ impl DocHost {
         let sessions = self
             .sessions()
             .ok_or_else(|| EngineError::Other("executor unavailable".into()))?;
-        let _prompt_guard = if matches!(
-            entry.payload,
-            SessionCommandPayload::Run { .. } | SessionCommandPayload::Steer { .. }
-        ) {
+        let _prompt_guard = if adds_messages(&entry.payload) {
             Some(handle.command_drain_lock.lock().await)
         } else {
             None
@@ -6336,12 +6346,7 @@ impl DocHost {
                             ))
                         && !skipped.contains(&c.id)
                         && !is_processed(&c.id)
-                        && (prompt_guard.is_some()
-                            || !matches!(
-                                c.payload,
-                                SessionCommandPayload::Run { .. }
-                                    | SessionCommandPayload::Steer { .. }
-                            ))
+                        && (prompt_guard.is_some() || !adds_messages(&c.payload))
                 })
                 .cloned()
             else {

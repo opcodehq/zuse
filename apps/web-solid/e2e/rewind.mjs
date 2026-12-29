@@ -19,6 +19,7 @@ const pencils = `[...document.querySelectorAll('.t-entry[data-role=user] [aria-l
 const asked = method => page.eval(`computer.asked.filter(call => call.method === ${q(method)}).map(call => call.params)`);
 const draft = () => page.eval(`document.querySelector('.cmp-input').value`);
 const files = () => page.eval(`[...document.querySelectorAll('.cmp-root [title*="cart-notes"], .cmp-root [aria-label*="cart-notes"]')].length`);
+const ready = `document.querySelectorAll('.cmp-thumb[data-state=ready][title="cart-notes.md"]').length === 1`;
 const gone = text => page.waitFor(`!${has(text)}`);
 const shot = async name => { await new Promise(done => setTimeout(done, 350)); await page.screenshot(`${out}/${name}.png`); };
 const MESSAGE = "Change the order, and follow cart-notes.md for the rounding.";
@@ -43,7 +44,7 @@ try {
   await gone("I also changed the receipt email");
   await page.waitFor(has("Went back 1 message"));
   assert.equal(await draft(), MESSAGE);
-  assert.ok(await files(), "its file is attached again");
+  await page.waitFor(ready);
   assert.deepEqual((await asked("RewindChat")).map(({ messageId, restoreFiles, targetDeviceId }) => ({ messageId, restoreFiles, targetDeviceId })), [{ messageId: "m3", restoreFiles: false, targetDeviceId: "mac" }]);
   await shot("went-back");
   console.log("ok  with nothing to decide the message is the draft again");
@@ -56,18 +57,41 @@ try {
   console.log("ok  Undo returns the chat and empties the box");
 
   await open();
+  await page.eval(`${pencils}[1].click()`);
+  await page.waitFor(ready);
+  await page.eval(`${pencils}[0].click()`);
+  await page.waitFor(`document.querySelector('.cmp-input').value.startsWith('The cart total is wrong')`);
+  assert.ok((await draft()).endsWith(MESSAGE));
+  await press("Undo");
+  await page.waitFor(`document.querySelector('.cmp-input').value === ""`);
+  assert.equal(await files(), 0);
+  console.log("ok  one Undo after going back twice takes both messages out of the box");
+
+  await open();
+  await page.eval(`${pencils}[1].click()`);
+  await page.waitFor(ready);
+  const notes = change => page.eval(`import("/src/features/composer/drafts.ts").then(drafts => { ${change} })`);
+  await notes(`drafts.addDraftAnnotation("chat1", { quote: "shipping", note: "Why?" })`);
+  await press("Undo");
+  await gone("Went back 1 message");
+  assert.equal(await notes(`return drafts.draftFor("chat1").annotations.length`), 1, "a note added since stays");
+  await notes(`drafts.clearDraft("chat1"); for (const file of drafts.attachmentsFor("chat1")) drafts.removeAttachment("chat1", file.id)`);
+  console.log("ok  Undo keeps a note added since");
+
+  await open();
   await page.eval(`answer({ preview: ${q(changed)} })`);
   await page.eval(`${pencils}[0].click()`);
   await page.waitFor(has("8 files changed since then"));
   await page.waitFor(has("The agent is still working."));
   await page.waitFor(`document.querySelectorAll('.t-rewind-files li').length === 8`);
-  assert.equal((await asked("RewindChat")).length, 1, "nothing changes unasked");
+  const before = (await asked("RewindChat")).length;
+  assert.equal(await page.eval(`${pencils}.length`), 2, "nothing changes unasked");
   await shot("files-changed");
   await theme("dark");
   await shot("files-changed-dark");
   await press("Cancel");
   await gone("8 files changed since then");
-  assert.equal((await asked("RewindChat")).length, 1);
+  assert.equal((await asked("RewindChat")).length, before);
   await page.eval(`${pencils}[0].click()`);
   await press("Put files back");
   await page.waitFor(has("Files were put back too"));

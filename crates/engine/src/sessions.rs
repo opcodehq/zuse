@@ -2413,8 +2413,13 @@ impl SessionsEngine {
                 (harness_id, request.model.clone())
             };
             let accepted = if steerable && (same_runtime || joins) {
-                bootstrap =
-                    self.warm_fork_history(chat_id, ran_on, &request.prompt, &history_sent)?;
+                bootstrap = self.warm_fork_history(
+                    chat_id,
+                    ran_on,
+                    &request.prompt,
+                    &user_id,
+                    &history_sent,
+                )?;
                 self.note_turn_start(chat_id, &user_id, &request.cwd).await;
                 let delivered = bootstrap.as_deref().unwrap_or(&request.prompt);
                 // Warm dispatch uses the same mailbox as explicit steering.
@@ -2944,6 +2949,7 @@ impl SessionsEngine {
         chat_id: &str,
         harness_id: HarnessId,
         prompt: &str,
+        message: &str,
         sent: &std::sync::atomic::AtomicBool,
     ) -> Result<Option<String>, EngineError> {
         if sent.load(std::sync::atomic::Ordering::Acquire) {
@@ -2959,7 +2965,7 @@ impl SessionsEngine {
             handle.doc(),
             harness_id,
             prompt,
-            None,
+            Some(message),
             ProviderSession::Continued(session.as_deref()),
         )
     }
@@ -3046,7 +3052,8 @@ impl SessionsEngine {
             _ => None,
         };
         let agent_prompt = framed.as_deref().unwrap_or(prompt);
-        let bootstrap = self.warm_fork_history(chat_id, harness_id, agent_prompt, &history_sent)?;
+        let bootstrap =
+            self.warm_fork_history(chat_id, harness_id, agent_prompt, &user_id, &history_sent)?;
         let delivered = bootstrap.as_deref().unwrap_or(agent_prompt);
         // A steer runs on the configuration live now; record it with the
         // message so a re-dispatch keeps it.
@@ -5264,6 +5271,20 @@ fn note_fork_history_session(doc: &SessionDoc, carried: bool, session_id: &str) 
     }
 }
 
+/// Only an agent that read its prompt says this.
+fn answers(event: &AgentEvent) -> bool {
+    matches!(
+        event,
+        AgentEvent::TextDelta { .. }
+            | AgentEvent::ReasoningDelta { .. }
+            | AgentEvent::ToolCall { .. }
+            | AgentEvent::Done {
+                status: DoneStatus::Completed,
+                ..
+            }
+    )
+}
+
 impl Inner {
     /// The server's messages in this chat except `current`. Each attempt at one
     /// ends with its process: the server or a person sends it again, so no
@@ -7231,7 +7252,8 @@ async fn drive_run(
                         .map(|known| known.session_id.clone())
                         .filter(|id| !id.is_empty())
                 {
-                    let _ = doc.set_fork_history_session(&session);
+                    note_fork_history_session(&doc, true, &session);
+                    let _ = doc.set_history_owed(false);
                 }
                 if idle_since.is_some() && !pending {
                     inner.set_status(&chat_id, SessionStatus::Idle, false);
@@ -8154,7 +8176,8 @@ async fn drive_run(
                     .map(|known| known.session_id.clone())
                     .filter(|id| !id.is_empty())
             {
-                let _ = doc.set_fork_history_session(&session);
+                note_fork_history_session(&doc, true, &session);
+                let _ = doc.set_history_owed(false);
             }
             continue;
         }
@@ -8235,6 +8258,11 @@ async fn drive_run(
         let skip_fold = matches!(&event, AgentEvent::SessionStarted { .. }) && !folded.is_empty();
         if !skip_fold {
             fold_event_into_parts(&mut folded, &event);
+            // An agent can start its session and stop before it reads the
+            // prompt. The history it carried is owed until it answers.
+            if carried_history && answers(&event) && doc.history_owed() {
+                let _ = doc.set_history_owed(false);
+            }
             persist_tool_result(inner.doc_host(), &chat_id, &entry_id, &mut folded, &event);
         }
         // Known-id guaranteed: the unknown-id twin was dropped above, before
