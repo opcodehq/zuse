@@ -1371,6 +1371,9 @@ pub struct UiSettings {
     /// Show predicted next prompts as Tab-complete ghost text in an empty composer
     /// after a turn completes. On by default.
     pub prompt_suggestions_enabled: bool,
+    /// Sensitive text stays covered on this computer's screen, for sharing or
+    /// recording it. Set through [`crate::sensitive_text`].
+    pub hide_sensitive_text: bool,
     /// Which of a chat's pull requests get auto-fix without being asked;
     /// pushed to every connected host as its default for new watches.
     pub pr_auto_fix: zuse_protocol::pr_watch::PrAutoFixScope,
@@ -1595,6 +1598,7 @@ impl Default for UiSettings {
             files_panel_width: FILES_PANEL_DEFAULT,
             agent_update_notifications: false,
             prompt_suggestions_enabled: true,
+            hide_sensitive_text: false,
             pr_auto_fix: Default::default(),
             pull_requests: Default::default(),
             cloud_desktop_enabled: false,
@@ -1722,7 +1726,7 @@ pub enum ShortcutId {
 }
 
 impl ShortcutId {
-    pub const ALL: [ShortcutId; 69] = [
+    pub const ALL: [ShortcutId; 70] = [
         ShortcutId::Desktop(keybindings::Command::NewChat),
         ShortcutId::Desktop(keybindings::Command::NewChatWithoutProject),
         ShortcutId::Desktop(keybindings::Command::OpenProject),
@@ -1753,6 +1757,7 @@ impl ShortcutId {
         ShortcutId::Desktop(keybindings::Command::OpenChatSwitcher),
         ShortcutId::Desktop(keybindings::Command::SearchFiles),
         ShortcutId::Desktop(keybindings::Command::ShowShortcuts),
+        ShortcutId::Desktop(keybindings::Command::ToggleSensitiveText),
         ShortcutId::Desktop(keybindings::Command::FindInChat),
         ShortcutId::Desktop(keybindings::Command::OpenModelPicker),
         ShortcutId::Desktop(keybindings::Command::CycleReasoningEffort),
@@ -1926,7 +1931,7 @@ impl ShortcutId {
 }
 
 /// Bumped whenever a shipped default moves; see [`KeymapConfig::align_desktop_defaults`].
-const DESKTOP_DEFAULTS_VERSION: u8 = 3;
+const DESKTOP_DEFAULTS_VERSION: u8 = 4;
 
 /// Persisted shortcut combos. Stored platform-neutral ("mod-s"); translated to
 /// "cmd-s"/"ctrl-s" at bind time by [`platform_combo`].
@@ -2040,6 +2045,7 @@ impl KeymapConfig {
         self.desktop_rules = rules;
     }
     fn align_desktop_defaults(&mut self) {
+        use keybindings::Command;
         if self.desktop_defaults_version < 1 {
             self.align_desktop_defaults_v1();
         }
@@ -2049,7 +2055,15 @@ impl KeymapConfig {
             self.open_model_picker = ShortcutId::OpenModelPicker.default_combo().into();
         }
         if self.desktop_defaults_version < 3 {
-            self.heal_new_composer_defaults();
+            self.heal_new_defaults(&[
+                Command::ComposerYank,
+                Command::ComposerYankPop,
+                Command::ComposerStash,
+                Command::ComposerSearchHistory,
+            ]);
+        }
+        if self.desktop_defaults_version < 4 {
+            self.heal_new_defaults(&[Command::ToggleSensitiveText]);
         }
         self.desktop_defaults_version = DESKTOP_DEFAULTS_VERSION;
     }
@@ -2196,15 +2210,9 @@ impl KeymapConfig {
         }
     }
 
-    /// Newly added composer defaults must not steal an existing app shortcut.
-    fn heal_new_composer_defaults(&mut self) {
-        use keybindings::Command;
-        for command in [
-            Command::ComposerYank,
-            Command::ComposerYankPop,
-            Command::ComposerStash,
-            Command::ComposerSearchHistory,
-        ] {
+    /// Newly added defaults must not steal an existing app shortcut.
+    fn heal_new_defaults(&mut self, commands: &[keybindings::Command]) {
+        for &command in commands {
             if self.desktop.contains_key(&command) {
                 continue;
             }
@@ -2548,6 +2556,7 @@ impl UiSettings {
             files_panel_width,
             agent_update_notifications,
             prompt_suggestions_enabled,
+            hide_sensitive_text,
             pr_auto_fix,
             pull_requests,
             cloud_desktop_enabled,
@@ -3074,6 +3083,25 @@ mod tests {
         settings.keymap.toggle_sidebar = "mod-s".into();
         settings.save(dir.path()).unwrap();
         assert_eq!(UiSettings::load(dir.path()).keymap, settings.keymap);
+    }
+
+    #[test]
+    fn a_new_shortcut_leaves_a_taken_combination_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let new = ShortcutId::Desktop(keybindings::Command::ToggleSensitiveText);
+        for (sidebar, expected) in [("mod-b", "mod-shift-h"), ("mod-shift-h", "")] {
+            std::fs::write(
+                UiSettings::path(dir.path()),
+                serde_json::json!({
+                    "keymap": {"toggleSidebar": sidebar, "desktopDefaultsVersion": 3}
+                })
+                .to_string(),
+            )
+            .unwrap();
+            let keymap = UiSettings::load(dir.path()).keymap;
+            assert_eq!(keymap.toggle_sidebar, sidebar);
+            assert_eq!(keymap.get(new), expected);
+        }
     }
 }
 

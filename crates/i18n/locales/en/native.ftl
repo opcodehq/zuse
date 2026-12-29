@@ -580,6 +580,18 @@ native-workspace_defaults_and_your_personal_app_preferences = Workspace defaults
 
 native-check_for_a_newer_version_of_zuse = Check for a newer version of { -brand-name }.
 
+# Context: application-owned interface text; do not translate paths or product names.
+native-updates_itself_from_package_manager = Installed with { $manager }. { -brand-name } updates itself, and brew upgrade works too.
+
+# Context: application-owned interface text; do not translate paths or product names.
+native-update_with_package_manager = Installed with { $manager }. To update, run: { $command }
+
+# Context: application-owned interface text; do not translate paths or product names.
+native-update_with_package_manager_steps = You installed { -brand-name } with { $manager }. Run { $command } in a terminal to update. A new version can take a few days to get there.
+
+# Context: application-owned interface text; do not translate paths or product names.
+native-copy_update_command = Copy command
+
 native-verify_what_s_installed_signed_in_and_which_subscription_each_provider_runs_on = Verify what's installed, signed in, and which subscription each provider runs on.
 
 native-only_workspace_administrators_can_manage_these_connections = Only workspace administrators can manage these connections.
@@ -828,6 +840,7 @@ native-shortcut_delete_line_end = Delete to line end
 native-shortcut_delete_word = Delete previous word
 native-shortcut_stop_agent = Stop agent (press twice)
 native-shortcut_show_shortcuts = Keyboard shortcuts
+native-shortcut_sensitive_text = Show or hide sensitive text
 native-shortcut_find_in_chat = Find in chat
 native-shortcut_model_picker = Open model picker
 native-shortcut_reasoning = Cycle reasoning effort
@@ -1090,6 +1103,15 @@ native-storage_measuring = Measuring…
 
 # Context: Settings, Storage: the selected computer runs an older version.
 native-storage_outdated = Update Zuse on this computer to see its storage.
+
+# Context: Settings, General: switch that covers sensitive text on screen.
+native-hide_sensitive_text = Hide sensitive text
+
+# Context: Settings, General: under that switch.
+native-hide_sensitive_text_detail = Cover keys, passwords, email and IP addresses, and amounts of money while you share or record your screen. Copying and sending still use the real text.
+
+# Context: tooltip of the button in the window's corner while that switch is on. It turns the switch off.
+native-show_sensitive_text = Show sensitive text
 
 # Context: Settings, General: heading of the keep awake setting, about the computer going to sleep.
 native-keep_awake_group = Sleep

@@ -1,5 +1,6 @@
-//! Windows updates: registered per-user installations use interactive Setup;
-//! explicit `zuse-update.json` feeds support standalone executable swaps.
+//! Windows updates: a copy that Setup installed runs the next release's Setup,
+//! without questions from the app and interactively from `zuse update`. An
+//! explicit `zuse-update.json` feed supports standalone executable swaps.
 use std::io::Read;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
@@ -28,43 +29,49 @@ fn wide(value: &str) -> Vec<u16> {
     value.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-fn setup_directory() -> Option<PathBuf> {
+fn user_registry_string(key: &str, name: &str) -> Option<std::ffi::OsString> {
     use std::os::windows::ffi::OsStringExt;
     use windows_sys::Win32::Foundation::ERROR_SUCCESS;
     use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
 
-    let mut path = vec![0u16; 32768];
-    let mut bytes = std::mem::size_of_val(path.as_slice()) as u32;
+    let mut value = vec![0u16; 32768];
+    let mut bytes = std::mem::size_of_val(value.as_slice()) as u32;
     let status = unsafe {
         RegGetValueW(
             HKEY_CURRENT_USER,
-            wide(UNINSTALL_KEY).as_ptr(),
-            wide("InstallLocation").as_ptr(),
+            wide(key).as_ptr(),
+            wide(name).as_ptr(),
             RRF_RT_REG_SZ,
             std::ptr::null_mut(),
-            path.as_mut_ptr().cast(),
+            value.as_mut_ptr().cast(),
             &mut bytes,
         )
     };
     if status != ERROR_SUCCESS {
         return None;
     }
-    let end = path.iter().position(|&c| c == 0)?;
-    let dir = PathBuf::from(std::ffi::OsString::from_wide(&path[..end]));
+    let end = value.iter().position(|&c| c == 0)?;
+    Some(std::ffi::OsString::from_wide(&value[..end]))
+}
+
+fn setup_directory() -> Option<PathBuf> {
+    let dir = PathBuf::from(user_registry_string(UNINSTALL_KEY, "InstallLocation")?);
     dir.is_absolute().then_some(dir)
 }
 
 /// A portable copy or source build can coexist with a registered installation.
-pub fn is_setup_install() -> bool {
-    let Some(dir) = setup_directory() else {
+fn is_setup_install() -> bool {
+    std::env::current_exe().is_ok_and(|exe| is_setup_executable(&exe))
+}
+
+pub(super) fn is_setup_executable(exe: &Path) -> bool {
+    let Some(installed) = setup_directory().map(|dir| dir.join("zuse.exe")) else {
         return false;
     };
-    let Ok(installed) = dir.join("zuse.exe").canonicalize() else {
-        return false;
-    };
-    std::env::current_exe()
-        .and_then(|exe| exe.canonicalize())
-        .is_ok_and(|exe| exe == installed)
+    match (exe.canonicalize(), installed.canonicalize()) {
+        (Ok(exe), Ok(installed)) => exe == installed,
+        _ => false,
+    }
 }
 
 fn setup_artifact(manifest: &super::Manifest) -> anyhow::Result<String> {
@@ -84,19 +91,96 @@ fn setup_artifact(manifest: &super::Manifest) -> anyhow::Result<String> {
     Ok(file)
 }
 
+/// Download and verify the release's Setup, or reuse a copy of the same file.
+pub async fn stage_setup(
+    edge_url: &str,
+    manifest: &super::Manifest,
+    data_dir: &Path,
+) -> anyhow::Result<PathBuf> {
+    let file = setup_artifact(manifest)?;
+    let directory = data_dir.join("updates").join(&manifest.version);
+    let staged = directory.join(&file);
+    let expected = manifest.files[&file].sha256.as_deref().unwrap_or_default();
+    if verify_digest(&staged, expected).is_err() {
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory)
+            .with_context(|| format!("creating {}", directory.display()))?;
+        super::download_release_file(edge_url, manifest, &file, &staged).await?;
+    }
+    std::fs::write(directory.join("sha256"), expected)?;
+    Ok(staged)
+}
+
 /// Setup replaces the entire package, including this running CLI. Launch it
 /// interactively and exit rather than waiting with zuse.exe locked.
-pub async fn launch_setup(edge_url: &str, manifest: &super::Manifest) -> anyhow::Result<()> {
-    let file = setup_artifact(manifest)?;
-    let temp = tempfile::Builder::new().prefix("zuse-setup-").tempdir()?;
-    let installer = temp.path().join(&file);
-    super::download_release_file(edge_url, manifest, &file, &installer).await?;
-    std::process::Command::new(&installer)
-        .current_dir(temp.path())
+pub fn launch_setup(staged: &Path) -> anyhow::Result<()> {
+    verify(staged)?;
+    std::process::Command::new(staged)
         .spawn()
         .context("launching Zuse Setup")?;
-    let _ = temp.keep(); // Setup still needs its payload after the CLI exits.
     Ok(())
+}
+
+/// Run a staged Setup without questions once this process has exited. Setup
+/// changes nothing when another process still runs the installed Zuse, and
+/// with `relaunch` it opens the app again either way (`dist/windows/zuse.iss`).
+pub fn apply_setup(staged: &Path, directory: &Path, relaunch: bool) -> anyhow::Result<()> {
+    verify(staged)?;
+    ensure!(!session_is_ending(), "Windows is shutting down");
+    // Quitting the app leaves the service and its agents at work. They stop
+    // only for a restart that someone asked for.
+    ensure!(
+        relaunch || !service_installed(),
+        "the background service may be working"
+    );
+    let program = directory.join("zuse.exe");
+    std::process::Command::new(staged)
+        .args(setup_arguments(
+            staged,
+            std::process::id(),
+            relaunch.then_some(&program),
+        ))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .context("launching Zuse Setup")?;
+    Ok(())
+}
+
+fn setup_arguments(staged: &Path, app: u32, relaunch: Option<&Path>) -> Vec<std::ffi::OsString> {
+    let with_path = |name: &str, path: &Path| {
+        let mut argument = std::ffi::OsString::from(name);
+        argument.push(path);
+        argument
+    };
+    let mut arguments: Vec<std::ffi::OsString> = [
+        "/VERYSILENT",
+        "/SUPPRESSMSGBOXES",
+        "/NORESTART",
+        "/NOCLOSEAPPLICATIONS",
+    ]
+    .map(Into::into)
+    .into();
+    arguments.push(format!("/WaitFor={app}").into());
+    arguments.push(with_path("/LOG=", &staged.with_file_name("setup.log")));
+    arguments.extend(relaunch.map(|program| with_path("/Relaunch=", program)));
+    arguments
+}
+
+/// Signing out or shutting down quits the app too, and would cut Setup off.
+fn session_is_ending() -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SHUTTINGDOWN};
+    unsafe { GetSystemMetrics(SM_SHUTTINGDOWN) != 0 }
+}
+
+/// Whether `zuse daemon install` was run for this account.
+fn service_installed() -> bool {
+    std::env::var_os("LOCALAPPDATA").is_some_and(|local| {
+        Path::new(&local)
+            .join(r"Zuse\service\service.json")
+            .exists()
+    })
 }
 
 #[derive(serde::Deserialize)]
@@ -398,6 +482,67 @@ mod tests {
         assert!(setup_artifact(&manifest).is_err());
         manifest.files.entry(file.clone()).or_default().sha256 = Some("ab".repeat(32));
         assert_eq!(setup_artifact(&manifest).unwrap(), file);
+    }
+
+    #[test]
+    fn setup_waits_for_the_app_and_reopens_it_only_when_asked() {
+        let staged = Path::new(r"C:\Zuse data\updates\1.0.0\setup.exe");
+        let quit = setup_arguments(staged, 42, None);
+        assert!(quit.contains(&"/WaitFor=42".into()));
+        assert!(quit.contains(&r"/LOG=C:\Zuse data\updates\1.0.0\setup.log".into()));
+        let restart = setup_arguments(staged, 42, Some(Path::new(r"C:\My apps\zuse.exe")));
+        assert_eq!(restart[..quit.len()], quit);
+        assert_eq!(restart[quit.len()..], [r"/Relaunch=C:\My apps\zuse.exe"]);
+    }
+
+    #[tokio::test]
+    async fn a_staged_setup_is_reused_only_for_the_release_that_lists_it() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut manifest = super::super::Manifest {
+            version: "1.0.0".into(),
+            ..Default::default()
+        };
+        let file = format!("zuse-1.0.0-windows-{}-setup.exe", std::env::consts::ARCH);
+        let staged = folder.path().join("updates").join("1.0.0").join(&file);
+        std::fs::create_dir_all(staged.parent().unwrap()).unwrap();
+        std::fs::write(&staged, "setup").unwrap();
+        let nowhere = "http://127.0.0.1:1";
+
+        manifest.files.entry(file.clone()).or_default().sha256 =
+            Some(format!("{:x}", Sha256::digest("setup")));
+        let reused = stage_setup(nowhere, &manifest, folder.path()).await;
+        assert_eq!(reused.unwrap(), staged);
+        verify(&staged).unwrap();
+
+        manifest.files.entry(file).or_default().sha256 = Some("ab".repeat(32));
+        let other = stage_setup(nowhere, &manifest, folder.path()).await;
+        assert!(other.is_err());
+        assert!(!staged.exists());
+    }
+
+    #[test]
+    fn only_the_setup_installation_removes_a_finished_setup() {
+        let folder = tempfile::tempdir().unwrap();
+        let stage = folder.path().join("updates").join("1.0.0");
+        std::fs::create_dir_all(&stage).unwrap();
+        let directory = folder.path().to_path_buf();
+        let portable = super::super::InstallKind::WindowsPortable {
+            directory: directory.clone(),
+        };
+        portable.clean_up_after_update(folder.path());
+        assert!(stage.exists());
+        super::super::InstallKind::WindowsSetup { directory }.clean_up_after_update(folder.path());
+        assert!(!stage.exists());
+    }
+
+    #[test]
+    fn a_staged_setup_that_changed_does_not_run() {
+        let folder = tempfile::tempdir().unwrap();
+        let staged = folder.path().join("setup.exe");
+        std::fs::write(&staged, "changed").unwrap();
+        std::fs::write(folder.path().join("sha256"), "ab".repeat(32)).unwrap();
+        let error = apply_setup(&staged, folder.path(), true).unwrap_err();
+        assert!(error.to_string().contains("checksum"), "{error:#}");
     }
 
     /// An open handle sharing read/write but NOT delete: `std::fs::copy` can

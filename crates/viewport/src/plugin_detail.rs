@@ -1,6 +1,6 @@
 //! Shared plugin details and connection controls; account operations stay with the host.
 use crate::localization::message as tr;
-use crate::{assets::icon, plugin_catalog, plugin_setup::SetupColors};
+use crate::{assets::icon, plugin_catalog, plugin_setup::SetupColors, privacy::SensitiveText};
 use gpui::{prelude::*, *};
 use serde_json::Value;
 use zuse_i18n::messages as msg;
@@ -821,7 +821,10 @@ pub fn render<T: 'static>(
                                 )
                                 .when(!subtitle.is_empty(), |d| {
                                     d.child(
-                                        div().truncate().text_color(colors.muted).child(subtitle),
+                                        div()
+                                            .truncate()
+                                            .text_color(colors.muted)
+                                            .child(SensitiveText::new(subtitle)),
                                     )
                                 }),
                         ),
@@ -875,7 +878,7 @@ pub fn render<T: 'static>(
                     .truncate()
                     .font_family("Geist Mono")
                     .text_size(px(12.))
-                    .child(command.clone())
+                    .child(SensitiveText::new(command.clone()))
                     .into_any_element(),
             ))
             .child(info_row(
@@ -892,7 +895,7 @@ pub fn render<T: 'static>(
                     .truncate()
                     .font_family("Geist Mono")
                     .text_size(px(12.))
-                    .child(url.unwrap_or_default())
+                    .child(SensitiveText::new(url.unwrap_or_default()))
                     .into_any_element(),
             ))
             .child(info_row(

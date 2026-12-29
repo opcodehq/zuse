@@ -6,6 +6,7 @@ use gpui::{Context, Div, Role, div, prelude::*, px};
 use zuse_i18n::messages as msg;
 use zuse_protocol::Chat;
 use zuse_rpc::methods;
+use zuse_viewport::privacy::SensitiveText;
 
 impl Composer {
     fn unarchive_thread(&mut self, chat: Chat, cx: &mut Context<Self>) {
@@ -110,7 +111,7 @@ impl Composer {
                                 div()
                                     .text_size(px(11.))
                                     .text_color(theme.text_muted)
-                                    .child(error),
+                                    .child(SensitiveText::new(error)),
                             )
                         },
                     ),

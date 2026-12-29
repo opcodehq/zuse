@@ -51,6 +51,7 @@ pub mod model_maker;
 pub mod model_names;
 pub mod model_offer;
 pub mod motion;
+pub mod pasted_keys;
 pub mod permission;
 pub mod phone_progress;
 pub mod phone_widgets;

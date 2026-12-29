@@ -417,6 +417,7 @@ export const M = {
   STOP_RELAY_ACCESS: "StopRelayAccess",
   STOP_TAILSCALE: "StopTailscale",
   STOP_VOICE_V2: "StopVoiceV2",
+  STORE_PASTED_KEY: "StorePastedKey",
   SUBMIT_MESSAGE: "SubmitMessage",
   SUBMIT_PRIVATE_SECRET: "SubmitPrivateSecret",
   SUBSCRIBE_TERMINAL: "SubscribeTerminal",

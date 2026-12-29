@@ -222,5 +222,5 @@ fn say_zuse_stays(cx: &mut App) {
     #[cfg(windows)]
     cx.global::<AppTray>().tray.notify(&title, &body);
     #[cfg(not(windows))]
-    crate::notify::post(&title, &body, None);
+    crate::notify::post(&title, &body, None, cx);
 }

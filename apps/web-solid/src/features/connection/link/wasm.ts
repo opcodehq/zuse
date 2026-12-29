@@ -1,4 +1,4 @@
-// Loads crates/web-link (built by scripts/build-link.mjs) only when a paired computer is used.
+// Loads crates/web-link (built by scripts/build-wasm.mjs) only when a paired computer is used.
 
 export interface LinkStatus {
   state: "connecting" | "connected" | "reattaching";

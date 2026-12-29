@@ -199,7 +199,7 @@ impl Pickers {
                                 .truncate()
                                 .text_size(crate::typography::text_xs())
                                 .text_color(theme.text_muted)
-                                .child(attribution),
+                                .child(SensitiveText::new(attribution)),
                         )
                     }),
             )

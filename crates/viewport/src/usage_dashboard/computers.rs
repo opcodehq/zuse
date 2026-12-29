@@ -229,7 +229,7 @@ impl UsageDashboard {
             Kind::Limits,
             Some(&computer.id),
             methods::LIST_AGENT_ACCOUNTS,
-            json!({"forceUsage":force}),
+            json!({"forceUsage":force,"manual":force}),
             cx,
         );
     }

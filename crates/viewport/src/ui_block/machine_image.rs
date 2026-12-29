@@ -10,6 +10,7 @@
 //! the cloud.
 
 use super::{UiBlockView, eid, icon};
+use crate::privacy::SensitiveText;
 use gpui::{prelude::*, *};
 use std::collections::HashMap;
 use zuse_protocol::machine_setup::ProposalView;
@@ -430,7 +431,7 @@ impl UiBlockView {
                 .text_size(px(12.))
                 .line_height(px(17.))
                 .text_color(p.muted_foreground)
-                .child(text)
+                .child(SensitiveText::new(text))
         };
         let view = card.as_ref().and_then(|c| c.view.clone());
         let open = view.is_some() && self.machine_setup_open.contains(path);
@@ -484,10 +485,10 @@ impl UiBlockView {
                     .truncate()
                     .text_size(px(12.))
                     .text_color(p.muted_foreground)
-                    .child(match detail {
+                    .child(SensitiveText::new(match detail {
                         Some(detail) => format!("{summary} · {detail}"),
                         None => summary,
-                    }),
+                    })),
             )
             .when(view.is_some(), |row| {
                 row.cursor_pointer()
@@ -544,7 +545,7 @@ impl UiBlockView {
                     .text_size(px(12.5))
                     .line_height(px(18.))
                     .text_color(p.foreground)
-                    .child(proposal.notes.clone()),
+                    .child(SensitiveText::new(proposal.notes.clone())),
             );
         }
         // Setup script: changed lines with context; "Show full script"
@@ -591,7 +592,7 @@ impl UiBlockView {
                     .text_color(color)
                     .child(div().w(px(8.)).flex_none().child(mark))
                     // Long commands wrap rather than hide their end.
-                    .child(div().flex_1().min_w_0().child(text)),
+                    .child(div().flex_1().min_w_0().child(SensitiveText::new(text))),
             );
         }
         let hidden = shown.len().saturating_sub(limit);
@@ -712,7 +713,11 @@ impl UiBlockView {
                             ),
                         )
                         .when(!note.is_empty(), |d| {
-                            d.child(div().text_color(p.muted_foreground).child(note))
+                            d.child(
+                                div()
+                                    .text_color(p.muted_foreground)
+                                    .child(SensitiveText::new(note)),
+                            )
                         }),
                 );
             }
@@ -727,7 +732,7 @@ impl UiBlockView {
                         .font_family(p.font_mono.clone())
                         .text_size(px(11.))
                         .text_color(p.muted_foreground)
-                        .child(log),
+                        .child(SensitiveText::new(log)),
                 );
             }
         }

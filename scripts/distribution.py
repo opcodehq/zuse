@@ -17,6 +17,11 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parent.parent
 REPOSITORY = 'opcodehq/zuse'
+# How every package format and package manager describes Zuse.
+HOMEPAGE = 'https://www.zuse.sh'
+LICENSE = 'AGPL-3.0-only'
+SUMMARY = 'Multi-device controller for coding agents'
+DESCRIPTION = 'Native desktop app, server and relay with bundled browser assets.'
 VERSION = re.compile(r'\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?')
 
 
@@ -257,10 +262,10 @@ Architecture: {arch}
 Maintainer: Zuse <support@zuse.sh>
 Section: devel
 Priority: optional
-Homepage: https://github.com/opcodehq/zuse
+Homepage: {HOMEPAGE}
 Depends: libc6 (>= 2.39), libgcc-s1, libstdc++6, libssl3t64, libasound2t64, libfontconfig1, libfreetype6, libxcb1, libxcb-shape0, libxcb-xfixes0, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-cursor0, libwayland-egl1, libvulkan1, libwebkit2gtk-4.1-0, libjson-glib-1.0-0
-Description: Multi-device controller for coding agents
- Native desktop app, server and relay with bundled browser assets.
+Description: {SUMMARY}
+ {DESCRIPTION}
 ''')
         with (output / f'{package.name}.deb').open('wb') as stream:
             stream.write(b'!<arch>\n')
@@ -286,9 +291,9 @@ def rpm(package, manifest, output):
 Name: zuse
 Version: {base}
 Release: {release}
-Summary: Multi-device controller for coding agents
-License: AGPL-3.0-only
-URL: https://github.com/opcodehq/zuse
+Summary: {SUMMARY}
+License: {LICENSE}
+URL: {HOMEPAGE}
 Source0: payload.tar.gz
 BuildArch: {manifest['arch']}
 Requires: libwebkit2gtk-4.1.so.0()(64bit)
@@ -302,7 +307,7 @@ Requires: libwayland-egl.so.1()(64bit)
 Requires: libxcb-shape.so.0()(64bit)
 Requires: libxcb-xfixes.so.0()(64bit)
 %description
-Native desktop app, server and relay with bundled browser assets.
+{DESCRIPTION}
 %install
 mkdir -p "%{{buildroot}}"
 tar -xzf "%{{SOURCE0}}" -C "%{{buildroot}}"

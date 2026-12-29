@@ -111,7 +111,7 @@ impl SessionAlerts {
         // background still chimes, and its sidebar dot carries the rest.
         let looking = cx.active_window().is_some();
         if settings.notifications_enabled && !(settings.notifications_background_only && looking) {
-            crate::notify::post(title, body, chat);
+            crate::notify::post(title, body, chat, cx);
         }
     }
 }

@@ -46,6 +46,7 @@ pub(crate) fn history_error_text(error: &zuse_rpc::RpcError) -> String {
 }
 use zuse_model::cloud::{Head, Workspace};
 use zuse_protocol::messages::{MessageRecord, MessageState, Records};
+use zuse_viewport::privacy::SensitiveText;
 
 pub enum Event {
     Back,
@@ -525,7 +526,12 @@ impl Render for CloudHistory {
                                     .text_color(theme.text_muted),
                             ),
                     )
-                    .child(div().flex_1().text_size(px(13.)).child(title))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(px(13.))
+                            .child(SensitiveText::new(title)),
+                    )
                     .child(
                         div()
                             .text_size(px(11.))
@@ -547,7 +553,7 @@ impl Render for CloudHistory {
                         .px(px(16.))
                         .py(px(4.))
                         .text_size(px(12.))
-                        .child(error),
+                        .child(SensitiveText::new(error)),
                 )
             })
             .child(div().flex_1().min_h_0().child(if self.reading {
@@ -612,7 +618,7 @@ impl Render for CloudHistory {
                                         }
                                     })
                                     .when_some(self.error.clone(), |view, error| {
-                                        view.child(div().text_size(px(11.)).child(error))
+                                        view.child(div().text_size(px(11.)).child(SensitiveText::new(error)))
                                     }),
                             )
                             .child(

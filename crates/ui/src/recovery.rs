@@ -13,6 +13,7 @@ use zuse_protocol::{
     methods,
     recovery::{RecoveryAction, RecoverySnapshot, ResolveRecovery},
 };
+use zuse_viewport::privacy::SensitiveText;
 
 pub struct RecoveryCard {
     state: Entity<AppState>,
@@ -209,11 +210,11 @@ impl Render for RecoveryCard {
             details = details.child(
                 div()
                     .text_color(theme.warning)
-                    .child(SharedString::from(error.clone())),
+                    .child(SensitiveText::new(error.clone())),
             );
         }
         if let Some(notice) = &self.notice {
-            details = details.child(SharedString::from(notice.clone()));
+            details = details.child(SensitiveText::new(notice.clone()));
         }
         if let Some(snapshot) = &self.snapshot {
             if snapshot.calls.is_empty() {
@@ -256,7 +257,7 @@ impl Render for RecoveryCard {
                             .max_h(px(260.))
                             .overflow_y_scroll()
                             .font_family("Geist Mono")
-                            .child(SharedString::from(input.clone())),
+                            .child(SensitiveText::new(input.clone())),
                     )
                     .child(
                         button("copy-recovery-input".into(), "Copy full input").on_click(

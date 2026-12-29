@@ -1,7 +1,9 @@
 //! Sidebar account and provider limits, shared by both hosts.
 use crate::localization::message as tr;
 use crate::tooltip::TooltipExt as _;
-use crate::{assets::icon, creation_style as ui, palette, settings_style as s};
+use crate::{
+    assets::icon, creation_style as ui, palette, privacy::SensitiveText, settings_style as s,
+};
 use gpui::{prelude::*, *};
 use serde_json::{Value, json};
 use std::{cell::Cell, collections::BTreeMap, rc::Rc};
@@ -383,7 +385,7 @@ impl SidebarControls {
             .usage_loaded_at
             .is_none_or(|at| at.elapsed().as_secs() >= if retry { 5 } else { 60 });
         if (stale || force) && !self.pending("usage") {
-            let mut params = json!({"forceUsage":force});
+            let mut params = json!({"forceUsage":force,"manual":force});
             if let Some(target) = &self.properties.target {
                 params["targetDeviceId"] = json!(target);
             }
@@ -493,7 +495,7 @@ impl SidebarControls {
                                 .text_size(px(13.))
                                 .line_height(px(18.))
                                 .font_weight(FontWeight::MEDIUM)
-                                .child(name.to_owned()),
+                                .child(SensitiveText::new(name.to_owned())),
                         )
                         .child(
                             usage_meta(
@@ -508,7 +510,12 @@ impl SidebarControls {
                 ),
         );
         if let Some(error) = &account.usage_error {
-            view = view.child(div().text_size(px(12.)).pb(px(4.)).child(error.clone()));
+            view = view.child(
+                div()
+                    .text_size(px(12.))
+                    .pb(px(4.))
+                    .child(SensitiveText::new(error.clone())),
+            );
         }
         if !account.usage_windows.is_empty() {
             for window in &account.usage_windows {
@@ -622,7 +629,7 @@ impl SidebarControls {
                     .px(px(8.))
                     .py(px(4.))
                     .text_size(px(12.))
-                    .child(error.clone()),
+                    .child(SensitiveText::new(error.clone())),
             );
         }
         if self.pending("usage") {
@@ -660,10 +667,22 @@ impl SidebarControls {
                 .cursor_pointer()
                 .hover(|v| v.bg(usage_hover()))
                 .child(icon(glyph).size(px(14.)).mx(px(-2.)))
-                .child(div().flex_1().min_w_0().truncate().child(name.clone()))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(SensitiveText::new(name.clone())),
+                )
                 .when(self.active == i, |v| v.bg(usage_active()))
                 .when_some(summary, |v, label| {
-                    v.child(usage_meta(label).text_size(px(11.)))
+                    // Dimmed while it can't be brought up to date.
+                    let old = account.usage_error.is_some();
+                    v.child(
+                        usage_meta(label)
+                            .text_size(px(11.))
+                            .when(old, |v| v.opacity(0.6)),
+                    )
                 })
                 .child(
                     icon("alt-arrow-right")

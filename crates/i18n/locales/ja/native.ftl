@@ -858,6 +858,18 @@ native-workspace_defaults_and_your_personal_app_preferences = ワークスペー
 native-check_for_a_newer_version_of_zuse = { -brand-name } の新しいバージョンを確認します。
 
 # Context: application-owned interface text; do not translate paths or product names.
+native-updates_itself_from_package_manager = { $manager } でインストールされています。{ -brand-name } は自動で更新され、brew upgrade も使えます。
+
+# Context: application-owned interface text; do not translate paths or product names.
+native-update_with_package_manager = { $manager } でインストールされています。更新コマンド: { $command }
+
+# Context: application-owned interface text; do not translate paths or product names.
+native-update_with_package_manager_steps = { -brand-name } は { $manager } でインストールされています。更新するには、ターミナルで { $command } を実行してください。新しいバージョンが届くまで数日かかることがあります。
+
+# Context: application-owned interface text; do not translate paths or product names.
+native-copy_update_command = コマンドをコピー
+
+# Context: application-owned interface text; do not translate paths or product names.
 native-verify_what_s_installed_signed_in_and_which_subscription_each_provider_runs_on = 各プロバイダーのインストール、サインイン、使用中のサブスクリプションを確認します。
 
 # Context: application-owned interface text; do not translate paths or product names.
@@ -1186,6 +1198,7 @@ native-shortcut_delete_line_end = 行末まで削除
 native-shortcut_delete_word = 前の単語を削除
 native-shortcut_stop_agent = エージェントを停止（2回押す）
 native-shortcut_show_shortcuts = キーボードショートカット
+native-shortcut_sensitive_text = 機密テキストの表示／非表示を切り替え
 native-shortcut_find_in_chat = チャット内を検索
 native-shortcut_model_picker = モデル選択を開く
 native-shortcut_reasoning = 推論の強度を切り替え
@@ -1449,6 +1462,15 @@ native-storage_measuring = 計測中…
 
 # Context: Settings, Storage: the selected computer runs an older version.
 native-storage_outdated = ストレージを表示するには、このコンピュータの Zuse を更新してください。
+
+# Context: Settings, General: switch that covers sensitive text on screen.
+native-hide_sensitive_text = 機密テキストを隠す
+
+# Context: Settings, General: under that switch.
+native-hide_sensitive_text_detail = 画面を共有または録画している間、キー、パスワード、メールアドレス、IP アドレス、金額を隠します。コピーと送信には元のテキストが使われます。
+
+# Context: tooltip of the button in the window's corner while that switch is on. It turns the switch off.
+native-show_sensitive_text = 機密テキストを表示
 
 native-keep_awake_group = スリープ
 

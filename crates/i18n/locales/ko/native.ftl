@@ -858,6 +858,18 @@ native-workspace_defaults_and_your_personal_app_preferences = 작업 공간 기�
 native-check_for_a_newer_version_of_zuse = { -brand-name }의 새 버전이 있는지 확인합니다.
 
 # Context: application-owned interface text; do not translate paths or product names.
+native-updates_itself_from_package_manager = { $manager }(으)로 설치되었습니다. { -brand-name }는 스스로 업데이트하며 brew upgrade도 사용할 수 있습니다.
+
+# Context: application-owned interface text; do not translate paths or product names.
+native-update_with_package_manager = { $manager }(으)로 설치되었습니다. 업데이트 명령: { $command }
+
+# Context: application-owned interface text; do not translate paths or product names.
+native-update_with_package_manager_steps = { -brand-name }를 { $manager }(으)로 설치했습니다. 업데이트하려면 터미널에서 { $command }을(를) 실행하세요. 새 버전이 올라오기까지 며칠 걸릴 수 있습니다.
+
+# Context: application-owned interface text; do not translate paths or product names.
+native-copy_update_command = 명령 복사
+
+# Context: application-owned interface text; do not translate paths or product names.
 native-verify_what_s_installed_signed_in_and_which_subscription_each_provider_runs_on = 각 제공업체의 설치, 로그인 및 사용 중인 구독을 확인합니다.
 
 # Context: application-owned interface text; do not translate paths or product names.
@@ -1186,6 +1198,7 @@ native-shortcut_delete_line_end = 줄 끝까지 삭제
 native-shortcut_delete_word = 이전 단어 삭제
 native-shortcut_stop_agent = 에이전트 중지(두 번 누르기)
 native-shortcut_show_shortcuts = 키보드 단축키
+native-shortcut_sensitive_text = 민감한 텍스트 표시 또는 숨기기
 native-shortcut_find_in_chat = 채팅에서 찾기
 native-shortcut_model_picker = 모델 선택 열기
 native-shortcut_reasoning = 추론 수준 전환
@@ -1449,6 +1462,15 @@ native-storage_measuring = 측정 중…
 
 # Context: Settings, Storage: the selected computer runs an older version.
 native-storage_outdated = 저장 공간을 보려면 이 컴퓨터의 Zuse를 업데이트하세요.
+
+# Context: Settings, General: switch that covers sensitive text on screen.
+native-hide_sensitive_text = 민감한 텍스트 숨기기
+
+# Context: Settings, General: under that switch.
+native-hide_sensitive_text_detail = 화면을 공유하거나 녹화하는 동안 키, 비밀번호, 이메일 및 IP 주소, 금액을 가립니다. 복사와 전송에는 실제 텍스트가 사용됩니다.
+
+# Context: tooltip of the button in the window's corner while that switch is on. It turns the switch off.
+native-show_sensitive_text = 민감한 텍스트 표시
 
 native-keep_awake_group = 절전
 

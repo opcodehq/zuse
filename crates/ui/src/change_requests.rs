@@ -12,6 +12,7 @@ use zuse_protocol::{
     ChangeRequestListItem, ChangeRequestState, ChangeRequestSummary, Chat,
     CheckoutChangeRequestStatus, Space,
 };
+use zuse_viewport::privacy::SensitiveText;
 
 use crate::theme::Theme;
 
@@ -121,7 +122,7 @@ impl Render for ChangeRequestTooltip {
                     .whitespace_nowrap()
                     .text_size(px(crate::tooltip::TEXT_SIZE))
                     .text_color(theme.text_muted)
-                    .child(self.model.title.clone()),
+                    .child(SensitiveText::new(self.model.title.clone())),
             );
         crate::tooltip::frost(card)
     }

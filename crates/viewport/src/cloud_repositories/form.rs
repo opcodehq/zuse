@@ -70,14 +70,14 @@ pub(super) fn empty(text: &'static str) -> Div {
         .child(text)
 }
 
-pub(super) fn mono(text: impl Into<SharedString>) -> Div {
+pub(super) fn mono(text: SensitiveText) -> Div {
     div()
         .font_family("Geist Mono")
         .text_size(px(11.5))
         .line_height(px(16.))
         .text_color(palette::rgb(MUTED))
         .truncate()
-        .child(text.into())
+        .child(text)
 }
 
 pub(super) fn message(text: &str, error: bool) -> Div {
@@ -89,7 +89,7 @@ pub(super) fn message(text: &str, error: bool) -> Div {
         } else {
             palette::rgb(MUTED).into()
         })
-        .child(text.to_owned())
+        .child(SensitiveText::new(text.to_owned()))
 }
 
 /// The floating "Unsaved changes" bar with Reset and Save, shown only while

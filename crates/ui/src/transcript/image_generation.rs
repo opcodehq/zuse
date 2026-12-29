@@ -180,7 +180,7 @@ impl Transcript {
                 div()
                     .text_size(px(11.0))
                     .text_color(theme.text_muted)
-                    .child(prompt),
+                    .child(SensitiveText::new(prompt)),
             );
         }
         for (index, asset) in assets.iter().enumerate() {

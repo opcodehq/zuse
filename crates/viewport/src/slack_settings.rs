@@ -4,7 +4,9 @@
 use crate::{
     cloud_repositories::{Owner, Request},
     cloud_settings::kit,
-    palette, settings_style as s,
+    palette,
+    privacy::SensitiveText,
+    settings_style as s,
     tooltip::TooltipExt as _,
 };
 use gpui::{prelude::*, *};
@@ -1046,7 +1048,7 @@ impl Render for SlackPanel {
                     .px(px(4.))
                     .text_size(px(12.))
                     .text_color(s::destructive_text())
-                    .child(error.clone()),
+                    .child(SensitiveText::new(error.clone())),
             );
         }
         if let Some(notice) = &self.notice {

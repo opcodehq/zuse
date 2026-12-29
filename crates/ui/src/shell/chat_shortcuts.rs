@@ -56,7 +56,7 @@ const CHAT_COMMANDS: [Command; 7] = [
     Command::StopBackgroundTasks,
 ];
 
-const APP_COMMANDS: [Command; 11] = [
+const APP_COMMANDS: [Command; 12] = [
     Command::SwitchWorkspace,
     Command::SwitchWorkspace1,
     Command::NextWorkspace,
@@ -67,6 +67,7 @@ const APP_COMMANDS: [Command; 11] = [
     Command::FocusComposer,
     Command::ToggleLeftSidebar,
     Command::ToggleTerminal,
+    Command::ToggleSensitiveText,
     Command::ShowShortcuts,
 ];
 

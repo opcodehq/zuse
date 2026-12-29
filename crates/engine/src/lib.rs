@@ -119,6 +119,7 @@ pub mod model_connections;
 #[cfg(unix)]
 mod native_harness;
 mod native_recovery;
+mod pasted_keys;
 pub mod permission_rules;
 mod personal_migration;
 pub mod phone_progress;
@@ -295,6 +296,7 @@ pub struct EngineCore {
     pub diff_sync: CheckoutDiffSync,
     pub spaces_sync: SpacesSync,
     pub uploads: Uploads,
+    pasted_keys: Arc<pasted_keys::PastedKeys>,
     visuals: visuals::Visuals,
     /// Keeps the device's review service open between requests.
     _code_reviews: code_reviews::CodeReviews,
@@ -627,6 +629,10 @@ impl EngineCore {
             }),
         );
         let (stamp_accounts, stamp_workspace) = (agent_accounts.clone(), workspace.clone());
+        let limited_accounts = agent_accounts.clone();
+        sessions.set_usage_limit_observer(Arc::new(move |harness, request, window, resets_at| {
+            limited_accounts.note_usage_limit(harness, request, window, resets_at);
+        }));
         sessions.set_request_stamp(Arc::new(move |chat_id, mut harness, request| {
             let chat = stamp_workspace.chat_config(chat_id);
             agent_accounts::claude_chat_config(
@@ -960,6 +966,7 @@ impl EngineCore {
             diff_sync,
             spaces_sync,
             uploads,
+            pasted_keys: pasted_keys::PastedKeys::open(data_dir),
             visuals: visuals::Visuals::default(),
             _code_reviews: code_reviews::CodeReviews::shared(data_dir),
             runtime_phones: std::sync::atomic::AtomicBool::new(false),
@@ -1162,6 +1169,7 @@ impl EngineCore {
             self.workspace_scope,
         )
         .with_archives(self.archives.clone())
+        .with_pasted_keys(self.pasted_keys.clone())
         .with_analytics(self.analytics.clone())
         .with_pr_watches(self.pr_watches.clone())
         .with_pull_request_work(self.pull_request_work.clone())

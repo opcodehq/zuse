@@ -823,7 +823,10 @@ impl Harness for UsageLimitedHarness {
                 session_id: "limited-session".into(),
                 assistant_message_id: "limited-assistant".into(),
             }),
-            Ok(AgentEvent::UsageLimit { resets_at }),
+            Ok(AgentEvent::UsageLimit {
+                resets_at,
+                window: None,
+            }),
             Ok(AgentEvent::Done {
                 status: DoneStatus::Errored,
                 result: None,

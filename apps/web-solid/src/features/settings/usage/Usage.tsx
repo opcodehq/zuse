@@ -387,14 +387,7 @@ function Limits() {
                       </div>
                     </div>
                   </div>
-                  <Show
-                    when={primary()}
-                    fallback={
-                      <Show when={account()?.usageError ?? usage.limitsError}>
-                        {(error) => <div class="us-limit-sub" style={{ "margin-top": "4px" }}>{error()}</div>}
-                      </Show>
-                    }
-                  >
+                  <Show when={primary()}>
                     <div
                       class="us-segments"
                       data-high={fraction() >= 0.8 ? "true" : undefined}
@@ -406,6 +399,10 @@ function Limits() {
                     >
                       <For each={Array.from({ length: 38 }, (_, i) => i)}>{(i) => <i data-on={i < filled() ? "true" : undefined} />}</For>
                     </div>
+                  </Show>
+                  {/* Under a meter, why it is still an old one. */}
+                  <Show when={account()?.usageError ?? usage.limitsError}>
+                    {(error) => <div class="us-limit-sub" style={{ "margin-top": "4px" }}>{error()}</div>}
                   </Show>
                 </div>
               </div>

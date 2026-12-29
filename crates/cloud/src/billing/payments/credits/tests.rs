@@ -20,6 +20,7 @@ use tower::ServiceExt;
 struct Provider {
     balance: AtomicI64,
     owner: Mutex<String>,
+    currency: Mutex<&'static str>,
     price_valid: AtomicBool,
     forms: Mutex<Vec<HashMap<String, String>>>,
     purchases: Mutex<HashMap<String, Value>>,
@@ -34,7 +35,7 @@ fn auth(h: &HeaderMap) {
 async fn customer(State(f): State<Arc<Provider>>, h: HeaderMap) -> Json<Value> {
     auth(&h);
     Json(
-        json!({"id":"cus_original","metadata":{"account_id":f.owner.lock().unwrap().clone()},"currency":"usd","balance":f.balance.load(Ordering::SeqCst)}),
+        json!({"id":"cus_original","metadata":{"account_id":f.owner.lock().unwrap().clone()},"currency":*f.currency.lock().unwrap(),"balance":f.balance.load(Ordering::SeqCst)}),
     )
 }
 async fn price(State(f): State<Arc<Provider>>, h: HeaderMap) -> Json<Value> {
@@ -266,6 +267,7 @@ async fn prepaid_credit_funding_refunds_disputes_and_legacy_receipts() {
     let f = Arc::new(Provider {
         balance: AtomicI64::new(0),
         owner: Mutex::new("user-alice".into()),
+        currency: Mutex::new("usd"),
         price_valid: AtomicBool::new(true),
         forms: Mutex::new(vec![]),
         purchases: Mutex::new(HashMap::from([
@@ -360,6 +362,15 @@ async fn prepaid_credit_funding_refunds_disputes_and_legacy_receipts() {
             .1["creditCents"],
         0
     );
+    // Billed in rupees (UPI): the balance still reads, and is no dollar credit.
+    *f.currency.lock().unwrap() = "inr";
+    f.balance.store(-9_700, Ordering::SeqCst);
+    let rupees = request(&app, "GET", balance, "alice", None, json!({})).await;
+    assert_eq!(rupees.0, StatusCode::OK);
+    assert_eq!(rupees.1["creditCents"], 0);
+    assert_eq!(rupees.1["available"], false);
+    *f.currency.lock().unwrap() = "usd";
+    f.balance.store(0, Ordering::SeqCst);
     assert_eq!(
         request(&app, "GET", balance, "bob", None, json!({}))
             .await

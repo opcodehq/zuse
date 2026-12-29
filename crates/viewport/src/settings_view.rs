@@ -773,7 +773,10 @@ impl WorkspaceView {
                         tr(cx, msg::settings::organizations_refresh),
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.call(methods::LIST_AGENT_ACCOUNTS, json!({"forceUsage":true}));
+                        this.call(
+                            methods::LIST_AGENT_ACCOUNTS,
+                            json!({"forceUsage":true,"manual":true}),
+                        );
                         cx.notify();
                     })),
                 ),

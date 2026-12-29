@@ -858,6 +858,18 @@ native-workspace_defaults_and_your_personal_app_preferences = 工作区默认设
 native-check_for_a_newer_version_of_zuse = 检查 { -brand-name } 是否有新版本。
 
 # Context: application-owned interface text; do not translate paths or product names.
+native-updates_itself_from_package_manager = 通过 { $manager } 安装。{ -brand-name } 会自行更新，也可以使用 brew upgrade。
+
+# Context: application-owned interface text; do not translate paths or product names.
+native-update_with_package_manager = 通过 { $manager } 安装。更新命令：{ $command }
+
+# Context: application-owned interface text; do not translate paths or product names.
+native-update_with_package_manager_steps = 你通过 { $manager } 安装了 { -brand-name }。请在终端中运行 { $command } 进行更新。新版本可能需要几天才能在那里提供。
+
+# Context: application-owned interface text; do not translate paths or product names.
+native-copy_update_command = 复制命令
+
+# Context: application-owned interface text; do not translate paths or product names.
 native-verify_what_s_installed_signed_in_and_which_subscription_each_provider_runs_on = 检查各提供商的安装、登录和订阅状态。
 
 # Context: application-owned interface text; do not translate paths or product names.
@@ -1186,6 +1198,7 @@ native-shortcut_delete_line_end = 删除到行尾
 native-shortcut_delete_word = 删除前一个词
 native-shortcut_stop_agent = 停止智能体（按两次）
 native-shortcut_show_shortcuts = 键盘快捷键
+native-shortcut_sensitive_text = 显示或隐藏敏感文本
 native-shortcut_find_in_chat = 在聊天中查找
 native-shortcut_model_picker = 打开模型选择器
 native-shortcut_reasoning = 切换推理强度
@@ -1449,6 +1462,15 @@ native-storage_measuring = 正在计算…
 
 # Context: Settings, Storage: the selected computer runs an older version.
 native-storage_outdated = 请更新这台电脑上的 Zuse 以查看其存储。
+
+# Context: Settings, General: switch that covers sensitive text on screen.
+native-hide_sensitive_text = 隐藏敏感文本
+
+# Context: Settings, General: under that switch.
+native-hide_sensitive_text_detail = 在共享或录制屏幕时遮住密钥、密码、邮箱和 IP 地址以及金额。复制和发送仍使用真实文本。
+
+# Context: tooltip of the button in the window's corner while that switch is on. It turns the switch off.
+native-show_sensitive_text = 显示敏感文本
 
 native-keep_awake_group = 睡眠
 

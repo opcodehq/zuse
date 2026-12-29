@@ -12,6 +12,7 @@ use gpui::{
     Context, Entity, EventEmitter, Render, SharedString, Subscription, Task, Window, div,
     prelude::*, px,
 };
+use zuse_viewport::privacy::SensitiveText;
 
 const LIMIT: usize = 256_000;
 
@@ -154,11 +155,11 @@ impl Render for HtmlVisual {
             );
         } else {
             view = view.child(
-                div().text_color(text).child(
+                div().text_color(text).child(SensitiveText::new(
                     self.error
                         .clone()
                         .unwrap_or_else(|| "Loading visualization…".into()),
-                ),
+                )),
             );
         }
         if self.error.is_some() {
