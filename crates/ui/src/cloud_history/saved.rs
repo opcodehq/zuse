@@ -287,6 +287,7 @@ impl Render for Saved {
             .text_color(theme.text)
             .font_family(theme.font_sans.clone())
             .text_size(crate::typography::text_base())
+            .map(|v| crate::sensitive_text::with_eye_row(v, cx))
             .when_some(self.history.clone(), |v, h| v.child(h))
             .when_some(self.cached.clone(), |v, cached| {
                 v.child(

@@ -1857,6 +1857,7 @@
     "native-hide_sensitive_text": "e1c47b86d3d0f40b57c1efcbc6ef352ae564a28538a072977029f1bf5eb49b5c",
     "native-hide_sensitive_text_detail": "736f4da56dea41e7c530c30edad5e42ab030726cac456848884dea2544d9377c",
     "native-show_sensitive_text": "0d28809f284cfff2fecc3817bbba89733c68d668f6b277c20a12def59e5f1227",
+    "native-window_covered": "0c883606376f00c6fd702263208e312af5f06f8a860ad70eabb5797ed09d7faa",
     "native-keep_awake_group": "d466bcf52eb6921b1e747e51bf2cc1441926455ba146ecc477bed1574e44f9c0",
     "native-keep_awake": "c0415bf215c7a75dcee72245d47d250528692f844c84b6e0dc8a9fcc7aa10c5a",
     "native-keep_awake_detail": "5c62ececfa6a898f3bb2abb41081dba783d72951e83901e60e1cd5c0b46ef966",

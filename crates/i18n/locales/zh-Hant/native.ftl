@@ -1472,6 +1472,9 @@ native-hide_sensitive_text_detail = 在分享或錄製螢幕時遮住金鑰、�
 # Context: tooltip of the button in the window's corner while that switch is on. It turns the switch off.
 native-show_sensitive_text = 顯示敏感文字
 
+# Context: in the middle of a window that is covered as a whole while that switch is on, above the button that turns the switch off.
+native-window_covered = 隱藏敏感文字期間，此視窗會被遮住。
+
 native-keep_awake_group = 睡眠
 
 native-keep_awake = 讓這台電腦保持喚醒

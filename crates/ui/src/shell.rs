@@ -16916,7 +16916,7 @@ fn header_icon_button_with(
     header_icon_button_base(id, glyph, on_click).tip(label)
 }
 
-fn header_icon_button_base(
+pub(crate) fn header_icon_button_base(
     id: &'static str,
     glyph: impl IntoElement,
     on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,

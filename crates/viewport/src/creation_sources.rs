@@ -524,7 +524,7 @@ impl Render for SourcePicker {
                         .min_w_0()
                         .max_w(px(200.))
                         .truncate()
-                        .child(label),
+                        .child(SensitiveText::new(label)),
                 )
                 .child(
                     div()

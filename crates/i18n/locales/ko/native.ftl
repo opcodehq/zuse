@@ -1472,6 +1472,9 @@ native-hide_sensitive_text_detail = 화면을 공유하거나 녹화하는 동�
 # Context: tooltip of the button in the window's corner while that switch is on. It turns the switch off.
 native-show_sensitive_text = 민감한 텍스트 표시
 
+# Context: in the middle of a window that is covered as a whole while that switch is on, above the button that turns the switch off.
+native-window_covered = 민감한 텍스트를 숨기는 동안 이 창은 가려집니다.
+
 native-keep_awake_group = 절전
 
 native-keep_awake = 이 컴퓨터를 절전 모드로 전환하지 않기

@@ -9,7 +9,7 @@ real text. The web client and the phone apps don't have it yet.
 | --- | --- |
 | Finds sensitive text | `crates/sensitive`, which has no dependencies |
 | The on/off value and the blocks | `crates/viewport/src/privacy.rs` |
-| The saved choice | `crates/ui/src/sensitive_text.rs` |
+| The saved choice, the closed eye and the window cover | `crates/ui/src/sensitive_text.rs` |
 
 ## Show new text
 
@@ -31,6 +31,11 @@ projects, branches and computers need nothing.
 - A view that paints its own lines asks `privacy::hidden_in` what to hide, makes
   that part of the text invisible with `privacy::clear` and paints
   `privacy::cover` over it.
+- A new kind of window shows `sensitive_text::eye`, so people can turn hiding off
+  there too.
+- The older shared view (`WorkspaceView`) hides nothing by itself. The desktop
+  window that hosts it goes through `sensitive_text::cover_window`, which covers
+  all of it.
 
 The real text is still laid out under the blocks, so nothing moves when they
 appear.
