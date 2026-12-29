@@ -150,7 +150,8 @@ fn it_measures_only_while_it_is_on_screen(cx: &mut TestAppContext) {
         page(&window, cx, |page, _| page.running.ready().is_some())
     });
     page(&window, cx, |page, _| {
-        assert_eq!(page.charts.cpu("agent:c").peak, 90.0);
+        // 90% of one processor, in a chart that is at least one processor high.
+        assert_eq!(page.charts.cpu("agent:c")[0].1[0].high, 0.9);
         assert_eq!(page.errors[0].message, "Overloaded");
         assert_eq!(page.running.ready().unwrap().items[2].kind, Kind::Other);
     });
@@ -253,6 +254,8 @@ fn a_collector_is_set_and_tried_as_typed(cx: &mut TestAppContext) {
     cx.run_until_parked();
     collector.update(cx, |collector, cx| {
         assert!(collector.unsaved(cx));
+        // The page asks how sending goes now and then. That is not in the way.
+        collector.refresh(cx);
         collector.test(cx);
     });
     until(cx, "the test's answer", |cx| {

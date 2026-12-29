@@ -13,8 +13,15 @@ pub(crate) struct Collector {
     pub(super) fields: Option<Fields>,
     /// How the last test or save went.
     pub(super) outcome: Option<Result<String, String>>,
-    testing: bool,
-    busy: Option<Task<()>>,
+    busy: Option<(Call, Task<()>)>,
+}
+
+/// What the engine is asked. A refresh gives way to what someone does.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Call {
+    Refresh,
+    Save,
+    Test,
 }
 
 pub(super) struct Fields {
@@ -41,7 +48,6 @@ impl Collector {
             settings: None,
             fields: None,
             outcome: None,
-            testing: false,
             busy: None,
         };
         this.refresh(cx);
@@ -52,6 +58,7 @@ impl Collector {
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         if self.busy.is_none() {
             self.call(
+                Call::Refresh,
                 methods::GET_TELEMETRY_SETTINGS,
                 serde_json::json!({}),
                 cx,
@@ -64,6 +71,7 @@ impl Collector {
 
     fn call<T: serde::de::DeserializeOwned + 'static>(
         &mut self,
+        call: Call,
         method: &'static str,
         params: serde_json::Value,
         cx: &mut Context<Self>,
@@ -74,7 +82,7 @@ impl Collector {
             cx.notify();
             return;
         };
-        self.busy = Some(cx.spawn(async move |this, cx| {
+        let task = cx.spawn(async move |this, cx| {
             let reply = engine.client().call_as(method, params).await;
             this.update(cx, |this, cx| {
                 this.busy = None;
@@ -82,7 +90,8 @@ impl Collector {
                 cx.notify();
             })
             .ok();
-        }));
+        });
+        self.busy = Some((call, task));
         cx.notify();
     }
 
@@ -112,6 +121,7 @@ impl Collector {
         self.outcome = None;
         let params = serde_json::to_value(change).unwrap_or_default();
         self.call(
+            Call::Save,
             methods::SET_TELEMETRY_SETTINGS,
             params,
             cx,
@@ -155,18 +165,18 @@ impl Collector {
     }
 
     pub(super) fn test(&mut self, cx: &mut Context<Self>) {
-        let Some(change) = self.typed(true, cx).filter(|_| self.busy.is_none()) else {
+        let free = matches!(self.busy, None | Some((Call::Refresh, _)));
+        let Some(change) = self.typed(true, cx).filter(|_| free) else {
             return;
         };
         self.outcome = None;
-        self.testing = true;
         let params = serde_json::to_value(change).unwrap_or_default();
         self.call(
+            Call::Test,
             methods::TEST_TELEMETRY,
             params,
             cx,
             |this, reply: Result<Tested, _>, cx| {
-                this.testing = false;
                 this.outcome = Some(match reply {
                     Ok(Tested { problem: None }) => Ok(tr(cx, export::tested)),
                     Ok(Tested {
@@ -299,7 +309,8 @@ impl Collector {
 
     /// To try the address before it is saved.
     fn render_actions(&self, theme: &Theme, cx: &mut Context<Self>) -> gpui::Div {
-        let test = if self.testing {
+        let testing = matches!(self.busy, Some((Call::Test, _)));
+        let test = if testing {
             export::testing
         } else {
             export::test
@@ -308,7 +319,7 @@ impl Collector {
             .id("diagnostics-export-test")
             .tab_index(0)
             .role(gpui::Role::Button)
-            .when(self.testing, |el| el.opacity(0.5))
+            .when(testing, |el| el.opacity(0.5))
             .on_click(cx.listener(|this, _, _, cx| this.test(cx)));
         let save = self.unsaved(cx).then(|| {
             widgets::text_action(theme, ActionTone::Solid, tr(cx, export::save))
