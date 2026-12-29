@@ -56,12 +56,12 @@
       var path = Path()
       let columns = Int((rect.width / Look.dot).rounded(.up))
       let rows = Int((rect.height / Look.dot).rounded(.up))
+      let size = Look.dot / (axis == .horizontal ? rect.width : rect.height)
       for row in 0..<max(rows, 0) {
         for column in 0..<max(columns, 0) {
           let place =
-            axis == .horizontal
-            ? (CGFloat(column) + 0.5) / CGFloat(columns) : 1 - (CGFloat(row) + 0.5) / CGFloat(rows)
-          if density(place, axis == .horizontal ? columns : rows) > Look.pattern[row % 4 * 4 + column % 4] {
+            axis == .horizontal ? (CGFloat(column) + 0.5) * size : 1 - (CGFloat(row) + 0.5) * size
+          if density(place, size) > Look.pattern[row % 4 * 4 + column % 4] {
             path.addRect(
               CGRect(
                 x: rect.minX + CGFloat(column) * Look.dot, y: rect.minY + CGFloat(row) * Look.dot,
@@ -71,13 +71,14 @@
       }
       return path
     }
-    private func density(_ place: CGFloat, _ count: Int) -> CGFloat {
+    /// How likely a dot is at `place` of the whole, for one that takes `size` of it.
+    private func density(_ place: CGFloat, _ size: CGFloat) -> CGFloat {
       if fill.endless {
         let wave = max(0, sin(place * 15))
         return 0.12 + 0.62 * wave * wave * (0.5 + 0.5 * place)
       }
       // A dot the full part ends in is drawn too, so there is no gap.
-      guard place + 0.5 / CGFloat(count) > fill.done, place < fill.done + fill.next else { return 0 }
+      guard place + size / 2 > fill.done, place < fill.done + fill.next else { return 0 }
       return 0.92 - 0.8 * max(0, place - fill.done) / fill.next
     }
   }

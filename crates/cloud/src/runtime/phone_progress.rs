@@ -84,7 +84,7 @@ impl RuntimeControl {
             metadata["title"].as_str().map(str::to_owned)
         });
         let run = self.reported_run(row);
-        let steps = run.as_ref().map_or(&[][..], |run| &run.steps);
+        let steps = run.as_ref().map_or(&[][..], |run| &run.step_names);
         Some(ProgressChat {
             id: row["session_id"].as_str()?.to_owned(),
             state,
@@ -117,8 +117,8 @@ impl RuntimeControl {
     ) -> Result<bool, ApiError> {
         let fits = |run: &NamedRun| {
             run.run.agent.len() <= 256
-                && run.steps.len() <= STEPS
-                && run.steps.iter().all(|step| step.len() <= MAX_STEP * 4)
+                && run.step_names.len() <= STEPS
+                && run.step_names.iter().all(|step| step.len() <= MAX_STEP * 4)
         };
         if report.runs.len() > MAX_RUNS || !report.runs.values().all(fits) {
             return Err(ApiError::bad_request("cloud_run_progress_invalid"));

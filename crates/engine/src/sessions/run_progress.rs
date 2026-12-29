@@ -181,7 +181,7 @@ mod tests {
         assert_eq!((run.began, run.agent.as_str()), (5, "codex"));
         assert_eq!((run.done, run.steps, run.doing), (1, 2, Doing::Running));
         assert_eq!((run.files, run.added, run.removed), (2, 2, 2));
-        assert_eq!(now().steps, ["Read the code", "Fix the login"]);
+        assert_eq!(now().step_names, ["Read the code", "Fix the login"]);
 
         progress.begin("chat", 9);
         assert_eq!(now().run.began, 9);

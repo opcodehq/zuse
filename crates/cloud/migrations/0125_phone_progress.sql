@@ -69,13 +69,14 @@ FOR EACH ROW WHEN (
 ) EXECUTE FUNCTION zuse_rust_progress_turn();
 
 DO $grants$
-DECLARE schema_name text := current_schema(); app_role text; name text;
+DECLARE schema_name text := current_schema(); app_role text;
 BEGIN
     app_role := CASE schema_name WHEN 'zuse_staging' THEN 'zuse_cloud_staging' WHEN 'zuse_production' THEN 'zuse_cloud_production' END;
     IF app_role IS NULL OR NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname = app_role) THEN RETURN; END IF;
-    FOREACH name IN ARRAY ARRAY['zuse_rust_progress_phones', 'zuse_rust_progress_reports', 'zuse_rust_progress_runs', 'zuse_rust_progress_wakes'] LOOP
-        EXECUTE format('GRANT SELECT,INSERT,UPDATE,DELETE ON TABLE %I.%I TO %I', schema_name, name, app_role);
-    END LOOP;
+    EXECUTE format('GRANT SELECT,INSERT,UPDATE,DELETE ON TABLE %I.zuse_rust_progress_phones TO %I', schema_name, app_role);
+    EXECUTE format('GRANT SELECT,INSERT,UPDATE,DELETE ON TABLE %I.zuse_rust_progress_reports TO %I', schema_name, app_role);
+    EXECUTE format('GRANT SELECT,INSERT,UPDATE,DELETE ON TABLE %I.zuse_rust_progress_runs TO %I', schema_name, app_role);
+    EXECUTE format('GRANT SELECT,INSERT,UPDATE,DELETE ON TABLE %I.zuse_rust_progress_wakes TO %I', schema_name, app_role);
 END $grants$;
 
 CREATE INDEX IF NOT EXISTS zuse_rust_cloud_workspaces_starter

@@ -23,6 +23,9 @@ pub(super) struct Shown {
     pub(super) at: i64,
 }
 
+/// A chat, its state and since when, and its steps done of all.
+type Headline<'a> = (&'a str, ProgressState, i64, Option<(u32, u32)>);
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Told {
     id: String,
@@ -63,7 +66,7 @@ impl Shown {
     }
 
     /// What is worth telling at once: states and steps.
-    fn headlines(&self) -> Vec<(&str, ProgressState, i64, Option<(u32, u32)>)> {
+    fn headlines(&self) -> Vec<Headline<'_>> {
         let steps = |run: &Run| (run.done, run.steps);
         let told = self.chats.iter().flatten();
         told.map(|chat| {

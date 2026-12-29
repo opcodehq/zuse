@@ -217,9 +217,10 @@ internal class WidgetSheet(private val context: Context, private val canvas: Can
         dots.color = fill.color
         val columns = ceil(box.width() / DOT).toInt()
         val rows = ceil(box.height() / DOT).toInt()
+        val size = DOT / if (upwards) box.height() else box.width()
         for (row in 0 until rows) for (column in 0 until columns) {
-            val place = if (upwards) 1 - (row + .5f) / rows else (column + .5f) / columns
-            if (fill.density(place, 1f / if (upwards) rows else columns) <= (PATTERN[row % 4 * 4 + column % 4] + .5f) / 16) continue
+            val place = if (upwards) 1 - (row + .5f) * size else (column + .5f) * size
+            if (fill.density(place, size) <= (PATTERN[row % 4 * 4 + column % 4] + .5f) / 16) continue
             val x = box.left + column * DOT
             val y = box.top + row * DOT
             canvas.drawRect(x, y, x + DOT, y + DOT, dots)

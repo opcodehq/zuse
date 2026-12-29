@@ -276,7 +276,7 @@ fn dots(label: SharedString, value: SharedString, share: f32, color: u32) -> imp
     let clear = move |bounds: Bounds<Pixels>, window: &mut Window| {
         let mut font = window.text_style().font();
         font.weight = FontWeight::SEMIBOLD;
-        let mut width = |text: &SharedString, size: f32| {
+        let width = |text: &SharedString, size: f32| {
             let run = TextRun {
                 len: text.len(),
                 font: font.clone(),

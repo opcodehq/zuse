@@ -139,8 +139,8 @@ pub struct Run {
 pub struct NamedRun {
     #[serde(flatten)]
     pub run: Run,
-    /// At most [`STEPS`], around the one the agent is at.
-    pub steps: Vec<String>,
+    /// Of at most [`STEPS`], around the one the agent is at.
+    pub step_names: Vec<String>,
 }
 
 impl NamedRun {
@@ -162,7 +162,7 @@ impl NamedRun {
         self.run.done = count(done);
         self.run.first = count(first);
         let named = items.iter().skip(first).take(STEPS);
-        self.steps = named.map(|item| line(&item.text, MAX_STEP)).collect();
+        self.step_names = named.map(|item| line(&item.text, MAX_STEP)).collect();
     }
 }
 
@@ -529,15 +529,21 @@ mod tests {
             "Run the tests",
             "Open a pull request",
         ];
-        assert_eq!(run.steps, names);
+        assert_eq!(run.step_names, names);
+        // The names travel next to the number of steps.
+        let sent = serde_json::to_string(&run).unwrap();
+        assert_eq!(serde_json::from_str::<NamedRun>(&sent).unwrap(), run);
 
         let long: Vec<TodoItem> = (0..9)
             .map(|n| step(&n.to_string(), if n < 4 { Completed } else { Pending }))
             .collect();
         run.plan(&long);
-        assert_eq!((run.run.first, run.steps.join("")), (2, "23456".into()));
+        assert_eq!(
+            (run.run.first, run.step_names.join("")),
+            (2, "23456".into())
+        );
         run.plan(&long[..4]);
-        assert_eq!((run.run.first, run.steps.len()), (0, 4));
+        assert_eq!((run.run.first, run.step_names.len()), (0, 4));
         run.plan(&[]);
         assert_eq!(run, NamedRun::default());
     }
@@ -546,7 +552,7 @@ mod tests {
     fn words_are_cut_to_what_a_phone_shows() {
         let mut run = NamedRun::default();
         run.plan(&[step(&"long ".repeat(30), TodoStatus::Pending)]);
-        let texts = Texts::of(Some(&"字".repeat(200)), &run.steps);
+        let texts = Texts::of(Some(&"字".repeat(200)), &run.step_names);
         assert_eq!(texts.title.unwrap().chars().count(), MAX_TITLE);
         let step = texts.steps.unwrap();
         assert!(step.ends_with("long…") && step.chars().count() <= MAX_STEP);

@@ -178,7 +178,7 @@ impl Inner {
         let chats = progress.iter().enumerate().map(|(place, chat)| {
             // A phone lists the steps of its first chat only.
             let steps = chat.run.as_ref().filter(|_| place == 0);
-            let steps = steps.map_or(&[][..], |run| &run.steps);
+            let steps = steps.map_or(&[][..], |run| &run.step_names);
             let texts = Texts::of(chat.title.as_deref(), steps);
             let sealed: BTreeMap<String, Texts> = keys
                 .iter()
