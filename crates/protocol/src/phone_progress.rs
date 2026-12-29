@@ -101,9 +101,9 @@ impl From<&ToolCall> for Doing {
         match call {
             ToolCall::Exec { .. } => Self::Running,
             ToolCall::ReadFile { .. } => Self::Reading,
-            ToolCall::WriteFile { .. } | ToolCall::EditFile { .. } | ToolCall::ApplyPatch { .. } => {
-                Self::Editing
-            }
+            ToolCall::WriteFile { .. }
+            | ToolCall::EditFile { .. }
+            | ToolCall::ApplyPatch { .. } => Self::Editing,
             ToolCall::Search { .. } | ToolCall::Glob { .. } => Self::Searching,
             ToolCall::WebFetch { .. } | ToolCall::WebSearch { .. } => Self::Browsing,
             ToolCall::Todo { .. } | ToolCall::Mcp { .. } | ToolCall::Unknown { .. } => {
@@ -524,7 +524,11 @@ mod tests {
             step("Find the slow query", Completed),
         ]);
         assert_eq!((run.run.done, run.run.steps, run.run.first), (1, 3, 0));
-        let names = ["Find the slow query", "Run the tests", "Open a pull request"];
+        let names = [
+            "Find the slow query",
+            "Run the tests",
+            "Open a pull request",
+        ];
         assert_eq!(run.steps, names);
 
         let long: Vec<TodoItem> = (0..9)

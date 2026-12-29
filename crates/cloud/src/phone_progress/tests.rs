@@ -381,7 +381,10 @@ async fn cloud_chats_are_followed_by_their_turns() {
     let chats = f.follow("ada", "one").await["chats"].clone();
     let mine = chats.as_array().unwrap().iter().find(|c| c["id"] == "mine");
     let mine = mine.unwrap();
-    assert_eq!((&mine["run"]["done"], &mine["run"]["steps"]), (&json!(1), &json!(2)));
+    assert_eq!(
+        (&mine["run"]["done"], &mine["run"]["steps"]),
+        (&json!(1), &json!(2))
+    );
     assert_eq!(mine["steps"], "Read the code\nRun the tests");
     let team = chats.as_array().unwrap().iter().find(|c| c["id"] == "team");
     assert_eq!(team.unwrap().get("run"), None);

@@ -314,10 +314,8 @@ fn dots(label: SharedString, value: SharedString, share: f32, color: u32) -> imp
                             left + px(column as f32 * DOT),
                             bounds.top() + px(row as f32 * DOT),
                         );
-                        window.paint_quad(fill(
-                            Bounds::new(at, size(px(DOT), px(DOT))),
-                            rgb(color),
-                        ));
+                        window
+                            .paint_quad(fill(Bounds::new(at, size(px(DOT), px(DOT))), rgb(color)));
                     }
                 }
             }

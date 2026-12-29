@@ -66,8 +66,15 @@ impl Shown {
     fn headlines(&self) -> Vec<(&str, ProgressState, i64, Option<(u32, u32)>)> {
         let steps = |run: &Run| (run.done, run.steps);
         let told = self.chats.iter().flatten();
-        told.map(|chat| (chat.id.as_str(), chat.state, chat.since, chat.run.as_ref().map(steps)))
-            .collect()
+        told.map(|chat| {
+            (
+                chat.id.as_str(),
+                chat.state,
+                chat.since,
+                chat.run.as_ref().map(steps),
+            )
+        })
+        .collect()
     }
 }
 
@@ -124,7 +131,12 @@ pub(super) fn plan(shown: &Shown, picture: Picture, now: i64) -> Next {
     let counts = |shown: &Shown| (shown.chats.is_some(), shown.working, shown.waiting);
     let news = counts(&after) != counts(shown) || after.headlines() != shown.headlines();
     if !news {
-        let due = shown.at + if after == *shown { REFRESH_MS } else { DETAILS_MS };
+        let due = shown.at
+            + if after == *shown {
+                REFRESH_MS
+            } else {
+                DETAILS_MS
+            };
         if now < due {
             return Next::At(due);
         }
@@ -230,19 +242,19 @@ mod tests {
     #[test]
     fn nothing_buzzes_twice_late_or_for_a_phone_that_just_joined() {
         let waiting = [("a", Waiting, NOW), ("b", Working, NOW)];
-        let push = push(&told(&waiting), picture(&[("a", Waiting, NOW)]), NOW);
-        assert_eq!(push.buzz, None);
+        let again = push(&told(&waiting), picture(&[("a", Waiting, NOW)]), NOW);
+        assert_eq!(again.buzz, None);
         let joined = push(&Shown::default(), picture(&waiting), NOW);
         assert_eq!(joined.buzz, None);
         let late = [("a", Done, NOW - FRESH_MS), ("b", Working, NOW)];
-        let push = push(&told(&[("b", Working, NOW)]), picture(&late), NOW);
-        assert!(push.news && push.buzz.is_none());
+        let old = push(&told(&[("b", Working, NOW)]), picture(&late), NOW);
+        assert!(old.news && old.buzz.is_none());
     }
 
     #[test]
     fn a_lost_computer_ends_without_a_result() {
-        let push = push(&told(&[("a", Working, NOW)]), picture(&[]), NOW);
-        assert_eq!((push.step, push.buzz), (Step::End, None));
-        assert!(push.picture.chats.is_empty());
+        let end = push(&told(&[("a", Working, NOW)]), picture(&[]), NOW);
+        assert_eq!((end.step, end.buzz), (Step::End, None));
+        assert!(end.picture.chats.is_empty());
     }
 }

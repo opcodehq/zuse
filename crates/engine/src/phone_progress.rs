@@ -164,7 +164,8 @@ impl Inner {
                 })
             })
             .collect();
-        progress.sort_by(|a, b| order(a.state, a.since, &a.id).cmp(&order(b.state, b.since, &b.id)));
+        progress
+            .sort_by(|a, b| order(a.state, a.since, &a.id).cmp(&order(b.state, b.since, &b.id)));
         progress.truncate(MAX_CHATS);
         progress
     }

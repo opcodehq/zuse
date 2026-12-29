@@ -85,8 +85,7 @@ impl RunProgress {
                 };
                 touched.changed.insert(file);
                 let files = saturating(touched.changed.len() as u64);
-                let (added, removed) =
-                    stat.map_or((0, 0), |stat| (stat.additions, stat.deletions));
+                let (added, removed) = stat.map_or((0, 0), |stat| (stat.additions, stat.deletions));
                 self.change(chat, |run| {
                     run.run.files = files;
                     run.run.added = run.run.added.saturating_add(saturating(added));
