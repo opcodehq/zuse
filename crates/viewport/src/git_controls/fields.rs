@@ -142,6 +142,23 @@ impl GitControls {
             .hover(move |button| button.bg(fill.opacity(0.88)))
     }
 
+    /// The filled button once its form can be sent; until then a dim one that
+    /// does nothing.
+    pub(super) fn submit_button(
+        &self,
+        id: &'static str,
+        text: String,
+        ready: bool,
+        submit: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        if !ready {
+            return self.button(id, text).opacity(0.45);
+        }
+        self.primary_button(id, text)
+            .on_click(cx.listener(move |this, _, _, cx| submit(this, cx)))
+    }
+
     pub(super) fn quiet_button(&self, id: impl Into<ElementId>, text: String) -> Stateful<Div> {
         let (hover, ink) = (self.colors.text.opacity(0.07), self.colors.text);
         self.button(id, text)

@@ -29,15 +29,16 @@ impl GitControls {
             0 => tr(cx, msg::projects::diff_pane_commit),
             count => tr(cx, |l| text::git_commit_files_plural(l, count)),
         };
-        let commit = if ready {
-            self.primary_button("git-commit", label)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    let message = this.message.read(cx).value().to_string();
-                    this.send(Some(GitOperation::Commit { message }), cx);
-                }))
-        } else {
-            self.button("git-commit", label).opacity(0.45)
-        };
+        let commit = self.submit_button(
+            "git-commit",
+            label,
+            ready,
+            |this, cx| {
+                let message = this.message.read(cx).value().to_string();
+                this.send(Some(GitOperation::Commit { message }), cx);
+            },
+            cx,
+        );
         self.card(self.message.focus_handle(cx).is_focused(window))
             .child(self.stage_all(total, cx))
             .child(

@@ -10,3 +10,4 @@
 ### Fixed
 
 - Branch changes no longer include other people's work when your local copy of the base branch is out of date. On the base branch itself, they show what isn't pushed yet.
+- On the web, an open menu keeps its highlighted row when its contents refresh, so Enter still chooses it.

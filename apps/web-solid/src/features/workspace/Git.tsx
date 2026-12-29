@@ -156,6 +156,7 @@ export function GitPanel(props: { target: Target }) {
   // The card below has the filled button while there is work to commit.
   const stepVariant = () => (form() === "pr" || snapshot()?.files.length ? "default" : "primary");
   const failure = () => notice() ?? git().error ?? git().fetchError;
+  const canCreate = () => pr().title.trim().length > 0 && !busy();
   const canCommit = () => stagedPaths().length > 0 && message().trim().length > 0 && !busy();
 
   const menuItems = () => {
@@ -261,7 +262,7 @@ export function GitPanel(props: { target: Target }) {
                   onSubmit={(e) => {
                     e.preventDefault();
                     const value = pr();
-                    send(
+                    if (canCreate()) send(
                       { action: "createPullRequest", title: value.title, body: value.body, base: value.base.trim(), baseRepository: value.repository.trim() || null, draft: value.draft },
                       "Creating",
                     );
@@ -294,7 +295,7 @@ export function GitPanel(props: { target: Target }) {
                       <span>Draft</span>
                     </label>
                     <Button size="sm" variant="ghost" disabled={busy()} onClick={() => (prWriter.stop(), setForm(null))}>Cancel</Button>
-                    <Button size="sm" variant="primary" type="submit" disabled={busy() || !s().complete}>{pending()?.label === "Creating" ? "Creating…" : t("native-git_create", "Create")}</Button>
+                    <Button size="sm" variant={canCreate() ? "primary" : "default"} type="submit" disabled={!canCreate() || !s().complete}>{pending()?.label === "Creating" ? "Creating…" : t("native-git_create", "Create")}</Button>
                   </div>
                 </form>
               </Show>

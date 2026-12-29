@@ -144,8 +144,12 @@ impl GitControls {
         } else {
             tr(cx, msg::native::git_create)
         };
-        self.primary_button("git-create-pr-submit", label)
-            .on_click(cx.listener(|this, _, _, cx| {
+        let ready = !self.pr_title.read(cx).value().trim().is_empty();
+        self.submit_button(
+            "git-create-pr-submit",
+            label,
+            ready,
+            |this, cx| {
                 let (title, body, base, repository, draft) = this.pr_draft(cx);
                 let (base, repository) = (base.trim().to_owned(), repository.trim().to_owned());
                 let operation = GitOperation::CreatePullRequest {
@@ -156,6 +160,8 @@ impl GitControls {
                     draft,
                 };
                 this.send(Some(operation), cx);
-            }))
+            },
+            cx,
+        )
     }
 }
