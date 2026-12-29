@@ -11,7 +11,7 @@ const repo = fileURLToPath(new URL("../..", import.meta.url));
 const mcpViewPage = () => readFileSync(`${repo}/crates/mcp-apps/src/shell.html`, "utf8");
 const mcpView: Plugin = {
   name: "mcp-view",
-  configureServer: server => void server.middlewares.use("/mcp-view.html", (_, response) => void response.setHeader("content-type", "text/html").end(mcpViewPage())),
+  configureServer: server => void server.middlewares.use(`${server.config.base}mcp-view.html`, (_, response) => void response.setHeader("content-type", "text/html").end(mcpViewPage())),
   generateBundle() {
     this.emitFile({ type: "asset", fileName: "mcp-view.html", source: mcpViewPage() });
   },

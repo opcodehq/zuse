@@ -4,7 +4,6 @@ import { createEffect, createSignal, onCleanup, onSettled, Show, untrack } from 
 import type { MessagePart } from "@/core/protocol";
 import { rpc } from "@/core/connection";
 import { state } from "@/core/store";
-import type { Subscription } from "@/core/rpc";
 import { resolvedTheme } from "@/shell/theme";
 import { Icon } from "@/ui/Icon";
 import { Button, IconButton } from "@/ui/primitives";
@@ -68,17 +67,16 @@ export function McpApp(props: { chatId: string; part: Extract<MessagePart, { kin
 
   createEffect(() => loaded() && !failed() && connected() && state.epoch, open => {
     if (open === false) return;
-    let subscription: Subscription | undefined = watchView(chatId, id, {
+    const subscription = watchView(chatId, id, {
       // A reconnect sends the same view again: the page that runs stays.
       onView: next => { if (!untrack(view)) setView(next); },
       onLive: setLive,
       onEnd: () => {
-        subscription = undefined;
         setLive(false);
         if (rpc.connected && !untrack(view)) setFailed(true);
       },
     });
-    return () => subscription?.cancel();
+    return () => subscription.cancel();
   });
 
   const giveUp = () => {
@@ -159,7 +157,7 @@ export function McpApp(props: { chatId: string; part: Extract<MessagePart, { kin
             <IconButton size="sm" icon={mode() === "fullscreen" ? "collapse-arrows" : "expand-arrows"} iconSize={13} label={mode() === "fullscreen" ? "Exit full screen" : "Full screen"} disabled={!started()} onClick={() => show(mode() === "fullscreen" ? "inline" : "fullscreen")} />
           </Show>
         </div>
-        <Show when={!failed()} fallback={<PlainResult tool={props.tool} onRetry={() => setFailed(false)} />}>
+        <Show when={!failed()} fallback={<PlainResult tool={props.tool} onRetry={() => { setFailed(false); setLoaded(true); }} />}>
           <div class="mcp-app-stage" data-border={view()?.border === false ? undefined : "true"} style={{ height: `${height()}px` }}>
             <Show when={view()}>{value => <Frame view={value()} />}</Show>
             <Show when={!started()}>

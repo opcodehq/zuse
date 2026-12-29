@@ -55,7 +55,7 @@ The engine takes only the part's id, so a caller can't name a server. `act` then
 
 - Tools the server keeps for the model, and tools that aren't the server's, are refused.
 - In plan mode only tools marked `readOnlyHint` run.
-- Any other tool needs a yes, at every access level. "Always allow here" lasts until the page is unloaded. It isn't offered for tools marked `destructiveHint`.
+- Any other tool needs a yes, at every access level. "Always allow here" lasts until the page is unloaded. It isn't offered for tools marked `destructiveHint`. The standard says to assume that mark when a tool has none, but Claude Code reports "not destructive" the same way as no mark, so the choice would then be gone for every tool there. The first call always asks.
 - The person's own rules for the agent apply on top. A tool they always want to be asked about asks each time, whatever they allowed here. Claude Code applies its rules itself; for Codex, the driver reads `approval_mode` from its settings.
 
 Links, messages, files and full screen need a recent click on the page. The first three also need a yes, which shows exactly what will happen. After a no, nothing is asked for six seconds, and then only after a new click.

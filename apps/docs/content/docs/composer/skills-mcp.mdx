@@ -64,10 +64,10 @@ Some MCP servers send an interactive view with a tool's result, such as a map, a
 
 - The button in the view's corner opens it in full screen. Press `Esc` to go back.
 - The view follows Zuse's light or dark theme if its server supports that.
-- **Not live** means the agent has gone to sleep, about five minutes after you last opened or used the view. You still see the last result. Send a message to wake the agent, and the view works again.
+- **Not live** means the agent has gone to sleep, about five minutes after you last opened or used the view, or that the connection to its computer is lost. You still see the last result. Send a message to wake the agent, and the view works again. After a lost connection it works again by itself.
 - If a view can't load, you see the tool's normal result.
 
-A view is code from the server, so it runs in a sandbox. It can't read your files, your other chats or your sign-in, and it only reaches the web addresses its server lists. It can use tools from its own server. Zuse asks you before it:
+A view is code from the server, so it runs in a sandbox. It can't read your files, your other chats or your sign-in, and it only loads from and sends to the web addresses its server lists. One exception: in Chrome and similar browsers, a view can still send a small network packet to a server that isn't listed, which shows that server your IP address. It can use tools from its own server. Zuse asks you before it:
 
 - runs a tool that isn't marked as read-only, even with full access
 - sends a message to the chat

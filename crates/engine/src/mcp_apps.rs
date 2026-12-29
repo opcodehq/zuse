@@ -74,6 +74,8 @@ impl Store {
     fn remove(&self, id: &str) {
         if let Ok(path) = self.path(id) {
             let _ = std::fs::remove_file(path);
+            // Goes with its last view.
+            let _ = std::fs::remove_dir(&self.0);
         }
     }
 
@@ -111,7 +113,8 @@ impl Store {
 }
 
 type Page = (String, Tool, Value, Resource);
-/// Hands an event to the run it belongs to. False when the run is over.
+/// Hands an event to the run it belongs to. False when the run is over or its
+/// chat was deleted.
 type Publish = Arc<dyn Fn(AgentEvent) -> bool + Send + Sync>;
 
 /// The views of one run's tools while the tools run.
@@ -290,6 +293,7 @@ pub(crate) async fn act(
 ) -> Result<Reply, McpError> {
     let run = async {
         let session = &live.session;
+        session.view_used();
         match action {
             Action::Read { uri } => session.read(server, &uri).await.map(Reply::Result),
             Action::Call { tool, arguments } => {

@@ -21,7 +21,7 @@ impl Domains {
     pub(crate) fn from_meta(csp: &Value) -> Self {
         let read = |key: &str| {
             let declared = csp[key].as_array().into_iter().flatten();
-            public_origins(declared.filter_map(Value::as_str))
+            public_origins(declared.filter_map(Value::as_str), MAX_DOMAINS)
         };
         Self {
             connect: read("connectDomains"),
@@ -33,7 +33,8 @@ impl Domains {
 
     /// The same origins, checked again.
     pub(crate) fn checked(&self) -> Self {
-        let read = |origins: &[String]| public_origins(origins.iter().map(String::as_str));
+        let read =
+            |origins: &[String]| public_origins(origins.iter().map(String::as_str), MAX_DOMAINS);
         Self {
             connect: read(&self.connect),
             resource: read(&self.resource),
@@ -88,10 +89,10 @@ impl Domains {
     }
 }
 
-fn public_origins<'a>(declared: impl Iterator<Item = &'a str>) -> Vec<String> {
+fn public_origins<'a>(declared: impl Iterator<Item = &'a str>, most: usize) -> Vec<String> {
     let mut origins: Vec<String> = Vec::new();
     for origin in declared.filter_map(public_origin) {
-        if origins.len() < MAX_DOMAINS && !origins.contains(&origin) {
+        if origins.len() < most && !origins.contains(&origin) {
             origins.push(origin);
         }
     }
@@ -154,7 +155,8 @@ pub fn shell_headers(query: &str) -> [(&'static str, String); 2] {
     let mut embedder = "require-corp";
     for (key, value) in url::form_urlencoded::parse(query.as_bytes()) {
         match key.as_ref() {
-            "allow" => allowed = public_origins(value.split(',')),
+            // All three kinds of address in one list.
+            "allow" => allowed = public_origins(value.split(','), 3 * MAX_DOMAINS),
             "embedder" if value == "credentialless" => embedder = "credentialless",
             _ => {}
         }

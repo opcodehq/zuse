@@ -14,7 +14,7 @@ use axum::{
     },
     routing::{get, post},
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::{convert::Infallible, sync::Arc};
 use tokio::sync::{Mutex, mpsc};
 
@@ -44,8 +44,26 @@ new EventSource("events").onmessage = (event) => {
 
 pub(super) struct Host {
     pub url: String,
-    to_shell: mpsc::UnboundedSender<String>,
+    pub shell: Shell,
     server: tokio::task::AbortHandle,
+}
+
+/// The way to one page's shell. What is sent after the page is gone is lost.
+#[derive(Clone)]
+pub(super) struct Shell(mpsc::UnboundedSender<String>);
+
+impl Shell {
+    pub fn send(&self, message: &Value) {
+        let _ = self.0.send(message.to_string());
+    }
+
+    /// Answer the request the page sent as `id`.
+    pub fn reply(&self, id: u64, reply: Result<Value, String>) {
+        self.send(&match reply {
+            Ok(reply) => json!({ "type": "reply", "id": id, "reply": reply }),
+            Err(error) => json!({ "type": "reply", "id": id, "error": error }),
+        });
+    }
 }
 
 impl Drop for Host {
@@ -98,13 +116,9 @@ impl Host {
         });
         Ok(Self {
             url: format!("{origin}/{secret}/"),
-            to_shell,
+            shell: Shell(to_shell),
             server: server.abort_handle(),
         })
-    }
-
-    pub fn send(&self, message: &Value) {
-        let _ = self.to_shell.send(message.to_string());
     }
 }
 
@@ -151,7 +165,6 @@ async fn message(State(served): State<Served>, headers: HeaderMap, body: String)
 mod tests {
     use super::*;
     use futures::StreamExt as _;
-    use serde_json::json;
 
     #[tokio::test]
     async fn carries_messages_both_ways_for_its_own_page_only() {
@@ -183,7 +196,7 @@ mod tests {
             "(response-origin);webrtc=allow"
         );
 
-        host.send(&json!({ "type": "close" }));
+        host.shell.send(&json!({ "type": "close" }));
         let events = client.get(format!("{}events", host.url));
         let mut events = events.send().await.unwrap().bytes_stream();
         let event = events.next().await.unwrap().unwrap();

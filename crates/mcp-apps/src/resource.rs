@@ -29,7 +29,8 @@ impl Resource {
         let html = match (&content["text"], &content["blob"]) {
             (Value::String(html), _) => html.clone(),
             (_, Value::String(blob)) => {
-                if blob.len() / 4 * 3 > MAX_HTML_BYTES {
+                // Up to two of these bytes are padding.
+                if blob.len() / 4 * 3 > MAX_HTML_BYTES + 2 {
                     return Err(Error::TooLarge);
                 }
                 decode_base64(blob)

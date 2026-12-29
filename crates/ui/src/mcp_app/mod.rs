@@ -19,7 +19,7 @@ use gpui::{
     AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Render, SharedString,
     Subscription, Task, Window, div, prelude::*, px,
 };
-use host::Host;
+use host::{Host, Shell};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -43,6 +43,8 @@ pub struct Part {
     pub server: SharedString,
     /// The lines of the tool's plain result, for a view that can't be shown.
     pub output: Vec<SharedString>,
+    /// How many more lines the result has.
+    pub truncated_by: usize,
     /// Where the whole result is kept when the chat doesn't hold it.
     pub output_ref: Option<SharedString>,
 }
@@ -136,7 +138,7 @@ pub(crate) struct McpApp {
     /// What had the keyboard before the view filled the window.
     focused_before: Option<FocusHandle>,
     /// The shell's request for the message now with the composer.
-    sending: Option<u64>,
+    sending: Option<(Shell, u64)>,
     _watch: Subscription,
 }
 
@@ -229,7 +231,7 @@ impl McpApp {
             let mut text = String::new();
             if let Ok(mut frames) = engine
                 .client()
-                .subscribe(methods::OPEN_MCP_APP, params)
+                .subscribe_scoped(methods::OPEN_MCP_APP, params)
                 .await
             {
                 while let Some(frame) = frames.recv().await {
@@ -315,7 +317,7 @@ impl McpApp {
     /// of it. It starts again from its last result.
     pub fn close(&mut self, cx: &mut Context<Self>) {
         if let Some(page) = self.page.as_ref().filter(|_| self.started) {
-            page.host.send(&json!({ "type": "close" }));
+            page.host.shell.send(&json!({ "type": "close" }));
             // Nothing else holds the view now, and its page may still call.
             let view = cx.entity();
             cx.spawn(async move |_, cx| {
@@ -328,26 +330,21 @@ impl McpApp {
 
     /// Whether the message of [`McpAppEvent::Send`] went out.
     pub fn message_sent(&mut self, sent: bool) {
-        if let Some(id) = self.sending.take() {
+        if let Some((shell, id)) = self.sending.take() {
             let reply = if sent {
                 Ok(json!({}))
             } else {
                 Err("The message wasn't sent.".to_owned())
             };
-            self.reply(id, reply);
-        }
-    }
-
-    fn reply(&self, id: u64, reply: Result<Value, String>) {
-        if let Some(page) = &self.page {
-            page.host.send(&match reply {
-                Ok(reply) => json!({ "type": "reply", "id": id, "reply": reply }),
-                Err(error) => json!({ "type": "reply", "id": id, "error": error }),
-            });
+            shell.reply(id, reply);
         }
     }
 
     fn heard(&mut self, message: FromShell, cx: &mut Context<Self>) {
+        // An answer goes to the page that asked, not to one that replaced it.
+        let Some(shell) = self.page.as_ref().map(|page| page.host.shell.clone()) else {
+            return;
+        };
         match message {
             FromShell::Ready => self.open(cx),
             FromShell::Started => {
@@ -380,11 +377,13 @@ impl McpApp {
                 tool,
                 arguments,
                 consent,
-            } => self.act(id, Action::Call { tool, arguments }, consent, cx),
-            FromShell::Read { id, uri, consent } => self.act(id, Action::Read { uri }, consent, cx),
+            } => self.act(shell, id, Action::Call { tool, arguments }, consent, cx),
+            FromShell::Read { id, uri, consent } => {
+                self.act(shell, id, Action::Read { uri }, consent, cx)
+            }
             FromShell::Message { id, text } => {
                 self.message_sent(false);
-                self.sending = Some(id);
+                self.sending = Some((shell, id));
                 cx.emit(McpAppEvent::Send(text));
             }
             FromShell::File {
@@ -392,7 +391,7 @@ impl McpApp {
                 name,
                 encoded,
                 data,
-            } => self.save(id, name, encoded, data, cx),
+            } => self.save(shell, id, name, encoded, data, cx),
         }
     }
 
@@ -423,13 +422,13 @@ impl McpApp {
         if let Value::Object(rest) = rest {
             open.extend(rest);
         }
-        page.host.send(&Value::Object(open));
+        page.host.shell.send(&Value::Object(open));
     }
 
     /// Run what the page asked of its server.
-    fn act(&self, id: u64, action: Action, consent: Consent, cx: &mut Context<Self>) {
+    fn act(&self, shell: Shell, id: u64, action: Action, consent: Consent, cx: &mut Context<Self>) {
         let Some(engine) = self.engine.clone() else {
-            return self.reply(id, Err("Not connected.".into()));
+            return shell.reply(id, Err("Not connected.".into()));
         };
         let request = Request {
             chat_id: self.chat_id.clone(),
@@ -438,7 +437,7 @@ impl McpApp {
             action,
             consent,
         };
-        cx.spawn(async move |this, cx| {
+        cx.spawn(async move |_, _| {
             let params = serde_json::to_value(&request).unwrap_or_default();
             let called = engine
                 .client()
@@ -447,16 +446,24 @@ impl McpApp {
                 Ok(reply) => serde_json::to_value(reply).map_err(|error| error.to_string()),
                 Err(error) => Err(error.to_string()),
             };
-            let _ = this.update(cx, |this, _| this.reply(id, reply));
+            shell.reply(id, reply);
         })
         .detach();
     }
 
     /// Ask where the file goes and write it there.
-    fn save(&self, id: u64, name: String, encoded: bool, data: String, cx: &mut Context<Self>) {
+    fn save(
+        &self,
+        shell: Shell,
+        id: u64,
+        name: String,
+        encoded: bool,
+        data: String,
+        cx: &mut Context<Self>,
+    ) {
         let place =
             cx.prompt_for_new_path(&crate::files::download::downloads_directory(), Some(&name));
-        cx.spawn(async move |this, cx| {
+        cx.spawn(async move |_, cx| {
             let saved = async {
                 let Ok(Ok(Some(path))) = place.await else {
                     return Err("The file wasn't saved.".to_owned());
@@ -474,8 +481,7 @@ impl McpApp {
                 };
                 cx.background_executor().spawn(write).await
             };
-            let saved = saved.await.map(|()| json!({}));
-            let _ = this.update(cx, |this, _| this.reply(id, saved));
+            shell.reply(id, saved.await.map(|()| json!({})));
         })
         .detach();
     }
@@ -490,6 +496,7 @@ impl McpApp {
         if let Some(page) = &mut self.page {
             if page.context != context {
                 page.host
+                    .shell
                     .send(&json!({ "type": "context", "context": context }));
                 page.context = context;
             }
@@ -504,12 +511,19 @@ impl McpApp {
                 return self.fail(cx);
             }
         };
+        // A surface takes the keyboard when it loads. A view starts by itself,
+        // so someone may be typing.
+        let focused = window.focused(cx);
         let browser = cx.new(|cx| BrowserSurface::new(Default::default(), false, window, cx));
         browser.update(cx, |browser, cx| {
             browser.hide_toolbar();
             browser.set_presentation(Presentation::Live, cx);
             browser.navigate(&host.url, window, cx);
         });
+        match focused {
+            Some(focused) => window.focus(&focused, cx),
+            None => window.blur(),
+        }
         self.page = Some(Page {
             host,
             browser,
@@ -774,7 +788,13 @@ impl McpApp {
                                 .iter()
                                 .cloned()
                                 .map(|line| div().child(SensitiveText::new(line))),
-                        ),
+                        )
+                        .when(self.part.truncated_by > 0, |lines| {
+                            lines.child(crate::transcript::more_lines_row(
+                                self.part.truncated_by,
+                                theme,
+                            ))
+                        }),
                 )
             })
             .into_any_element()

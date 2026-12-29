@@ -25,15 +25,19 @@ pub(super) fn row(entry: &SessionMessageEntry, part: &MessagePart) -> Option<Row
         _ => None,
     });
     let (output, output_ref) = result.unwrap_or_default();
-    let lines = match tool_detail(output, None, None) {
-        Some(ToolDetail::Output { lines, .. }) => lines,
-        _ => Vec::new(),
+    let (lines, truncated_by) = match tool_detail(output, None, None) {
+        Some(ToolDetail::Output {
+            lines,
+            truncated_by,
+        }) => (lines, truncated_by),
+        _ => Default::default(),
     };
     let part = Part {
         id: id.clone(),
         title: single_line(title).into(),
         server: single_line(server).into(),
         output: lines,
+        truncated_by,
         output_ref: output_ref.map(SharedString::from),
     };
     Some(Row {
@@ -121,8 +125,12 @@ impl Transcript {
         {
             match self.blob_details.get(&whole) {
                 Some(BlobFetch::Ready(detail)) => {
-                    if let ToolDetail::Output { lines, .. } = &**detail {
-                        part.output = lines.clone();
+                    if let ToolDetail::Output {
+                        lines,
+                        truncated_by,
+                    } = &**detail
+                    {
+                        (part.output, part.truncated_by) = (lines.clone(), *truncated_by);
                     }
                 }
                 None => self.spawn_blob_fetch(whole, cx),

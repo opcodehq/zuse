@@ -72,6 +72,13 @@ impl Usage {
 /// Someone has a view open that this agent answers.
 pub struct OpenView(std::sync::Arc<Usage>);
 
+impl OpenView {
+    /// Whether `session` is the one this view was opened with.
+    pub fn is_with(&self, session: &McpSession) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &session.usage)
+    }
+}
+
 impl Drop for OpenView {
     fn drop(&mut self) {
         self.0
@@ -105,7 +112,6 @@ impl McpSession {
         approved: bool,
     ) -> Result<Value, McpError> {
         let (server, tool) = (server.to_owned(), tool.to_owned());
-        self.usage.touch();
         self.ask(|reply| McpJob::Call {
             server,
             tool,
@@ -119,6 +125,11 @@ impl McpSession {
     /// Resolves once the agent's session has ended.
     pub async fn closed(&self) {
         self.jobs.closed().await;
+    }
+
+    /// Someone used a view.
+    pub fn view_used(&self) {
+        self.usage.touch();
     }
 
     /// Someone opened a view, until the returned guard drops.
@@ -138,8 +149,8 @@ impl McpSession {
         }
     }
 
-    /// Within the last `window` a view was opened, called a tool, or was open
-    /// when the agent finished: someone may still be using it.
+    /// Within the last `window` a view was opened, used, or was open when the
+    /// agent finished: someone may still be using it.
     pub fn used_within(&self, window: std::time::Duration) -> bool {
         let used = *self.usage.used_at.lock().unwrap_or_else(|e| e.into_inner());
         used.is_some_and(|at| at.elapsed() < window)

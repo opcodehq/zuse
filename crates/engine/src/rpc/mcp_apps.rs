@@ -105,13 +105,17 @@ impl EngineRpc {
             }
             let mut changes = sessions.watch_sessions();
             let mut told = None;
-            let mut _open = None;
+            let mut open: Option<zuse_providers::mcp::OpenView> = None;
             loop {
                 changes.mark_unchanged();
                 let live = sessions.live_mcp(&chat_id, agent);
+                // The next message may have started another agent.
+                if !matches!((&open, &live), (Some(open), Some(live)) if open.is_with(&live.session))
+                {
+                    open = live.as_ref().map(|live| live.session.open_view());
+                }
                 if told != Some(live.is_some()) {
                     told = Some(live.is_some());
-                    _open = live.as_ref().map(|live| live.session.open_view());
                     let live = live.is_some();
                     if !send(wire::Frame::Live { live }).await {
                         return;

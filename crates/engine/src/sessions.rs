@@ -6097,10 +6097,23 @@ async fn drive_run(
         turn.clone(),
         {
             let (inner, chat_id, run_id) = (inner.clone(), chat_id.clone(), run_id.clone());
-            Arc::new(move |event| {
-                lock(&inner.runs)
-                    .get(&chat_id)
-                    .is_some_and(|h| h.run_id == run_id && h.engine_tx.send(event).is_ok())
+            Arc::new(move |mut event| {
+                // These come from the server, past the agent's own filter.
+                if let (AgentEvent::McpApp { title, server, .. }, Some(filter)) =
+                    (&mut event, inner.secret_filter.get())
+                {
+                    for text in [title, server] {
+                        *text = filter.mask(text);
+                    }
+                }
+                // Deleting a chat removes its row first and its views after.
+                let deleted = inner
+                    .workspace()
+                    .is_some_and(|workspace| matches!(workspace.chat(&chat_id), Ok(None)));
+                !deleted
+                    && lock(&inner.runs)
+                        .get(&chat_id)
+                        .is_some_and(|h| h.run_id == run_id && h.engine_tx.send(event).is_ok())
             })
         },
     );
@@ -6656,9 +6669,13 @@ async fn drive_run(
                         .get(&chat_id)
                         .filter(|h| h.run_id == run_id)
                         .is_some_and(|h| !lock(&h.routed_steers).is_empty());
+                    let views_used = turn
+                        .mcp_session()
+                        .is_some_and(|views| views.used_within(VIEW_IN_USE));
                     if !has_routed_steer
                         && !resume_state.voice_active.live()
                         && !turn.background_live()
+                        && !views_used
                     {
                         tracing::info!(
                             chat = %chat_id,

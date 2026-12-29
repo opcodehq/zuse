@@ -198,9 +198,10 @@ export async function sendText(chatId: string, text: string) {
   if (blocked) throw new Error(blocked);
   const key = `aside:${uuid()}`;
   await send(key, { text, mentions: [], skills: [] }, false);
-  // A message that couldn't be sent is back in its draft.
-  if (!draftFor(key).text) return;
-  const problem = composer.failure?.key === key ? composer.failure.message : "Send failed";
+  // A message that couldn't be sent has a failure, or is back in its draft.
+  const failure = composer.failure?.key === key ? composer.failure : null;
+  if (!failure && !draftFor(key).text) return;
+  const problem = failure?.message ?? "Send failed";
   clearDraft(key);
   clearFailure();
   throw new Error(problem);

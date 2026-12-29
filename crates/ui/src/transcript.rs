@@ -14420,7 +14420,7 @@ fn detail_body(
 }
 
 /// The counted-tail row under a truncated Output/Thought detail.
-fn more_lines_row(truncated_by: usize, theme: &Theme) -> gpui::Div {
+pub(crate) fn more_lines_row(truncated_by: usize, theme: &Theme) -> gpui::Div {
     div()
         .h(px(OUTPUT_LINE_HEIGHT))
         .flex()

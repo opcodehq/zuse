@@ -3,7 +3,7 @@
 async function viewPage(url, env) {
   const response = await env.ASSETS.fetch(new URL("/mcp-view", url));
   const origins = (url.searchParams.get("allow") ?? "").split(",")
-    .filter(origin => /^(https|wss):\/\/(\*\.)?[a-z0-9.-]+(:\d+)?$/.test(origin)).map(origin => `"${origin.replace(/^wss/, "https")}"`);
+    .filter(origin => /^(https|wss):\/\/(\*\.)?[a-z0-9._-]+(:\d+)?$/.test(origin)).map(origin => `"${origin.replace(/^wss/, "https")}"`);
   const headers = new Headers(response.headers);
   headers.set("connection-allowlist", `(${["response-origin", ...new Set(origins)].join(" ")});webrtc=allow`);
   headers.set("cross-origin-embedder-policy", url.searchParams.get("embedder") === "credentialless" ? "credentialless" : "require-corp");

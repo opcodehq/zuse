@@ -133,25 +133,36 @@ impl McpCalls {
     /// The host already asked the person about a tool that changes something.
     /// So a question that comes only from the permission mode is settled; one
     /// from a rule the person wrote is passed on.
+    ///
+    /// The CLI doesn't say which call it means. Of two that look the same, one
+    /// may be approved and the other not, so then neither runs.
     pub fn permission(&mut self, frame: &ControlRequestFrame) -> Option<String> {
         let request = &frame.request;
         if request.subtype != "can_use_tool" || !request.tool_use_id.starts_with(CALL_ID) {
             return None;
         }
-        let allowed = self.waiting.values_mut().find_map(|waiting| match waiting {
-            Waiting::Call {
-                tool,
-                arguments,
-                approved,
-                refused,
-                ..
-            } if !*refused && *tool == request.tool_name && *arguments == request.input => {
-                *refused = !*approved && !request.checked_call_ask_only;
-                Some(!*refused)
-            }
-            _ => None,
-        });
-        let response = if allowed == Some(true) {
+        let mut asked: Vec<(bool, &mut bool)> = self
+            .waiting
+            .values_mut()
+            .filter_map(|waiting| match waiting {
+                Waiting::Call {
+                    tool,
+                    arguments,
+                    approved,
+                    refused,
+                    ..
+                } if *tool == request.tool_name && *arguments == request.input => {
+                    Some((*approved || request.checked_call_ask_only, refused))
+                }
+                _ => None,
+            })
+            .collect();
+        let allowed =
+            !asked.is_empty() && asked.iter().all(|(agreed, refused)| *agreed && !**refused);
+        if !allowed {
+            asked.iter_mut().for_each(|(_, refused)| **refused = true);
+        }
+        let response = if allowed {
             super::wire::allow_response(request.input.clone())
         } else {
             json!({ "behavior": "deny", "message": "The person has not approved this call." })
@@ -301,6 +312,23 @@ mod tests {
 
         let (_, _answer) = call(&mut calls, true);
         assert_eq!(behavior(calls.permission(&asks(false))), "allow");
+    }
+
+    #[test]
+    fn of_two_calls_that_look_the_same_both_need_a_yes() {
+        let mut calls = McpCalls::default();
+        let (first, mut approved) = call(&mut calls, true);
+        let (second, mut other) = call(&mut calls, false);
+        assert_eq!(behavior(calls.permission(&asks(false))), "deny");
+        assert_eq!(behavior(calls.permission(&asks(false))), "deny");
+        for line in [first, second] {
+            respond(
+                &mut calls,
+                json!({ "subtype": "error", "request_id": line["request_id"], "error": "denied" }),
+            );
+        }
+        assert_eq!(approved.try_recv().unwrap(), Err(McpError::NeedsApproval));
+        assert_eq!(other.try_recv().unwrap(), Err(McpError::NeedsApproval));
     }
 
     #[test]

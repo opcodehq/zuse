@@ -184,6 +184,28 @@ async fn everything_else_shows_its_plain_result() {
 }
 
 #[tokio::test]
+async fn a_view_that_comes_after_its_chat_was_deleted_leaves_nothing() {
+    let turn = TurnControl::default();
+    let _ran = agent(&turn);
+    let mut run = run(&turn);
+    let (asked, mut published) = tokio::sync::mpsc::unbounded_channel();
+    run.captures.publish = Arc::new(move |event| {
+        let _ = asked.send(event);
+        false
+    });
+    run.call("t1", "board", "show");
+    run.reply("t1");
+    assert!(published.recv().await.is_some());
+    for _ in 0..50 {
+        if !run.store.0.exists() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("the view was kept");
+}
+
+#[tokio::test]
 async fn an_agent_that_cannot_reach_its_servers_shows_plain_results() {
     let mut run = run(&TurnControl::default());
     run.call("t1", "board", "show");

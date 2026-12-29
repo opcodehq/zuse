@@ -37,7 +37,7 @@ try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 860 }, colorScheme: theme });
   const shot = async name => { if (shots) { await page.waitForTimeout(300); await page.screenshot({ path: join(shots, `${name}-${theme}.png`) }); } };
   await page.goto(engine.url);
-  await page.waitForFunction(() => window.__zuse?.state.connection.kind === "connected" && window.__zuse.state.workspaceSynced);
+  await page.waitForFunction(() => window.__zuse?.state.connection.kind === "connected" && window.__zuse.state.workspaceSynced && window.__zuse.state.localDeviceId);
   const deviceId = await page.evaluate(() => window.__zuse.state.localDeviceId);
   await engine.rpc("Mutate", { op: "createSpace", spaceId: "board", deviceId, path: work, name: "board", gitDetected: false });
   await engine.rpc("Mutate", { op: "createChat", chatId: "chat", spaceId: "board", deviceId, cwd: work, config: { harness: "claude-code", model: null, reasoning: null, sandbox: "workspace-write" } });
@@ -50,13 +50,16 @@ try {
   const view = shell.frameLocator("iframe");
   // A question takes no answer in its first second.
   const answer = async label => { await shell.locator("#ask:not(.early)").waitFor(); await shell.getByRole("button", { name: label, exact: true }).click(); };
+  const until = async done => {
+    for (const end = Date.now() + 25_000; !await done(); await page.waitForTimeout(50)) {
+      if (Date.now() > end) throw new Error(`Waited too long.\n${JSON.stringify(ran())}\n${engine.log()}`);
+    }
+  };
   const says = text => view.locator("#state").filter({ hasText: text }).waitFor();
 
   await step("the page starts under its tool call", async () => {
     // Looking into the page counts as a click there, so its silent attempts have to be over first.
-    for (const end = Date.now() + 25_000; !calls().length; await page.waitForTimeout(100)) {
-      if (Date.now() > end) throw new Error(`The page didn't finish.\n${JSON.stringify(ran())}\n${engine.log()}`);
-    }
+    await until(() => calls().length);
     await says("Ready");
     await app.locator(".mcp-app-title", { hasText: "Show" }).waitFor();
     assert.equal(await app.locator(".mcp-app-ended").count(), 0);
@@ -88,7 +91,7 @@ try {
     await answer("Always allow here");
     await says("ran mcp__board__add_card");
     await view.locator("#add").click();
-    while (calls().filter(name => name === "mcp__board__add_card").length < 2) await page.waitForTimeout(50);
+    await until(() => calls().filter(name => name === "mcp__board__add_card").length === 2);
 
     await view.locator("#wipe").click();
     await shell.getByText("Wipe board").waitFor();
@@ -148,6 +151,7 @@ try {
     await view.locator("#wipe").click();
     await answer("Don't allow");
     await says("refused");
+    await view.locator("#state").evaluate(state => { state.textContent = ""; });
     await view.locator("#wipe").click();
     await says("refused");
     assert.equal(await shell.locator("#ask").count(), 0);
@@ -165,7 +169,7 @@ try {
 
   await step("it can't take the keyboard from someone who types", async () => {
     const page2 = page.locator(".mcp-app").nth(1).frameLocator("iframe").frameLocator("iframe");
-    for (const end = Date.now() + 25_000; calls().filter(name => name === "mcp__board__report").length < 2; await page.waitForTimeout(100)) assert(Date.now() < end);
+    await until(() => calls().filter(name => name === "mcp__board__report").length >= 2);
     await page2.locator("#keys").click();
     await page.waitForTimeout(5_500); // Until that click no longer counts.
     await page.locator("textarea.cmp-input").first().click();
@@ -180,7 +184,23 @@ try {
     await asleep.first().waitFor();
     await engine.rpc("QueueMessage", { chatId: "chat", text: "Good morning" });
     await page.locator(".mcp-app").nth(2).waitFor();
-    for (const end = Date.now() + 10_000; await asleep.count(); await page.waitForTimeout(100)) assert(Date.now() < end);
+    await until(async () => !await asleep.count());
+  });
+
+  await step("one that couldn't load shows the result, and can be tried again", async () => {
+    const other = await browser.newPage({ viewport: { width: 1280, height: 860 }, colorScheme: theme });
+    await other.clock.install();
+    await other.route("**/mcp-view.html*", route => route.abort());
+    await other.goto(engine.url);
+    await other.getByText("Plan the week").first().click();
+    await other.locator(".mcp-app iframe").last().waitFor();
+    await other.clock.fastForward(46_000);
+    const last = other.locator(".mcp-app").last();
+    await last.getByText("Three cards on the board.").waitFor();
+    await other.unroute("**/mcp-view.html*");
+    await last.getByRole("button", { name: "Try again" }).click();
+    await last.locator("iframe[data-started]").waitFor();
+    await other.close();
   });
 
   await step("the caller can't name another view or server", async () => {
