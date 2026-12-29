@@ -127,8 +127,6 @@ ReleaseNotesUrl: https://github.com/{REPOSITORY}/releases/tag/v{release.version}
         f'{folder}.installer.yaml': manifest('installer', f'''InstallerType: inno
 Scope: user
 UpgradeBehavior: install
-InstallerSwitches:
-  Custom: /PackageManager=winget
 Protocols:
 - zuse
 ProductCode: '{WINDOWS_PRODUCT_CODE}'

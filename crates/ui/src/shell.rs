@@ -19681,8 +19681,8 @@ impl Shell {
         // `<route>:update-<manager>` offers an update to a copy that package
         // manager installed; `main` also opens the update dialog.
         if let Some(manager) = variant.strip_prefix("update-") {
-            use zuse_update::PackageManager::{Aur, Homebrew, Winget};
-            if let Some(manager) = [Homebrew, Winget, Aur]
+            use zuse_update::PackageManager::{Aur, Homebrew};
+            if let Some(manager) = [Homebrew, Aur]
                 .into_iter()
                 .find(|choice| choice.name().eq_ignore_ascii_case(manager))
             {
