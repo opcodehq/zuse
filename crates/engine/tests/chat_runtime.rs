@@ -1383,6 +1383,7 @@ fn question(id: &str, text: &str) -> zuse_protocol::UserInputQuestion {
         prefill: None,
         multiline: false,
         multi_select: false,
+        takes_files: false,
     }
 }
 
@@ -1442,6 +1443,7 @@ fn answer(id: &str, request_id: &str) -> SessionCommandEntry {
             answers: vec![zuse_protocol::UserInputAnswer {
                 question_id: "q1".into(),
                 labels: vec!["here".into()],
+                attachments: Vec::new(),
             }],
         },
         None,
@@ -1823,6 +1825,7 @@ async fn a_question_without_a_resumable_conversation_still_holds_the_update() {
                     prefill: None,
                     multiline: false,
                     multi_select: false,
+                    takes_files: false,
                 }])
                 .await;
                 std::future::pending::<()>().await;
@@ -2197,6 +2200,7 @@ async fn an_empty_answer_keeps_a_kept_question_and_is_told_to_a_lost_one() {
         let answers = vec![zuse_protocol::UserInputAnswer {
             question_id: "q1".into(),
             labels: vec!["".into()],
+            attachments: Vec::new(),
         }];
         let request_id = request_id.to_owned();
         mailbox(
@@ -2641,6 +2645,7 @@ async fn a_report_or_a_permission_waits_for_the_answer() {
         let answers = vec![zuse_protocol::UserInputAnswer {
             question_id: "q1".into(),
             labels: vec!["here".into()],
+            attachments: Vec::new(),
         }];
         let sessions = &rig.core.sessions;
         assert!(sessions.respond_input(CHAT, &request, answers).unwrap());

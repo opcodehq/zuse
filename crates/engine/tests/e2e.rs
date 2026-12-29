@@ -1051,6 +1051,7 @@ impl Harness for SaysThenAsks {
                 prefill: None,
                 multiline: false,
                 multi_select: false,
+                takes_files: false,
             }]);
             read().await;
             if matches!(end, End::Done) {
@@ -1176,6 +1177,7 @@ async fn respond_input_resolves_pending_question() {
                     prefill: None,
                     multiline: false,
                     multi_select: false,
+                    takes_files: false,
                 }])
                 .await
                 .unwrap_or_default();
@@ -1256,6 +1258,7 @@ async fn respond_input_resolves_pending_question() {
             answers: vec![zuse_protocol::UserInputAnswer {
                 question_id: "q1".into(),
                 labels: vec!["".into()],
+                attachments: Vec::new(),
             }],
         },
     );
@@ -1298,6 +1301,7 @@ async fn respond_input_resolves_pending_question() {
             answers: vec![zuse_protocol::UserInputAnswer {
                 question_id: "q1".into(),
                 labels: vec!["b".into()],
+                attachments: Vec::new(),
             }],
         },
     );
@@ -1382,6 +1386,7 @@ async fn a_question_waiting_for_its_answer_is_not_work_and_survives_a_memory_sle
                     prefill: None,
                     multiline: false,
                     multi_select: false,
+                    takes_files: false,
                 }])
                 .await
                 .unwrap_or_default();
@@ -1496,6 +1501,7 @@ async fn a_question_waiting_for_its_answer_is_not_work_and_survives_a_memory_sle
             answers: vec![zuse_protocol::UserInputAnswer {
                 question_id: "q1".into(),
                 labels: vec!["here".into()],
+                attachments: Vec::new(),
             }],
         },
     );
@@ -1569,6 +1575,7 @@ async fn wrong_id_respond_is_rejected_and_correct_answer_still_resumes() {
                     prefill: None,
                     multiline: false,
                     multi_select: false,
+                    takes_files: false,
                 }])
                 .await
                 .unwrap_or_default();
@@ -1636,6 +1643,7 @@ async fn wrong_id_respond_is_rejected_and_correct_answer_still_resumes() {
             answers: vec![zuse_protocol::UserInputAnswer {
                 question_id: "q1".into(),
                 labels: vec!["a".into()],
+                attachments: Vec::new(),
             }],
         },
     );
@@ -1683,6 +1691,7 @@ async fn wrong_id_respond_is_rejected_and_correct_answer_still_resumes() {
             answers: vec![zuse_protocol::UserInputAnswer {
                 question_id: "q1".into(),
                 labels: vec!["b".into()],
+                attachments: Vec::new(),
             }],
         },
     );
@@ -1778,6 +1787,7 @@ async fn interrupt_unblocks_a_run_awaiting_input() {
                         prefill: None,
                         multiline: false,
                         multi_select: false,
+                        takes_files: false,
                     }])
                     .await;
                     interrupt.cancelled().await;
@@ -2266,4 +2276,136 @@ async fn private_submission_privacy(command: bool) {
     }
     assert_no_secret(dir.path());
     core.sessions.interrupt(CHAT).await.unwrap();
+}
+
+/// Asks two questions, of which only the first takes files, and says back
+/// what it was told.
+struct RepeatsAnswers;
+#[async_trait]
+impl Harness for RepeatsAnswers {
+    fn id(&self) -> HarnessId {
+        HarnessId::Mock
+    }
+    fn display_name(&self) -> &str {
+        "Repeats answers"
+    }
+    fn supports_steering(&self) -> bool {
+        false
+    }
+    fn steering_mode(&self) -> SteeringMode {
+        SteeringMode::TurnBoundary
+    }
+    fn reasoning_levels(&self) -> &[ReasoningLevel] {
+        &[]
+    }
+    async fn models(&self) -> Result<Vec<Model>, HarnessError> {
+        Ok(vec![])
+    }
+    async fn run(
+        &self,
+        _request: RunRequest,
+        controls: RunControls,
+    ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
+        let question = |id: &str, takes_files: bool| zuse_protocol::UserInputQuestion {
+            approval_prompt: None,
+            approval: None,
+            id: id.into(),
+            header: "Pick".into(),
+            question: "Which one?".into(),
+            options: vec!["a".into(), "b".into()],
+            prefill: None,
+            multiline: false,
+            multi_select: false,
+            takes_files,
+        };
+        let asked = vec![question("free", true), question("fixed", false)];
+        let answers = (controls.request_input)(asked);
+        let told = futures::stream::once(async move {
+            let answers = answers.await.unwrap_or_default();
+            let said = answers.iter().map(|answer| answer.labels.join("|"));
+            Ok(AgentEvent::TextDelta {
+                text: said.collect::<Vec<_>>().join(" / "),
+            })
+        });
+        let end = futures::stream::once(async { Ok(done(DoneStatus::Completed)) });
+        Ok(told.chain(end).boxed())
+    }
+}
+
+/// The agent is told where the files are. The chat keeps the answer the way
+/// it was given, and a question that takes no files gets none.
+#[tokio::test(flavor = "multi_thread")]
+async fn files_given_with_an_answer_reach_the_agent_and_stay_in_the_chat() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = assemble(dir.path(), Arc::new(RepeatsAnswers));
+    let handle = core.doc_host.open(CHAT).unwrap();
+    queue_as_viewer(
+        handle.doc(),
+        "cmd-run",
+        SessionCommandPayload::Run {
+            request: run_request("ask me"),
+            message_id: "m-1".into(),
+        },
+    );
+    let open = || {
+        let parts = entries_now(&core).into_iter().flat_map(|entry| entry.parts);
+        parts.into_iter().find_map(|part| match part {
+            MessagePart::Input {
+                request_id,
+                resolved: false,
+                ..
+            } => Some(request_id),
+            _ => None,
+        })
+    };
+    wait_for(|| open().is_some(), "the question").await;
+    let given = |id: &str, label: &str, file: &str| zuse_protocol::UserInputAnswer {
+        question_id: id.into(),
+        labels: vec![label.into()],
+        attachments: vec![file.into()],
+    };
+    queue_as_viewer(
+        handle.doc(),
+        "cmd-answer",
+        SessionCommandPayload::RespondInput {
+            request_id: open().unwrap(),
+            answers: vec![
+                given("free", "Like this", "/up/sketch.png"),
+                given("fixed", "b", "/up/refused.png"),
+            ],
+        },
+    );
+    let status = || core.sessions.session_status(CHAT).map(|s| s.status);
+    wait_for(
+        || open().is_none() && status() == Some(SessionStatus::Idle),
+        "the end of the turn",
+    )
+    .await;
+    let parts: Vec<_> = entries(&core).into_iter().flat_map(|e| e.parts).collect();
+    let told = parts.iter().find_map(|part| match part {
+        MessagePart::Text { text, .. } if text.contains(" / ") => Some(text.clone()),
+        _ => None,
+    });
+    let told = told.expect("the agent says what it was told");
+    assert!(told.starts_with("Like this\n"), "{told}");
+    assert!(told.ends_with("- /up/sketch.png / b"), "{told}");
+    let kept = parts.into_iter().find_map(|part| match part {
+        MessagePart::Input { answers, .. } => Some(answers),
+        _ => None,
+    });
+    let kept: Vec<_> = kept
+        .into_iter()
+        .flatten()
+        .map(|answer| (answer.labels, answer.attachments))
+        .collect();
+    assert_eq!(
+        kept,
+        [
+            (
+                vec!["Like this".to_owned()],
+                vec!["/up/sketch.png".to_owned()]
+            ),
+            (vec!["b".to_owned()], vec![]),
+        ]
+    );
 }

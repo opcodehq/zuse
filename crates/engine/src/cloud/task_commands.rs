@@ -52,7 +52,7 @@ impl Manager {
         }
     }
 }
-pub const ASSET_PREFIX: &str = "cloud-asset://";
+use zuse_protocol::cloud_assets::REF_PREFIX as ASSET_PREFIX;
 pub fn asset_ref(asset: &Asset) -> Result<String> {
     let encoded = URL_SAFE_NO_PAD.encode(serde_json::to_vec(asset)?);
     ensure!(encoded.len() <= 4096, "Invalid cloud attachment metadata.");
@@ -78,6 +78,18 @@ pub fn parse_asset_ref(path: &str) -> Result<Asset> {
         "Invalid cloud attachment metadata."
     );
     Ok(asset)
+}
+/// The stored files the answers of `command` name. The server hands them to
+/// the computer with it.
+pub fn answer_assets(command: &SessionCommandPayload) -> Result<Vec<Asset>> {
+    let SessionCommandPayload::RespondInput { answers, .. } = command else {
+        return Ok(Vec::new());
+    };
+    zuse_protocol::answer_files::files(answers)
+        .iter()
+        .filter(|file| file.starts_with(ASSET_PREFIX))
+        .map(|file| parse_asset_ref(file))
+        .collect()
 }
 fn string(p: &Value, key: &str) -> Result<String> {
     Ok(p[key]
@@ -125,8 +137,8 @@ pub(super) fn normalize(name: &str, p: &Value) -> Result<wire::Request> {
             };
             wire::Action::Submit {
                 message_id,
+                attachments: answer_assets(&payload)?,
                 payload,
-                attachments: Vec::new(),
                 based_on: serde_json::from_value(p.get("basedOn").cloned().unwrap_or(Value::Null))?,
             }
         }

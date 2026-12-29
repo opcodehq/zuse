@@ -38,7 +38,7 @@ const ATTEMPT_TICKS: u32 = 40;
 /// changed, then less often, up to every 15 s.
 const POLL_TICKS: u32 = 4;
 const POLL_MAX_TICKS: u32 = 30;
-const ASSET_PREFIX: &str = "cloud-asset://";
+use zuse_protocol::cloud_assets::REF_PREFIX as ASSET_PREFIX;
 
 /// Ticks before the next attempt: 0.5 s, doubling to 5 s.
 fn backoff(tries: u32) -> u32 {

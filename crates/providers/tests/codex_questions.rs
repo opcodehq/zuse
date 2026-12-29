@@ -186,6 +186,7 @@ fn answers(card: &[UserInputQuestion], labels: &[&str]) -> Vec<UserInputAnswer> 
         .map(|(question, label)| UserInputAnswer {
             question_id: question.id.clone(),
             labels: vec![(*label).to_owned()],
+            attachments: Vec::new(),
         })
         .collect()
 }
@@ -404,4 +405,27 @@ async fn a_question_codex_waits_for_is_answered_in_place() {
         [r#"{"answers":{"color":{"answers":["Red"]}}}"#]
     );
     assert_eq!(chat.steered(), 0);
+}
+
+/// Codex reads an answer as text in both ways it asks: by a request it waits
+/// on, and by its own question tool.
+#[tokio::test]
+async fn files_reach_codex_with_the_answer() {
+    for scenario in ["plain", "ends"] {
+        let mut chat = Chat::start(scenario).await;
+        let (card, reply) = chat.card().await;
+        assert!(card.iter().all(|question| question.takes_files));
+        let labels = ["Red", "Ada"];
+        let mut given = answers(&card, &labels[..card.len()]);
+        given[0].attachments = vec!["/up/sketch.png".into()];
+        reply
+            .send(zuse_protocol::answer_files::for_agent(&card, &given))
+            .unwrap();
+        assert_eq!(chat.end().await, DoneStatus::Completed);
+        let sent = chat.sent().join("\n");
+        assert!(
+            sent.contains("Red") && sent.contains("- /up/sketch.png"),
+            "{sent}"
+        );
+    }
 }

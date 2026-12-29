@@ -3,6 +3,7 @@ import { setHostedBrowser } from "@/core/auth";
 import { rpc } from "@/core/connection";
 import { setState } from "@/core/store";
 import { setView } from "@/core/view";
+import { PromptLinkScreen } from "@/features/prompt-links/PromptLinkScreen";
 import { App } from "@/shell/App";
 import "@/shell/shell.css";
 import "@/shell/theme";
@@ -32,4 +33,4 @@ Object.assign(window, { hosted: {
   publish: publishAccount,
   route: (route: Parameters<typeof setView>[0] extends (draft: infer V) => unknown ? V extends { route: infer R } ? R : never : never) => { setView(draft => { draft.route = route; draft.selectedChatId = null; }); flush(); },
 } });
-render(() => <App />, document.getElementById("root")!);
+render(() => <><App /><PromptLinkScreen /></>, document.getElementById("root")!);

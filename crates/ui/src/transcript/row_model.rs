@@ -1057,6 +1057,7 @@ mod tests {
                 multi_select: true,
                 prefill: None,
                 multiline: false,
+                takes_files: false,
             }],
             resolved,
             answers,
@@ -1077,6 +1078,7 @@ mod tests {
         let answer = zuse_protocol::UserInputAnswer {
             question_id: "deploy".into(),
             labels: vec!["Staging".into(), "Production".into()],
+            attachments: Vec::new(),
         };
         let answered = assistant(
             "a",
@@ -1087,6 +1089,7 @@ mod tests {
             question: "Where should it deploy?".into(),
             answer: "Staging, Production".into(),
             choice: None,
+            files: Vec::new(),
         }];
         let mut rows = rows_for_entry(&answered, false, false, &mut |_, _| unreachable!());
         assert_eq!(answered_of(&rows), Some((true, expected.clone())));

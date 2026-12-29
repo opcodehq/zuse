@@ -93,6 +93,7 @@ fn controls(
                 .map(|q| UserInputAnswer {
                     question_id: q.id.clone(),
                     labels: vec![answer_label.into()],
+                    attachments: Vec::new(),
                 })
                 .collect();
             let _ = tx.send(answers);

@@ -200,9 +200,32 @@ pub(super) fn request(request: &wire::Request) -> Result<(), ApiError> {
                     return Err(ApiError::bad_request("cloud_task_message_invalid"));
                 }
             }
+            if let zuse_protocol::session_commands::SessionCommandPayload::RespondInput {
+                answers,
+                ..
+            } = payload
+                && !answer_files(answers, attachments)
+            {
+                return Err(ApiError::bad_request("cloud_task_message_invalid"));
+            }
         }
     }
     Ok(())
+}
+
+/// An answer's files are what a message's are: held here, each named by its
+/// answer, or already on the computer.
+fn answer_files(
+    answers: &[zuse_protocol::UserInputAnswer],
+    held: &[zuse_protocol::cloud_assets::Asset],
+) -> bool {
+    let files = zuse_protocol::answer_files::files(answers);
+    let (held_files, computer): (Vec<_>, Vec<_>) = files
+        .into_iter()
+        .partition(|file| file.starts_with(zuse_protocol::cloud_assets::REF_PREFIX));
+    held_files.len() + computer.len() <= zuse_protocol::cloud_assets::MAX_ASSETS
+        && held_files.len() == held.len()
+        && computer_files(&computer)
 }
 
 /// Files a run or queued message carries are paths already uploaded to the
@@ -220,6 +243,29 @@ fn computer_files(paths: &[String]) -> bool {
 
 #[cfg(test)]
 mod computer_file_tests {
+    #[test]
+    fn an_answer_names_each_file_the_server_holds_for_it() {
+        let held = |count: usize| -> Vec<zuse_protocol::cloud_assets::Asset> {
+            let asset = serde_json::json!({"assetId":"a","mimeType":"image/png",
+                "originalName":"a.png","sizeBytes":1,"sha256":"x"});
+            vec![serde_json::from_value(asset).unwrap(); count]
+        };
+        let fits = |files: &[&str], count: usize| {
+            let answer = zuse_protocol::UserInputAnswer {
+                question_id: "q".into(),
+                labels: vec![],
+                attachments: files.iter().map(|&file| file.into()).collect(),
+            };
+            super::answer_files(&[answer], &held(count))
+        };
+        assert!(fits(&[], 0));
+        assert!(fits(&["cloud-asset://a/a.png", "/u/shot.png"], 1));
+        assert!(!fits(&["cloud-asset://a/a.png"], 0), "named, not held");
+        assert!(!fits(&["/u/shot.png"], 1), "held, not named");
+        assert!(!fits(&["relative.png"], 0));
+        assert!(!fits(&["/u/a"; 21], 0));
+    }
+
     #[test]
     fn a_run_may_carry_computer_upload_paths_but_nothing_else() {
         assert!(super::computer_files(&[]));
