@@ -5,6 +5,8 @@ use zuse_protocol::{
     DeleteWorkspaceEntryRequest, MoveWorkspaceEntryRequest, WorkspaceMutationOutcome,
 };
 
+const WORKSPACE_CHANGED: &str = "Workspace changed before the operation started";
+
 impl ChatSurface {
     pub(super) fn start_file_mutation(
         &mut self,
@@ -25,14 +27,14 @@ impl ChatSurface {
         intents: Vec<MutationIntent>,
         cx: &mut Context<Self>,
     ) {
-        let owner = self.panel_key(cx);
+        let visit = self.sync_panel_key(cx);
         let total = intents.len();
-        self.run_file_mutation_queue(owner, source, intents.into(), total, cx);
+        self.run_file_mutation_queue(visit, source, intents.into(), total, cx);
     }
 
     fn run_file_mutation_queue(
         &mut self,
-        owner: String,
+        visit: u64,
         source: Entity<FilesSurface>,
         mut queue: std::collections::VecDeque<MutationIntent>,
         total: usize,
@@ -42,6 +44,11 @@ impl ChatSurface {
             return;
         };
         if !source.read(cx).accepts_origin(&intent.origin, cx) {
+            let completed = total - queue.len() - 1;
+            if completed > 0 {
+                let message = batch_failure_message(&intent, completed, total, WORKSPACE_CHANGED);
+                source.update(cx, |files, cx| files.report_mutation_error(message, cx));
+            }
             return;
         }
         let Some(engine) = self.source().read(cx).engine().cloned() else {
@@ -93,7 +100,7 @@ impl ChatSurface {
                     return Err("Wait for the pending save to finish and try again".into());
                 }
                 if !source.read_with(cx, |files, cx| files.accepts_origin(&intent.origin, cx)) {
-                    return Err("Workspace changed before the operation started".into());
+                    return Err(WORKSPACE_CHANGED.into());
                 }
                 // Only refresh the source revision when our own save was awaited.
                 // Otherwise an external edit must cause SourceChanged, not consent.
@@ -121,12 +128,13 @@ impl ChatSurface {
                         .ok_or("Source no longer exists")?;
                     intent.entry.mutation_revision = entry.mutation_revision;
                 }
-                let owner_active = shell
+                let still_in_front = shell
                     .update(cx, |shell, cx| {
-                        shell.accepts_file_navigation(&owner, &source, cx)
+                        matches!(shell.chrome.route, Route::Chat)
+                            && shell.sync_panel_key(cx) == visit
                     })
                     .unwrap_or(false);
-                if !owner_active
+                if !still_in_front
                     || !source.read_with(cx, |files, cx| files.accepts_origin(&intent.origin, cx))
                 {
                     return Err("File operation cancelled after switching sessions".into());
@@ -171,14 +179,15 @@ impl ChatSurface {
                 }
             }
             .await;
-            let mut applied = false;
+            // Applied even if every panel moved on to another workspace meanwhile.
+            let mut applied = matches!(&result, Ok(WorkspaceMutationOutcome::Applied { .. }));
             for surface in &surfaces {
                 applied |=
                     surface.update(cx, |files, cx| files.finish_mutation(&intent, &result, cx));
             }
             if applied {
                 let _ = shell.update(cx, |shell, cx| {
-                    shell.run_file_mutation_queue(owner, source, queue, total, cx)
+                    shell.run_file_mutation_queue(visit, source, queue, total, cx)
                 });
             } else if total > 1 {
                 let completed = total - queue.len() - 1;
@@ -307,9 +316,12 @@ mod tests {
                 };
                 Shell::new(state, boot, cx)
             });
+            // The chat in front follows the selection once this update ends.
+            window
+                .update(cx, |shell, _, cx| shell.open_chat("a".into(), cx))
+                .unwrap();
             let files = window
                 .update(cx, |shell, window, cx| {
-                    shell.open_chat("a".into(), cx);
                     shell.with_chat(cx, |chat, cx| {
                         let files = chat.files_explorer(window, cx).unwrap();
                         files.update(cx, |files, cx| files.ensure_loaded(cx));
@@ -337,8 +349,7 @@ mod tests {
                         tokio::task::yield_now().await;
                     }
                 });
-                let _entered = self.runtime.enter();
-                cx.run_until_parked();
+                self.park(cx);
             }
         }
 
@@ -358,6 +369,26 @@ mod tests {
                     .collect();
                 cx.emit(FilesEvent::MutateMany(intents));
             });
+        }
+
+        fn open(&self, chat: &str, cx: &mut TestAppContext) {
+            let _entered = self.runtime.enter();
+            self.window
+                .update(cx, |shell, _, cx| shell.open_chat(chat.into(), cx))
+                .unwrap();
+        }
+
+        /// Run the window's side only: requests go out, no reply comes back.
+        fn park(&self, cx: &mut TestAppContext) {
+            let _entered = self.runtime.enter();
+            cx.run_until_parked();
+        }
+
+        fn error(&self, cx: &mut TestAppContext) -> String {
+            self.files
+                .read_with(cx, |files, _| files.mutation_error())
+                .unwrap_or_default()
+                .to_string()
         }
 
         fn on_disk(&self) -> Vec<String> {
@@ -382,24 +413,71 @@ mod tests {
         });
     }
 
-    #[gpui::test]
-    fn a_delete_stops_when_its_chat_is_no_longer_in_front(cx: &mut TestAppContext) {
+    /// Confirm a delete, open `visits` in turn, and only then let it run.
+    fn delete_then_visit(visits: &[&str], cx: &mut TestAppContext) {
         let setup = Setup::new(cx);
         setup.delete(&["src"], cx);
+        for chat in visits {
+            setup.open(chat, cx);
+        }
+        setup.settle(cx);
+        assert_eq!(setup.on_disk(), ["docs", "src", "old"]);
+        assert_eq!(
+            setup.error(cx),
+            "File operation cancelled after switching sessions"
+        );
+    }
+
+    #[gpui::test]
+    fn a_delete_stops_when_its_chat_is_no_longer_in_front(cx: &mut TestAppContext) {
+        delete_then_visit(&["b"], cx);
+    }
+
+    #[gpui::test]
+    fn a_delete_stops_when_its_chat_left_the_front_and_came_back(cx: &mut TestAppContext) {
+        delete_then_visit(&["b", "a"], cx);
+    }
+
+    #[gpui::test]
+    fn switching_chats_during_a_batch_says_how_much_was_done(cx: &mut TestAppContext) {
+        let setup = Setup::new(cx);
+        setup.delete(&["src", "old"], cx);
+        // The first request is sent; its reply waits for the runtime.
+        setup.park(cx);
+        setup.open("b", cx);
+        setup.settle(cx);
+        assert_eq!(setup.on_disk(), ["docs", "old"]);
+        assert_eq!(
+            setup.error(cx),
+            "Deleted 1 of 2 — old: File operation cancelled after switching sessions"
+        );
+        setup.files.read_with(cx, |files, _| {
+            assert!(files.tree().node("old").is_some());
+        });
+    }
+
+    #[gpui::test]
+    fn a_batch_whose_workspace_changes_says_how_much_was_done(cx: &mut TestAppContext) {
+        let setup = Setup::new(cx);
+        setup.delete(&["src", "old"], cx);
+        setup.park(cx);
         {
             let _entered = setup.runtime.enter();
             setup
                 .window
-                .update(cx, |shell, _, cx| shell.open_chat("b".into(), cx))
+                .update(cx, |shell, _, cx| {
+                    shell.state.update(cx, |state, cx| {
+                        state.chats[0].cwd = Some("/elsewhere".into());
+                        cx.notify();
+                    })
+                })
                 .unwrap();
         }
         setup.settle(cx);
-        assert_eq!(setup.on_disk(), ["docs", "src", "old"]);
-        assert!(
-            setup
-                .files
-                .read_with(cx, |files, _| files.mutation_error())
-                .is_some()
+        assert_eq!(setup.on_disk(), ["docs", "old"]);
+        assert_eq!(
+            setup.error(cx),
+            format!("Deleted 1 of 2 — old: {WORKSPACE_CHANGED}")
         );
     }
 }

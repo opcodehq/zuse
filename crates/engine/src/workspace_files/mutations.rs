@@ -209,18 +209,21 @@ fn io_error(error: std::io::Error) -> (Reason, String) {
 /// or removed, and a client lists a folder's entry with its parent, so it isn't
 /// told. Deleting a folder is confirmed for whatever it holds by then.
 pub(super) fn revision(metadata: &std::fs::Metadata) -> String {
+    revision_since(metadata, metadata.created().ok())
+}
+
+/// Inodes are reused, so without the time it was created a folder can't be told
+/// from one that replaced it. Its revision then changes with its contents too,
+/// which refuses more than it has to but never takes the wrong folder.
+fn revision_since(metadata: &std::fs::Metadata, created: Option<std::time::SystemTime>) -> String {
     let mut hash = Sha256::new();
-    hash.update(format!(
-        "{:?}:{:?}",
-        metadata.file_type(),
-        metadata.created().ok(),
-    ));
+    hash.update(format!("{:?}:{created:?}", metadata.file_type()));
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
         hash.update(format!(":{}:{}", metadata.dev(), metadata.ino()));
     }
-    if !metadata.is_dir() {
+    if !metadata.is_dir() || created.is_none() {
         hash.update(format!(
             ":{:?}:{}:{}",
             metadata.modified().ok(),
@@ -685,6 +688,36 @@ mod tests {
             Reason::SourceChanged
         );
         assert!(root.join("folder/keep").exists());
+    }
+    #[test]
+    fn a_folder_reusing_an_inode_is_told_apart_with_or_without_its_creation_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("folder");
+        std::fs::create_dir(&folder).unwrap();
+        let listed = std::fs::metadata(&folder).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(folder.join("new"), "new").unwrap();
+        // The same inode with later timestamps: either this folder with a file
+        // added, or another one that was given its inode.
+        let now = std::fs::metadata(&folder).unwrap();
+        let first = std::time::SystemTime::UNIX_EPOCH;
+        let second = first + std::time::Duration::from_secs(1);
+        assert_eq!(
+            revision_since(&listed, Some(first)),
+            revision_since(&now, Some(first)),
+            "the same folder with other contents"
+        );
+        assert_ne!(
+            revision_since(&listed, Some(first)),
+            revision_since(&now, Some(second)),
+            "a replacement"
+        );
+        assert_ne!(
+            revision_since(&listed, None),
+            revision_since(&now, None),
+            "can't be told, so refused"
+        );
+        assert_eq!(revision_since(&now, None), revision_since(&now, None));
     }
     #[cfg(unix)]
     #[test]
