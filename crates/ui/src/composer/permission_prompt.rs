@@ -76,7 +76,11 @@ impl Composer {
                 .h(px(32.))
                 .text_size(px(12.))
         } else {
-            popover::btn_primary(&theme, "Allow once").text_size(px(11.))
+            popover::btn_primary(&theme, "Allow once")
+                .flex()
+                .items_center()
+                .h(px(28.))
+                .text_size(px(11.))
         };
         let outer = px(if inline { 16. } else { 6. });
         let mut card = div()

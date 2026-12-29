@@ -185,10 +185,10 @@ fn main() -> anyhow::Result<()> {
                 });
                 pause(800).await;
                 let (transcript, composer) = window
-                    .update(cx, |shell, _, _| {
+                    .update(cx, |shell, _, cx| {
                         (
                             shell.fixture_transcript(),
-                            shell.fixture_appshots_composer(),
+                            shell.fixture_appshots_composer(cx),
                         )
                     })
                     .unwrap();
