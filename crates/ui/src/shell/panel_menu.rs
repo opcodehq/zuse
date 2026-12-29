@@ -580,7 +580,7 @@ impl ChatSurface {
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .child(SharedString::from(pr.title)),
+                                    .child(SensitiveText::new(pr.title)),
                             )
                             .child(
                                 div()

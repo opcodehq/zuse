@@ -7,6 +7,7 @@
 //! the sign-in, so credentials never pass through the agent or the spec.
 
 use super::{UiBlockEvent, UiBlockPalette, UiBlockView, eid, icon};
+use crate::privacy::SensitiveText;
 use gpui::{prelude::*, *};
 use serde_json::Value;
 use zuse_protocol::plugins::PluginDefinition;
@@ -506,7 +507,7 @@ impl UiBlockView {
                     .text_size(px(12.))
                     .line_height(px(16.))
                     .text_color(p.muted_foreground)
-                    .child(footnote),
+                    .child(SensitiveText::new(footnote)),
             )
             .into_any_element()
     }
@@ -692,7 +693,7 @@ pub(super) fn server_row(
                             .text_size(px(12.))
                             .line_height(px(16.))
                             .text_color(p.muted_foreground)
-                            .child(detail.to_string()),
+                            .child(SensitiveText::new(detail.to_string())),
                     )
                 }),
         )

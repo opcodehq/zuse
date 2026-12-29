@@ -1,6 +1,7 @@
 //! Shared native/browser Git panel. The host supplies transport; actions never replay.
 use crate::localization::message as tr;
 use crate::plugin_setup::SetupColors;
+use crate::privacy;
 use gpui::{prelude::*, *};
 use gpui_base::input::{InputEditorStyle, InputState, TextareaState};
 use serde_json::{Value, json};
@@ -834,10 +835,12 @@ impl Render for GitControls {
                         );
                     }));
                 return view
-                    .child(self.pr_title.clone())
-                    .child(self.pr_body.clone())
-                    .child(self.pr_base.clone())
-                    .when(show_repository, |d| d.child(self.pr_repository.clone()))
+                    .child(privacy::editor(&self.pr_title))
+                    .child(privacy::editor(&self.pr_body))
+                    .child(privacy::editor(&self.pr_base))
+                    .when(show_repository, |d| {
+                        d.child(privacy::editor(&self.pr_repository))
+                    })
                     .child(
                         div()
                             .flex()
@@ -897,7 +900,12 @@ impl Render for GitControls {
                         .flex()
                         .items_center()
                         .gap(px(6.))
-                        .child(div().flex_1().min_w_0().child(self.branch.clone()))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(privacy::editor(&self.branch)),
+                        )
                         .child(
                             self.button("git-branch-cancel", "Cancel")
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -995,7 +1003,12 @@ impl Render for GitControls {
                             .flex()
                             .items_center()
                             .gap(px(6.))
-                            .child(div().flex_1().min_w_0().child(self.message.clone()))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(privacy::editor(&self.message)),
+                            )
                             .child(if can_commit {
                                 self.primary_button("git-commit", "Commit")
                                     .on_click(cx.listener(|this, _, _, cx| {

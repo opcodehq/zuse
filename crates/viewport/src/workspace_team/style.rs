@@ -5,6 +5,7 @@
 use crate::assets::icon;
 use crate::onboarding::look;
 use crate::palette::tone;
+use crate::privacy::SensitiveText;
 use crate::settings_style as s;
 use gpui::{prelude::*, *};
 
@@ -250,7 +251,7 @@ pub(super) fn titled_row(
                                 .line_height(px(20.))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(look::text())
-                                .child(title.into()),
+                                .child(SensitiveText::new(title)),
                         )
                         .when_some(badge, |row, badge| row.child(badge)),
                 )
@@ -261,7 +262,7 @@ pub(super) fn titled_row(
                             .text_size(px(12.))
                             .line_height(px(17.))
                             .text_color(look::muted())
-                            .child(description),
+                            .child(SensitiveText::new(description)),
                     )
                 }),
         )
@@ -424,7 +425,7 @@ pub(super) fn banner(
                 .text_size(px(13.))
                 .line_height(px(19.))
                 .text_color(look::text())
-                .child(text.into()),
+                .child(SensitiveText::new(text)),
         )
         .when_some(trailing, |row, trailing| row.child(trailing))
 }
@@ -461,7 +462,7 @@ pub(super) fn empty(
                 .text_size(px(13.))
                 .line_height(px(19.))
                 .text_color(look::muted())
-                .child(body.into()),
+                .child(SensitiveText::new(body)),
         )
         .when_some(action, |v, action| v.child(div().pt(px(10.)).child(action)))
 }

@@ -1,4 +1,5 @@
 // The one sanitizer for markdown nobody here wrote: agent output and provider content (PR bodies, review comments).
+import { isKeyLink, keyNames } from "@/core/pastedKeyLinks";
 import DOMPurify from "dompurify";
 import katex from "katex";
 import "katex/dist/katex.min.css";
@@ -17,6 +18,10 @@ export const untrustedRenderer: MarkedExtension = {
     // Raw HTML is never trusted markup: it shows as text.
     html: (token: Tokens.HTML | Tokens.Tag) => escapeHtml(token.text),
     // Remote images would load third-party content (and report the viewer); show their alt text as a link.
+    // Markdown has no links in code, so a pasted key there shows as its name.
+    codespan: (token: Tokens.Codespan) => `<code>${escapeHtml(keyNames(token.text))}</code>`,
+    // A link to any file but a stored key would hide its path behind the name.
+    link: (token: Tokens.Link) => (token.href.startsWith("zuse-secret:") && !isKeyLink(token.raw) ? escapeHtml(token.raw) : false),
     image: (token: Tokens.Image) => `<a href="${escapeHtml(token.href)}">${escapeHtml(token.text || token.href)}</a>`,
   },
 };
@@ -156,7 +161,11 @@ export function purify(html: string) {
     DOMPurify.addHook("afterSanitizeAttributes", (node) => {
       if (node.tagName === "A") {
         const href = node.getAttribute("href") ?? "";
-        if (/^https?:|^mailto:/i.test(href)) {
+        if (href.startsWith("zuse-secret:")) {
+          node.removeAttribute("href");
+          node.setAttribute("title", "In a private file for 24 hours.");
+          node.setAttribute("data-key", "");
+        } else if (/^https?:|^mailto:/i.test(href)) {
           node.setAttribute("target", "_blank");
           node.setAttribute("rel", "noopener noreferrer");
           node.setAttribute("data-web", "");
@@ -171,8 +180,8 @@ export function purify(html: string) {
     });
   }
   const clean = DOMPurify.sanitize(html, {
-    // The default list plus zuse-file:, so file mention links reach the hook above and keep their path as the title.
-    ALLOWED_URI_REGEXP: /^(?:(?:(?:f|ht)tps?|mailto|tel|callto|sms|cid|xmpp|matrix|zuse-file):|[^a-z]|[a-z+.-]+(?:[^a-z+.\-:]|$))/i,
+    // The default list plus zuse-file: and zuse-secret:, so file mentions and pasted keys reach the hook above.
+    ALLOWED_URI_REGEXP: /^(?:(?:(?:f|ht)tps?|mailto|tel|callto|sms|cid|xmpp|matrix|zuse-file|zuse-secret):|[^a-z]|[a-z+.-]+(?:[^a-z+.\-:]|$))/i,
     FORBID_TAGS: ["style", "img", "form", "iframe", "svg", "math", "button", "textarea", "select"],
     FORBID_ATTR: ["style"],
   });

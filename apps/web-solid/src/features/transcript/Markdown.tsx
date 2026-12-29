@@ -4,6 +4,7 @@ import { Icon } from "@/ui/Icon";
 import { dynamic } from "@solidjs/web";
 import type { Tokens } from "marked";
 import { createEffect, createMemo, createSignal, For, Match, onCleanup, Show, Switch, untrack, type Accessor } from "solid-js";
+import { keyNames } from "@/core/pastedKeyLinks";
 import { copyText } from "./clipboard";
 import { HtmlPreview } from "./HtmlPreview";
 import { VisualizationReference } from "./VisualizationReference";
@@ -83,7 +84,7 @@ export function Markdown(props: { text: string; live: boolean; class?: string; h
                 {(reference) => <VisualizationReference chatId={props.chatId!} reference={reference()} />}
               </Match>
               <Match when={block().token.type === "code" && (block().token as Tokens.Code)}>
-                {(code) => <CodeBlock code={code().text} lang={code().lang} settled={settled()} closed={hasClosedFence(code().raw)} preview={props.htmlPreview} />}
+                {(code) => <CodeBlock code={keyNames(code().text)} lang={code().lang} settled={settled()} closed={hasClosedFence(code().raw)} preview={props.htmlPreview} />}
               </Match>
               <Match when={block().token.type === "list" && (block().token as Tokens.List)}>{(list) => <MdList list={list()} decorate={decorate} />}</Match>
               <Match when={block().token.type === "table" && (block().token as Tokens.Table)}>{(table) => <MdTable table={table()} decorate={decorate} />}</Match>

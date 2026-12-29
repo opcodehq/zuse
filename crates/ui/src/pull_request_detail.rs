@@ -31,11 +31,12 @@ use gpui::{
     Subscription, Task, Window, div, prelude::*, px,
 };
 use std::time::Duration;
-use std::{cell::RefCell, rc::Rc, sync::Arc, time::Instant};
+use std::{cell::RefCell, ops::Range, rc::Rc, sync::Arc, time::Instant};
 pub(crate) use summary::status_card_fill;
 use zuse_protocol::change_request_assessment::{CiState, Facts, check_failed, check_status};
 use zuse_protocol::{ChangeRequestDetail, ChangeRequestListItem};
 use zuse_rpc::methods;
+use zuse_viewport::privacy::SensitiveText;
 
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = shell, no_json)]
@@ -465,6 +466,8 @@ struct CodeRow {
     new: Option<u32>,
     kind: crate::changes::LineKind,
     spans: Vec<zuse_syntax::HighlightSpan>,
+    /// See [`crate::changes::DiffLine::sensitive`].
+    sensitive: Vec<Range<usize>>,
 }
 
 /// Patch rows, each file's path and first row, and each file's status.
@@ -501,6 +504,7 @@ fn code_rows(
             new: None,
             kind: LineKind::Meta,
             spans: Vec::new(),
+            sensitive: Vec::new(),
         });
         // The file's card header already says added or deleted.
         let notices = crate::changes::file_notices(&file)
@@ -514,6 +518,7 @@ fn code_rows(
                 new: None,
                 kind: LineKind::Meta,
                 spans: Vec::new(),
+                sensitive: Vec::new(),
             });
         }
         for hunk in file.hunks {
@@ -524,6 +529,7 @@ fn code_rows(
                 new: None,
                 kind: LineKind::Meta,
                 spans: Vec::new(),
+                sensitive: Vec::new(),
             });
             rows.extend(hunk.lines.into_iter().map(|line| {
                 CodeRow {
@@ -533,6 +539,7 @@ fn code_rows(
                         .map(|h| h.spans(&line).to_vec())
                         .unwrap_or_default(),
                     text: line.text.into(),
+                    sensitive: line.sensitive,
                     old: line.old_no,
                     new: line.new_no,
                     kind: line.kind,
@@ -2019,7 +2026,7 @@ impl PullRequestDetailPage {
                     .font_family(theme.font_mono.clone())
                     .text_size(px(11.0))
                     .text_color(theme.text_muted)
-                    .child(short_location(&location)),
+                    .child(SensitiveText::new(short_location(&location))),
             )
             .child(
                 crate::icons::icon(if expanded {

@@ -299,7 +299,7 @@ impl PullRequestDetailPage {
                 None => div()
                     .text_size(crate::typography::text_md())
                     .text_color(theme.text)
-                    .child(comment.body.clone())
+                    .child(SensitiveText::new(comment.body.clone()))
                     .into_any_element(),
             };
             comments = comments.child(

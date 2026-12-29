@@ -105,7 +105,7 @@ const rows = (key: string): { text: string; at: number; id?: string }[] => {
 export function closeList(restore: boolean, key: string) {
   const current = list();
   setList(null);
-  if (current?.kind === "history" && restore) setDraft(key, { text: current.origin, mentions: [], skills: [] });
+  if (current?.kind === "history" && restore) setDraft(key, { text: current.origin, mentions: [], skills: [], keys: [] });
 }
 
 export function toggleStash(key: string) {
@@ -121,7 +121,7 @@ export function stashDraft(key: string) {
   if (attachmentsFor(key).length) return fail(key, "Remove attachments before stashing this draft.");
   saveStash([{ id: crypto.randomUUID(), text, createdAt: Date.now() }, ...stash.items].slice(0, MAX_STASHED));
   closeList(false, key);
-  setDraft(key, { text: "", mentions: [], skills: [], annotations: [] });
+  setDraft(key, { text: "", mentions: [], skills: [], keys: [], annotations: [] });
   showFlash("stashed");
 }
 

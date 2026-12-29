@@ -336,7 +336,7 @@ impl Shell {
                 .py(px(6.0))
                 .text_size(crate::typography::text_sm())
                 .text_color(theme.text_muted)
-                .child(SharedString::from(text))
+                .child(SensitiveText::new(text))
         };
         let busy = self.discord_links.change.is_some();
         let row = |key: &'static str, glyph: &'static str, label: &str| {

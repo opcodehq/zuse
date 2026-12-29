@@ -18,6 +18,7 @@ use zuse_protocol::{
     ReadWorkspaceFileRequest, WorkspaceReadOnlyReason, WriteWorkspaceFileOutcome,
     WriteWorkspaceFileRequest,
 };
+use zuse_viewport::privacy::{Lines, SensitiveText};
 
 use super::{
     FileColumn, FilesCloseDisposition, FilesEvent, FilesSurface, chrome,
@@ -2756,7 +2757,7 @@ impl FilesSurface {
             .font_family(theme.font_sans.clone())
             .text_size(crate::typography::text_sm())
             .text_color(theme.text)
-            .child(name.to_string())
+            .child(SensitiveText::new(name.to_string()))
             .anchored_tooltip(crate::tooltip::Placement::Below, move |_, cx| {
                 cx.new(|_| FileEditorTooltip {
                     text: tooltip_path.clone(),
@@ -3668,7 +3669,7 @@ impl FilesSurface {
                             .font_family(theme.font_mono.clone())
                             .text_size(px(11.0))
                             .text_color(theme.text_faint)
-                            .child(SharedString::from(comment.location())),
+                            .child(SensitiveText::new(comment.location())),
                     )
                     .child(crate::comment_ui::render_comment_edit(
                         &comment,
@@ -3711,7 +3712,7 @@ impl FilesSurface {
                     .text_size(px(12.0))
                     .line_height(px(comments::CARD_LINE_HEIGHT))
                     .text_color(theme.text_dim)
-                    .child(SharedString::from(comment.body)),
+                    .child(SensitiveText::new(comment.body)),
             );
         crate::frost::frosted(crate::popover::CARD_RADIUS, crate::frost::MENU_BLUR, card)
             .into_any_element()
@@ -3878,6 +3879,7 @@ impl FilesSurface {
             &theme,
         );
         let row_height = self.preview.line_height();
+        let above = Lines::below(document.lines[..index].iter().rev());
         div()
             .min_h(row_height)
             .flex_none()
@@ -3915,7 +3917,11 @@ impl FilesSurface {
                     // the code size could drift from the geometry the glyphs
                     // are measured against.
                     .text_size(px(self.preview.preview_text_size()))
-                    .child(gpui::StyledText::new(line.clone()).with_runs(runs)),
+                    .child(
+                        SensitiveText::new(line.clone())
+                            .with_runs(runs)
+                            .below(above),
+                    ),
             )
             .into_any_element()
     }
@@ -3989,7 +3995,7 @@ fn centered_state(message: impl Into<SharedString>, color: gpui::Hsla) -> AnyEle
         .text_center()
         .text_size(px(11.5))
         .text_color(color)
-        .child(message.into())
+        .child(SensitiveText::new(message))
         .into_any_element()
 }
 

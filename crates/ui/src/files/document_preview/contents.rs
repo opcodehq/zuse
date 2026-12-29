@@ -8,6 +8,7 @@ use gpui::{
 };
 use std::{ops::Range, sync::Arc};
 use zuse_document_reader::{ContentsEntry, Document, TextDocument};
+use zuse_viewport::privacy::SensitiveText;
 
 const ROW_HEIGHT: f32 = 30.0;
 const MAX_HEIGHT: f32 = 360.0;
@@ -159,7 +160,12 @@ impl DocumentPreview {
                     view.open_contents(&opened, window, cx);
                 }
             }))
-            .child(div().max_w(px(220.)).truncate().child(title))
+            .child(
+                div()
+                    .max_w(px(220.))
+                    .truncate()
+                    .child(SensitiveText::new(title)),
+            )
             .child(
                 div()
                     .flex_none()
@@ -217,7 +223,7 @@ impl DocumentPreview {
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .child(entry.title.clone()),
+                                .child(SensitiveText::new(entry.title.clone())),
                         )
                     })
                     .collect::<Vec<_>>()

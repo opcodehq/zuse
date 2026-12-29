@@ -494,7 +494,7 @@ impl Pickers {
                         .line_clamp(2)
                         .text_size(crate::typography::text_xs())
                         .text_color(theme.text_muted)
-                        .child(text.to_owned()),
+                        .child(SensitiveText::new(text.to_owned())),
                 )
             });
 
@@ -519,7 +519,7 @@ impl Pickers {
                             .min_w_0()
                             .truncate()
                             .text_color(theme.text)
-                            .child(value),
+                            .child(SensitiveText::new(value)),
                     )
             };
             if let Some(price) = detail.row.model.description.clone() {

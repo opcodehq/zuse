@@ -9,6 +9,7 @@ use crate::tooltip::TooltipExt as _;
 use chrono::Utc;
 use gpui::{AnyElement, Context, FontWeight, SharedString, div, prelude::*, px};
 use zuse_i18n::messages as msg;
+use zuse_viewport::privacy::SensitiveText;
 
 use super::tray::TrayPill;
 use super::{Composer, ComposerEvent};
@@ -221,7 +222,7 @@ impl Composer {
                     .min_w_0()
                     .truncate()
                     .text_color(theme.text)
-                    .child(thread.name.clone()),
+                    .child(SensitiveText::new(thread.name.clone())),
             )
             .child(
                 div()
@@ -353,7 +354,7 @@ impl Composer {
                             .truncate()
                             .font_weight(FontWeight::NORMAL)
                             .text_color(theme.text)
-                            .child(item.label.clone()),
+                            .child(SensitiveText::new(item.label.clone())),
                     )
                     .children(item.command.clone().map(|command| {
                         div()
@@ -363,7 +364,7 @@ impl Composer {
                             .font_family(theme.font_mono.clone())
                             .text_size(px(11.0))
                             .text_color(theme.text_muted)
-                            .child(command)
+                            .child(SensitiveText::new(command))
                     })),
             )
             .children(elapsed.map(|elapsed| {

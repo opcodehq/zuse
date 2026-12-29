@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{AnyElement, App, Entity, SharedString, Task, Window, div, prelude::*, px};
+use zuse_viewport::privacy::SensitiveText;
 
 use crate::theme::Theme;
 
@@ -222,7 +223,12 @@ fn render_with_style(
                     theme.text_muted
                 }),
         )
-        .child(div().min_w_0().truncate().child(badge.label.clone()));
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .child(SensitiveText::new(badge.label.clone())),
+        );
     let body = div()
         .min_w_0()
         .flex()
@@ -341,21 +347,21 @@ fn card(
                         .bg(theme.muted_fill())
                         .text_size(px(13.0))
                         .text_color(theme.text_strong)
-                        .child(summary.to_owned()),
+                        .child(SensitiveText::new(summary.to_owned())),
                 )
             })
             .child(
                 div()
                     .text_size(px(12.0))
                     .text_color(theme.text)
-                    .child(badge.label.clone()),
+                    .child(SensitiveText::new(badge.label.clone())),
             )
             .when(!host.is_empty(), |el| {
                 el.child(
                     div()
                         .text_size(px(11.0))
                         .text_color(theme.text_muted)
-                        .child(host),
+                        .child(SensitiveText::new(host)),
                 )
             })
             .into_any_element()
@@ -434,7 +440,7 @@ fn card(
                             .text_size(px(12.0))
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(theme.text_strong)
-                            .child(badge.label.clone()),
+                            .child(SensitiveText::new(badge.label.clone())),
                     )
                     .child(
                         div()
@@ -512,7 +518,7 @@ fn detail_row(detail: &BadgeDetail, theme: &Theme) -> gpui::Div {
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .child(detail.location.clone()),
+                                .child(SensitiveText::new(detail.location.clone())),
                         )
                         .children(detail.tag.clone().map(|tag| {
                             div()
@@ -529,7 +535,7 @@ fn detail_row(detail: &BadgeDetail, theme: &Theme) -> gpui::Div {
                         .text_size(px(TEXT_SIZE))
                         .line_height(px(16.0))
                         .text_color(theme.text)
-                        .child(detail.body.clone()),
+                        .child(SensitiveText::new(detail.body.clone())),
                 ),
         )
 }

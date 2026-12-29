@@ -861,7 +861,9 @@ impl Shell {
             controls::notice(
                 &theme,
                 NoticeTone::Error,
-                div().child(format!("Couldn’t load automations. {error}")),
+                div().child(SensitiveText::new(format!(
+                    "Couldn’t load automations. {error}"
+                ))),
                 Some(
                     controls::btn(&theme, "automations-retry", Variant::Ghost, None, "Retry")
                         .when(retrying, |b| b.opacity(0.6))
@@ -1327,7 +1329,7 @@ impl Shell {
                                     .text_size(px(13.0))
                                     .font_weight(gpui::FontWeight::MEDIUM)
                                     .when(!config.enabled, |el| el.text_color(theme.text_muted))
-                                    .child(SharedString::from(config.name.clone())),
+                                    .child(SensitiveText::new(config.name.clone())),
                             )
                             .child(
                                 div()
@@ -1774,7 +1776,7 @@ impl Shell {
                 controls::notice(
                     &theme,
                     NoticeTone::Error,
-                    div().child(format!("Couldn’t load runs. {error}")),
+                    div().child(SensitiveText::new(format!("Couldn’t load runs. {error}"))),
                     None,
                 )
                 .mb(px(8.0)),
@@ -1937,7 +1939,7 @@ impl Shell {
                                             .overflow_hidden()
                                             .text_size(controls::xxs())
                                             .text_color(theme.danger)
-                                            .child(error),
+                                            .child(SensitiveText::new(error)),
                                     )
                                 })
                                 .when_some(
@@ -1954,7 +1956,7 @@ impl Shell {
                                                 .overflow_hidden()
                                                 .text_size(controls::xxs())
                                                 .text_color(theme.text_muted)
-                                                .child(preview),
+                                                .child(SensitiveText::new(preview)),
                                         )
                                     },
                                 ),

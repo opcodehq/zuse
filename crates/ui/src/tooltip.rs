@@ -2,6 +2,7 @@
 
 use crate::theme::Theme;
 use gpui::{AnyElement, App, Context, Div, SharedString, Window, div, prelude::*, px};
+use zuse_viewport::privacy::SensitiveText;
 
 pub use zuse_viewport::tooltip::{
     GAP, MAX_WIDTH, PAD_X, PAD_Y, Placement, RADIUS, SIDE_GAP, TEXT_SIZE, TooltipExt, text_tooltip,
@@ -39,7 +40,7 @@ pub fn chip(text: impl Into<SharedString>, theme: &Theme) -> AnyElement {
         surface(theme)
             .max_w(px(MAX_WIDTH))
             .font_weight(gpui::FontWeight::MEDIUM)
-            .child(text.into()),
+            .child(SensitiveText::new(text)),
     )
 }
 

@@ -56,6 +56,8 @@ pub enum ChipKind {
     Chat,
     /// A connected plugin, picked from the `@` menu.
     Plugin,
+    /// A pasted key, kept out of the message.
+    Key,
     /// A bare web URL, shown as its favicon and short label. Unlike the
     /// other kinds it has no pill and is not atomic: the caret can enter it,
     /// and then the editor shows the raw URL.
@@ -221,6 +223,7 @@ pub(crate) fn chip_icon(
         ChipKind::Link => ChipIcon::Favicon(SharedString::from(path.to_string())),
         ChipKind::Command => ChipIcon::Glyph(crate::icons::COMMAND),
         ChipKind::Chat => ChipIcon::Glyph(crate::icons::CHAT_ROUND_LINE),
+        ChipKind::Key => ChipIcon::Glyph(crate::icons::KEY_MINIMALISTIC),
         // A plugin shows its logo; one without a known logo keeps the plug.
         ChipKind::Plugin => match crate::plugin_logos::logo_image(path) {
             Some(logo) => ChipIcon::PluginLogo(logo),
@@ -494,7 +497,7 @@ pub(crate) fn chip_text(
     theme: &Theme,
 ) -> gpui::AnyElement {
     if spans.is_empty() {
-        return text.into_any_element();
+        return SensitiveText::new(text).into_any_element();
     }
     // Split runs at the padding (a default highlight changes nothing else),
     // so the family override lands on whole runs over the inherited style.
@@ -520,7 +523,7 @@ pub(crate) fn chip_text(
         }
     }
     highlights.sort_by_key(|(range, _)| range.start);
-    let styled = gpui::StyledText::new(text)
+    let styled = SensitiveText::new(text)
         .with_highlights(highlights)
         .with_font_family_overrides(
             pads.into_iter()

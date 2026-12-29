@@ -1198,6 +1198,7 @@ native-shortcut_delete_line_end = Bis zum Zeilenende löschen
 native-shortcut_delete_word = Vorheriges Wort löschen
 native-shortcut_stop_agent = Agent anhalten (zweimal drücken)
 native-shortcut_show_shortcuts = Tastenkürzel
+native-shortcut_sensitive_text = Vertraulichen Text ein- oder ausblenden
 native-shortcut_find_in_chat = Im Chat suchen
 native-shortcut_model_picker = Modellauswahl öffnen
 native-shortcut_reasoning = Denkaufwand wechseln
@@ -1462,6 +1463,15 @@ native-storage_measuring = Wird gemessen…
 
 # Context: Settings, Storage: the selected computer runs an older version.
 native-storage_outdated = Aktualisiere Zuse auf diesem Computer, um seinen Speicher zu sehen.
+
+# Context: Settings, General: switch that covers sensitive text on screen.
+native-hide_sensitive_text = Vertraulichen Text verbergen
+
+# Context: Settings, General: under that switch.
+native-hide_sensitive_text_detail = Verdeckt Schlüssel, Passwörter, E-Mail- und IP-Adressen sowie Geldbeträge, während du deinen Bildschirm teilst oder aufnimmst. Beim Kopieren und Senden wird weiterhin der echte Text verwendet.
+
+# Context: tooltip of the button in the window's corner while that switch is on. It turns the switch off.
+native-show_sensitive_text = Vertraulichen Text anzeigen
 
 native-keep_awake_group = Ruhezustand
 

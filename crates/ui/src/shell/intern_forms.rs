@@ -2010,7 +2010,7 @@ impl Shell {
                                 .truncate()
                                 .text_size(crate::typography::text_xs())
                                 .text_color(theme.text_faint)
-                                .children(detail),
+                                .children(detail.map(SensitiveText::new)),
                         )
                         .child(widgets::select_check(theme, checked))
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -3033,7 +3033,7 @@ impl Shell {
                 .id("intern-model-refusal")
                 .text_size(crate::typography::ui_rems(11.5))
                 .text_color(theme.danger)
-                .child(why)
+                .child(SensitiveText::new(why))
         });
         let column = || {
             div()
@@ -3306,7 +3306,7 @@ impl Shell {
                     .role(gpui::Role::Alert)
                     .text_size(crate::typography::ui_rems(12.0))
                     .text_color(theme.danger)
-                    .child(why)
+                    .child(SensitiveText::new(why))
             }))
             .child(submit)
             .into_any_element();
@@ -3476,7 +3476,7 @@ impl Shell {
                                 .pl(px(10.0))
                                 .text_size(crate::typography::ui_rems(11.5))
                                 .text_color(theme.text)
-                                .child(name[path.len() + 1..].to_owned()),
+                                .child(SensitiveText::new(name[path.len() + 1..].to_owned())),
                         );
                     }
                     if names.len() > 8 {

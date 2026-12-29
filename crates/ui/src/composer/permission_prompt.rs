@@ -109,7 +109,7 @@ impl Composer {
                             .line_height(px(20.))
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(theme.text_strong)
-                            .child(headline),
+                            .child(SensitiveText::new(headline)),
                     )
                     .when(queue > 1, |row| {
                         row.child(
@@ -138,7 +138,7 @@ impl Composer {
                             .line_height(px(17.))
                             .text_color(theme.text_muted)
                             .line_clamp(2)
-                            .child(detail.clone()),
+                            .child(SensitiveText::new(detail.clone())),
                     )
                     .child(
                         div()
@@ -152,6 +152,8 @@ impl Composer {
                             .hover(|s| s.underline())
                             .child("View full request")
                             .on_click(move |_, window, cx| {
+                                let shown = |text| zuse_viewport::privacy::with_dots(text, cx);
+                                let (title, detail) = (shown(&title), shown(&detail));
                                 let _ = window.prompt(
                                     gpui::PromptLevel::Info,
                                     &title,
@@ -177,7 +179,7 @@ impl Composer {
                     .text_size(px(11.))
                     .line_height(px(16.))
                     .text_color(theme.text)
-                    .child(detail),
+                    .child(SensitiveText::new(detail)),
             );
         }
         if !inline && !can_chat && !can_project {

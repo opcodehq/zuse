@@ -535,6 +535,9 @@ impl AppUpdate {
         let succeeded = status.error.is_none();
         self.status = Some(status);
         self.load_release_notes(cx);
+        if succeeded && self.available().is_none() && matches!(self.flow, Flow::Idle) {
+            self.install.clean_up_after_update(&self.data_dir);
+        }
         if succeeded && self.automatic {
             self.download_if_needed(cx);
         }
@@ -903,13 +906,13 @@ mod tests {
     fn a_packaged_copy_names_its_package_managers_command(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
             gpui_tokio::init(cx);
-            let update = AppUpdate::fixture_package(PackageManager::Winget, "9.9.9", cx);
+            let update = AppUpdate::fixture_package(PackageManager::Aur, "9.9.9", cx);
             let (label, action) = update.read(cx).strip().unwrap();
-            assert!(label.contains("winget upgrade OpcodeHQ.Zuse"), "{label}");
+            assert!(label.contains("yay -Syu zuse-bin"), "{label}");
             assert_eq!(action, StripAction::Explain);
 
             // Package managers carry no previews; those stay a download.
-            let update = AppUpdate::fixture_package(PackageManager::Winget, "9.9.9-preview.1", cx);
+            let update = AppUpdate::fixture_package(PackageManager::Aur, "9.9.9-preview.1", cx);
             assert_eq!(update.read(cx).package_command(), None);
 
             // The Homebrew cask leaves updating to the app.

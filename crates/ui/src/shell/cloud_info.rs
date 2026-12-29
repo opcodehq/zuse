@@ -428,7 +428,13 @@ impl ChatSurface {
                     .id("cloud-sync-path")
                     .aria_label(tr(cx, msg::native::copy_local_sync_folder))
                     .child(icon(icons::FOLDER).size(px(14.)))
-                    .child(div().min_w_0().flex_1().truncate().child(path))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .truncate()
+                            .child(SensitiveText::new(path)),
+                    )
                     .child(icon(icons::COPY).size(px(14.)))
                     .on_click(cx.listener(move |_, _, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
@@ -465,7 +471,7 @@ impl ChatSurface {
                     .px(px(8.))
                     .py(px(6.))
                     .text_color(theme.danger)
-                    .child(error),
+                    .child(SensitiveText::new(error)),
             );
         }
         card.into_any_element()

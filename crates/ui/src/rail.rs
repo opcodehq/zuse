@@ -10,6 +10,7 @@ use std::{
 };
 
 use zuse_doc::{MessagePart, MessageRole, SessionMessageEntry};
+use zuse_viewport::privacy::SensitiveText;
 
 use crate::motion;
 use crate::popover;
@@ -702,7 +703,7 @@ impl Transcript {
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(popup.text)
                             .line_clamp(1)
-                            .child(title),
+                            .child(SensitiveText::new(title)),
                     )
                     .child(
                         div()
@@ -712,7 +713,7 @@ impl Transcript {
                             .text_size(crate::typography::text_xs())
                             .text_color(popup.text_muted)
                             .line_clamp(2)
-                            .child(reply),
+                            .child(SensitiveText::new(reply)),
                     )
                     .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                         if *hovered {

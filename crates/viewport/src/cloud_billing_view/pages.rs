@@ -187,7 +187,7 @@ fn caption(text: impl Into<SharedString>) -> Div {
         .text_size(px(11.))
         .line_height(px(15.))
         .text_color(palette::rgb(MUTED))
-        .child(text.into())
+        .child(SensitiveText::new(text))
 }
 fn amount(text: impl Into<SharedString>, size: f32) -> Div {
     div()
@@ -195,7 +195,7 @@ fn amount(text: impl Into<SharedString>, size: f32) -> Div {
         .line_height(px(size * 1.25))
         .font_weight(FontWeight::MEDIUM)
         .text_color(palette::rgb(TEXT))
-        .child(text.into())
+        .child(SensitiveText::new(text))
 }
 fn alert(error: &str) -> Div {
     s::frame().child(s::card().child(note(error, true)))
@@ -398,7 +398,7 @@ fn table_row(row: Row) -> Stateful<Div> {
             .line_height(px(16.))
             .text_color(palette::rgb(TEXT))
             .when(row.heading, |v| v.font_weight(FontWeight::MEDIUM))
-            .child(row.title),
+            .child(SensitiveText::new(row.title)),
     );
     if let Some(detail) = row.detail {
         copy = copy.child(caption(detail).truncate());
@@ -424,7 +424,7 @@ fn table_row(row: Row) -> Stateful<Div> {
         .line_height(px(16.))
         .text_color(palette::rgb(TEXT))
         .when(row.heading, |v| v.font_weight(FontWeight::MEDIUM))
-        .child(row.spend);
+        .child(SensitiveText::new(row.spend));
     if let Some(hint) = row.hint {
         spend = spend.tip(hint);
     }

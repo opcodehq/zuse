@@ -32,6 +32,7 @@ use zuse_engine::registry::{HarnessDescriptor, descriptor_enabled};
 use zuse_protocol::{HarnessId, HarnessUpdatePhase, HarnessUpdatePolicy, HarnessUpdateStatus};
 
 use zuse_rpc::methods;
+use zuse_viewport::privacy::SensitiveText;
 
 use crate::motion;
 use crate::pickers::visible_harnesses;
