@@ -151,11 +151,8 @@ export async function startGithub(root) {
       }
       if (path === "graphql") {
         const asked = stdin ? JSON.parse(stdin) : { query: fields.query, variables: fields };
-        const include = (status, body) => (args.includes("--include") ? `HTTP/2.0 ${status}\r\nX-Oauth-Scopes: repo\r\n\r\n${body}` : body);
-        if (reviews.state.limited && args.includes("--include")) return [false, include("403 Forbidden", JSON.stringify({ message: "API rate limit exceeded" })), "gh: API rate limit exceeded (HTTP 403)"];
         const reply = reviews.graphql(asked.query, asked.variables);
-        if (reply?.lost) return [false, "", "unexpected EOF"];
-        return [!reply?.errors, include("200 OK", JSON.stringify(reply ?? { data: graphql(asked.query, asked.variables) }))];
+        return [!reply?.errors, JSON.stringify(reply ?? { data: graphql(asked.query, asked.variables) })];
       }
       const reply = api(method, path, stdin ? JSON.parse(stdin) : undefined);
       if (args.some((arg) => arg.includes("github.diff"))) return [true, reply.diff?.() ?? ""];
@@ -206,8 +203,18 @@ export async function startGithub(root) {
       refresh();
       const path = request.url.replace(/^\//, "");
       let status = 200, body;
-      if (path === "gh") { const { args, stdin } = JSON.parse(text); if (args.includes("--include")) await reviews.state.hold; const [ok, out, error] = gh(args, stdin); body = JSON.stringify({ ok, out, error }); }
-      else if (path === "graphql") { const { query, variables } = JSON.parse(text); body = JSON.stringify(reviews.graphql(query, variables) ?? { data: graphql(query, variables) }); }
+      if (path === "gh") { const { args, stdin } = JSON.parse(text); const [ok, out, error] = gh(args, stdin); body = JSON.stringify({ ok, out, error }); }
+      else if (path === "graphql") {
+        const { query, variables } = JSON.parse(text);
+        if (reviews.about(query)) {
+          await reviews.state.hold;
+          if (reviews.state.limited) { response.writeHead(403, { "content-type": "application/json", "retry-after": "1" }).end(JSON.stringify({ message: "API rate limit exceeded" })); return; }
+        }
+        const reply = reviews.graphql(query, variables);
+        if (reply?.lost) { response.destroy(); return; }
+        response.setHeader("x-oauth-scopes", "repo");
+        body = JSON.stringify(reply ?? { data: graphql(query, variables) });
+      }
       else {
         const reply = api(request.method, path, text ? JSON.parse(text) : undefined);
         status = reply.status;

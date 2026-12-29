@@ -127,10 +127,30 @@ impl PullRequestDetailPage {
     /// The sheet over the bar.
     pub(super) fn review_sheet(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let desk = self.desk.read(cx);
-        let finished = desk.finished(cx).filter(|_| !self.review_panel.again);
-        let finished = finished.map(|(verdict, sent)| (verdict, sent.clone()));
-        let body = match finished {
-            Some((verdict, sent)) => vec![self.sent_card(verdict, &sent, theme, cx)],
+        let sent = desk.last_sent(cx).filter(|_| !self.review_panel.again);
+        let sent = sent.map(|(verdict, sent)| (verdict, sent.clone()));
+        let body = match sent {
+            Some((verdict, sent)) => {
+                let left: Vec<ReviewDraft> = desk.misplaced().cloned().collect();
+                let mut body = vec![self.sent_card(verdict, &sent, theme, cx)];
+                if !left.is_empty() {
+                    let left = self.misplaced_comments(&left, theme, cx);
+                    body.push(
+                        div()
+                            .id("pr-review-left")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .p(px(PADDING))
+                            .border_t_1()
+                            .border_color(theme.border)
+                            .text_size(crate::typography::text_sm())
+                            .child(left)
+                            .into_any_element(),
+                    );
+                }
+                body
+            }
             None => self.review_form(theme, cx),
         };
         let sheet = crate::popover::popover_card(theme)
@@ -575,6 +595,7 @@ impl PullRequestDetailPage {
             .child(crate::icons::icon(glyph).size(px(30.0)).text_color(color));
         div()
             .debug_selector(|| "pr-review-sent".into())
+            .flex_none()
             .px(px(PADDING))
             .pt(px(40.0))
             .pb(px(22.0))

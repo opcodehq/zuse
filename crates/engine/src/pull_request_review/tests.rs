@@ -442,14 +442,6 @@ async fn what_an_account_may_do_is_known_before_writing() {
     );
     let writer = |site: &mut Site| (site.locked, site.permission) = (true, "WRITE");
     assert_eq!(access(writer).await, (None, None));
-    assert_eq!(
-        access(|site| site.scopes = Some("gist, read:org")).await,
-        (Some(ReviewBlock::ReadOnlySignIn), None)
-    );
-    assert_eq!(
-        access(|site| site.scopes = Some("gist, repo")).await,
-        (None, None)
-    );
 }
 
 #[tokio::test(start_paused = true)]

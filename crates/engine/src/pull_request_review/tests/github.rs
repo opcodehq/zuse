@@ -57,7 +57,6 @@ pub(super) struct Site {
     pub(super) archived: bool,
     pub(super) locked: bool,
     pub(super) permission: &'static str,
-    pub(super) scopes: Option<&'static str>,
     pub(super) viewed: BTreeMap<String, &'static str>,
     pub(super) resolved: BTreeMap<String, bool>,
     /// Lines GitHub doesn't take a comment on, whatever the diff says.
@@ -82,7 +81,6 @@ impl Site {
             archived: false,
             locked: false,
             permission: "READ",
-            scopes: None,
             viewed: BTreeMap::new(),
             resolved: BTreeMap::new(),
             closed_lines: Vec::new(),
@@ -209,11 +207,10 @@ impl GitHub {
     }
 }
 
-pub(super) fn output(body: Value, scopes: Option<&str>) -> ProcessOutput {
-    let scopes = scopes.map_or_else(String::new, |s| format!("X-Oauth-Scopes: {s}\r\n"));
+pub(super) fn output(body: Value) -> ProcessOutput {
     ProcessOutput {
         success: body["errors"].is_null(),
-        stdout: format!("HTTP/2.0 200 OK\r\n{scopes}\r\n{body}").into_bytes(),
+        stdout: body.to_string().into_bytes(),
         stderr: Vec::new(),
         stdout_truncated: false,
     }
@@ -288,17 +285,13 @@ impl GitHub {
                 return Ok(failure("gh: API rate limit exceeded (HTTP 403)"));
             }
             Some(Fault::GaveUp) => {
-                return Ok(output(
-                    json!({ "data": null, "errors": [
+                return Ok(output(json!({ "data": null, "errors": [
                         { "message": "Something went wrong while executing your query." }
-                    ] }),
-                    None,
-                ));
+                    ] })));
             }
             Some(Fault::Refused(message)) => {
                 return Ok(output(
                     json!({ "data": null, "errors": [{ "type": "FORBIDDEN", "message": message }] }),
-                    None,
                 ));
             }
             Some(Fault::Late(time)) => site.late = time,
@@ -350,7 +343,7 @@ impl GitHub {
         if matches!(fault, Some(Fault::LostAfter)) {
             return Err(ProcessRunError::Timeout);
         }
-        Ok(output(answer, site.scopes))
+        Ok(output(answer))
     }
 }
 

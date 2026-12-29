@@ -173,8 +173,6 @@ try {
   await says("Can you round this to whole cents?", PANEL);
   assert.equal((await review(52)).drafts.find((draft) => draft.body.startsWith("Please leave")).place.line, 7, "the comment followed its line");
   await shot("new-commits");
-  await pressText("Move to summary", PANEL);
-  await page.waitFor(`document.querySelector('${PANEL} textarea').value.includes("Can you round this to whole cents?")`);
 
   // A rate limit posts nothing and keeps everything.
   await pressText("Request changes", `${PANEL} .ws-review-verdicts`);
@@ -184,6 +182,8 @@ try {
   await shot("rate-limit");
   assert.equal(others.reviews?.length ?? 0, 0, "nothing reached GitHub");
   github.reviews.limited = false;
+  // Zuse asks nothing until the time GitHub gave is over.
+  await wait(1100);
 
   // GitHub takes the review, but its answer is lost. Pressing twice doesn't post twice either.
   github.reviews.loseNext = "after";
@@ -193,7 +193,14 @@ try {
   await wait(1000);
   assert.deepEqual(world.writes, ["review #52 REQUEST_CHANGES"]);
   assert.equal(others.reviews.length, 1);
-  assert.equal((await review(52)).drafts.length, 0);
+  // The comment without a place stays, and the sheet says both. Its text can still be used.
+  await says("1 comment no longer fits the changes", PANEL);
+  assert.equal((await review(52)).drafts.length, 1);
+  await shot("sent-one-left");
+  await pressText("Move to summary", PANEL);
+  await page.waitFor(`document.querySelector('${PANEL} textarea').value.includes("Can you round this to whole cents?")`);
+  await page.eval(`(() => { const e = document.querySelector('${PANEL} textarea'); e.value = ""; e.dispatchEvent(new InputEvent("input", { bubbles: true })); })()`);
+  await page.waitFor(`!!document.querySelector('${PANEL} .ws-review-sent') && !document.querySelector('${PANEL} .ws-review-lost')`);
   await shot("sent");
   await theme("light");
   await shot("sent-light");

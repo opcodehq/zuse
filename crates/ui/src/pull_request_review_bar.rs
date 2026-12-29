@@ -57,7 +57,10 @@ impl PullRequestDetailPage {
         let drafts = desk.ready(cx).len();
         let waiting = drafts + desk.misplaced().count();
         let block = desk.access().and_then(|access| access.blocked);
-        let finished = desk.finished(cx).map(|(verdict, _)| verdict);
+        let finished = desk
+            .last_sent(cx)
+            .filter(|_| desk.misplaced().next().is_none())
+            .map(|(verdict, _)| verdict);
         let seen_all = total > 0 && viewed == total;
         let end = match block.filter(|_| waiting == 0) {
             Some(block) => div()

@@ -73,6 +73,8 @@ export function createReviews({ login, prs, diff, files, head, url, writes }) {
     state,
     /** Reviews others can see, for the pull request itself. */
     listed: (pr) => reviewsOf(pr).filter((review) => review.state !== "PENDING").map((review) => ({ id: review.id, url: link(pr, review.id), body: review.body, state: review.state, submittedAt: review.at, createdAt: review.at, author: actor(review.login) })),
+    /** Whether a request is Zuse reviewing, and not only reading a pull request. */
+    about: (query) => /viewerViewedState|(add|submit|delete)PullRequestReview|on PullRequestReview \{|esolveReviewThread\(|FileAsViewed/.test(query),
     /** Answers what is about reviews; null for everything else. `lost` cuts the connection. */
     graphql(query, variables) {
       const pr = prs.get(+(variables.number ?? String(variables.pull ?? "").slice(3)));

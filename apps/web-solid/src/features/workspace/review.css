@@ -117,6 +117,7 @@
 .ws-review-foot .btn { height: 32px; padding: 0 14px; border-radius: 6px; font-size: var(--text-sm); }
 .ws-review-foot .btn[data-variant="default"] { border-color: color-mix(in srgb, var(--text) 16%, transparent); background: color-mix(in srgb, var(--text) 6%, transparent); }
 /* Comments whose code is gone. */
+.ws-review-left { border-top: 1px solid var(--border-alpha); }
 .ws-review-lost { display: flex; flex-direction: column; gap: 6px; padding: 12px 14px 8px; border: 1px dashed color-mix(in srgb, var(--warning) 42%, var(--border)); border-radius: 12px; }
 .ws-review-lost > :first-child { font-size: 11px; }
 .ws-review-lost > p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }

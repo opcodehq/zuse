@@ -440,11 +440,11 @@ impl ReviewDesk {
         self.pressed.is_some() || self.review().is_some_and(|review| review.sending.is_some())
     }
 
-    /// The review that was sent, while nothing new has been written.
-    pub(crate) fn finished(&self, cx: &App) -> Option<(ReviewVerdict, &SentReview)> {
+    /// The review that was sent, while nothing new has been written. Comments
+    /// that no longer fit may be left over.
+    pub(crate) fn last_sent(&self, cx: &App) -> Option<(ReviewVerdict, &SentReview)> {
         let sent = self.review()?.sent.as_ref()?;
         let nothing_new = self.ready(cx).is_empty()
-            && self.misplaced().next().is_none()
             && self.summary.text(cx).trim().is_empty()
             && self.notice().is_none()
             && !self.is_busy();

@@ -327,10 +327,26 @@ fn a_double_press_posts_once_with_the_words_on_screen(cx: &mut TestAppContext) {
         assert!(desk.placed().is_empty());
         assert_eq!(desk.summary().read(cx).text(), "");
         assert_eq!(desk.verdict(), ReviewVerdict::Comment);
-        let finished = desk.finished(cx).map(|(verdict, _)| verdict);
+        let finished = desk.last_sent(cx).map(|(verdict, _)| verdict);
         assert_eq!(finished, Some(ReviewVerdict::RequestChanges));
         assert_eq!(desk.notice(), None);
     });
+
+    // A comment that couldn't go along doesn't hide that the rest was sent.
+    host.change(|review| {
+        review.drafts.push(ReviewDraft {
+            id: "left".into(),
+            body: "No place for this".into(),
+            place: DraftPlace::Reply {
+                thread_id: "gone".into(),
+            },
+            misplaced: true,
+        });
+    });
+    until(cx, &runtime, |cx| {
+        desk.read_with(cx, |desk, _| desk.misplaced().count() == 1)
+    });
+    desk.read_with(cx, |desk, cx| assert!(desk.last_sent(cx).is_some()));
 }
 
 #[gpui::test]

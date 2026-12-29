@@ -23,12 +23,14 @@ interface BarProps extends ReviewActions {
   onShow: (id: string) => void;
 }
 
-/** The review that was sent, while nothing new has been written. */
-const finished = (desk: ReviewDesk): (SentReview & { verdict: Verdict }) | null => {
+/** The review that was sent, while nothing new has been written. Comments that no longer fit may be left over. */
+const lastSent = (desk: ReviewDesk): (SentReview & { verdict: Verdict }) | null => {
   const sent = desk.review?.sent;
-  const waiting = desk.ready.length || desk.misplaced.length || desk.summary.trim() || desk.problem || desk.busy;
+  const waiting = desk.ready.length || desk.summary.trim() || desk.problem || desk.busy;
   return sent?.verdict && !waiting ? { ...sent, verdict: sent.verdict } : null;
 };
+/** The same, once there is nothing left to do. */
+const finished = (desk: ReviewDesk) => (desk.misplaced.length ? null : lastSent(desk));
 const iconOf = (verdict: Verdict) => VERDICTS.find((choice) => choice.value === verdict)!.icon;
 
 /** The comments that would be sent, as they come in the changes, then replies to threads that are not in them. */
@@ -102,9 +104,17 @@ function ReviewSheet(props: SheetProps) {
   const review = () => desk().review;
   const blocked = () => review()?.access?.blocked;
   const [again, setAgain] = createSignal(false);
-  const sent = () => (again() ? null : finished(desk()));
+  const sent = () => (again() ? null : lastSent(desk()));
   return (
-    <Show when={!sent()} fallback={<SentCard sent={sent()!} onAgain={() => setAgain(true)} />}>
+    <Show
+      when={!sent()}
+      fallback={
+        <>
+          <SentCard sent={sent()!} onAgain={() => setAgain(true)} />
+          <Show when={desk().misplaced.length}><div class="ws-review-body ws-review-left"><Misplaced desk={desk()} /></div></Show>
+        </>
+      }
+    >
       <header class="ws-review-head">
         <h3 class="ws-review-title">Finish your review</h3>
         <IconButton icon="close" label="Close" size="sm" onClick={() => props.onClose()} />

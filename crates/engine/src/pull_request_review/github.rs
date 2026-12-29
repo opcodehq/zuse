@@ -2,6 +2,7 @@
 //! GitHub certainly did nothing, because a write that may have arrived must
 //! not be repeated.
 use super::super::*;
+use crate::github_http::NoReply;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use zuse_protocol::{
@@ -126,17 +127,31 @@ impl Answer {
 
 impl GitHubCli {
     async fn review_api(&self, query: &str, variables: Value) -> Result<Answer, Failure> {
+        let payload = json!({ "query": query, "variables": variables });
+        match self.direct_http() {
+            Some(client) => {
+                let reply = client
+                    .graphql_reply(&payload)
+                    .await
+                    .map_err(|why| match why {
+                        NoReply::SignedOut => Failure::new(ReviewProblemKind::SignedOut),
+                        NoReply::RateLimited => Failure::new(ReviewProblemKind::RateLimited),
+                        NoReply::Offline => Failure::new(ReviewProblemKind::Offline),
+                        NoReply::Lost => Failure::Unknown,
+                    })?;
+                read_answer(reply.body.as_bytes(), reply.status, reply.scopes)
+            }
+            None => self.review_through_gh(&payload).await,
+        }
+    }
+
+    /// Where GitHub is only reached through a managed `gh`.
+    async fn review_through_gh(&self, payload: &Value) -> Result<Answer, Failure> {
         let output = self
             .runner
             .run(ProcessRequest {
-                args: ["api", "graphql", "--include", "--input", "-"]
-                    .map(str::to_owned)
-                    .into(),
-                stdin: Some(
-                    json!({ "query": query, "variables": variables })
-                        .to_string()
-                        .into_bytes(),
-                ),
+                args: ["api", "graphql", "--input", "-"].map(str::to_owned).into(),
+                stdin: Some(payload.to_string().into_bytes()),
                 ..github_request()
             })
             .await
@@ -146,55 +161,22 @@ impl GitHubCli {
                 }
                 ProcessRunError::Timeout | ProcessRunError::Io => Failure::Unknown,
             })?;
-        let text = String::from_utf8_lossy(&output.stdout);
-        let (head, body) = split_response(&text);
-        let value: Option<Value> = serde_json::from_str(body).ok();
-        let status = head
-            .split_whitespace()
-            .nth(1)
-            .and_then(|status| status.parse::<u16>().ok());
-        // GitHub gave up midway, whatever else the answer says.
-        if value.as_ref().is_some_and(gave_up) {
-            return Err(Failure::Unknown);
-        }
-        if let Some(value) = &value
-            && status.is_none_or(|status| status < 300)
-            && value.get("data").is_some_and(Value::is_object)
-        {
-            return Ok(Answer {
-                data: value["data"].clone(),
-                errors: value["errors"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(refusal)
-                    .collect(),
-                scopes: header(head, "x-oauth-scopes").map(str::to_owned),
-            });
+        let said = String::from_utf8_lossy(&output.stderr);
+        let status = said
+            .split_once("(HTTP ")
+            .and_then(|(_, rest)| rest.get(..3)?.parse().ok());
+        let answer = read_answer(&output.stdout, status.unwrap_or(200), None);
+        if answer.is_ok() {
+            return answer;
         }
         match classify_github_failure(&output.stderr) {
-            ChangeRequestError::RateLimited => {
-                return Err(Failure::new(ReviewProblemKind::RateLimited));
-            }
-            ChangeRequestError::Authentication => {
-                return Err(Failure::new(ReviewProblemKind::SignedOut));
-            }
+            ChangeRequestError::RateLimited => Err(Failure::new(ReviewProblemKind::RateLimited)),
+            ChangeRequestError::Authentication => Err(Failure::new(ReviewProblemKind::SignedOut)),
             // The name didn't even resolve, so nothing was sent.
-            _ if String::from_utf8_lossy(&output.stderr).contains("error connecting to") => {
-                return Err(Failure::new(ReviewProblemKind::Offline));
+            _ if said.contains("error connecting to") => {
+                Err(Failure::new(ReviewProblemKind::Offline))
             }
-            _ => {}
-        }
-        // A proxy's error page, or a server that failed midway, says nothing
-        // about what GitHub did.
-        let Some(value) = value.filter(|_| status.is_none_or(|status| status < 500)) else {
-            return Err(Failure::Unknown);
-        };
-        let error = value["errors"].as_array().and_then(|errors| errors.first());
-        match error {
-            Some(error) => Err(Failure::Not(refusal(error).1)),
-            None if value["message"].is_string() => Err(Failure::Not(refusal(&value).1)),
-            None => Err(Failure::Unknown),
+            _ => answer,
         }
     }
 
@@ -502,21 +484,26 @@ fn read_context(data: &Value, scopes: Option<&str>) -> Option<Context> {
     })
 }
 
-/// `gh api --include` prints the status line and headers above the body.
-fn split_response(text: &str) -> (&str, &str) {
-    if !text.starts_with("HTTP/") {
-        return ("", text);
+fn read_answer(body: &[u8], status: u16, scopes: Option<String>) -> Result<Answer, Failure> {
+    // A proxy's error page, or a server that failed midway, says nothing about
+    // what GitHub did.
+    let value = serde_json::from_slice::<Value>(body)
+        .ok()
+        .filter(|value| status < 500 && !gave_up(value))
+        .ok_or(Failure::Unknown)?;
+    let errors = value["errors"].as_array().map_or(&[][..], Vec::as_slice);
+    if status < 300 && value["data"].is_object() {
+        return Ok(Answer {
+            data: value["data"].clone(),
+            errors: errors.iter().map(refusal).collect(),
+            scopes,
+        });
     }
-    text.split_once("\r\n\r\n")
-        .or_else(|| text.split_once("\n\n"))
-        .unwrap_or((text, ""))
-}
-
-fn header<'a>(head: &'a str, name: &str) -> Option<&'a str> {
-    head.lines()
-        .filter_map(|line| line.split_once(':'))
-        .find(|(key, _)| key.trim().eq_ignore_ascii_case(name))
-        .map(|(_, value)| value.trim())
+    match errors.first() {
+        Some(error) => Err(Failure::Not(refusal(error).1)),
+        None if value["message"].is_string() => Err(Failure::Not(refusal(&value).1)),
+        None => Err(Failure::Unknown),
+    }
 }
 
 fn gave_up(value: &Value) -> bool {
@@ -552,12 +539,40 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_response_is_read_with_or_without_its_headers() {
-        let (head, body) =
-            split_response("HTTP/2.0 200 OK\r\nX-Oauth-Scopes: repo, gist\r\n\r\n{\"data\":{}}");
-        assert_eq!(header(head, "x-oauth-scopes"), Some("repo, gist"));
-        assert_eq!(body, "{\"data\":{}}");
-        assert_eq!(split_response("{}"), ("", "{}"));
+    fn only_an_answer_from_github_says_nothing_happened() {
+        let read = |status, body: &str| read_answer(body.as_bytes(), status, None).map(drop);
+        assert_eq!(read(200, r#"{"data":{}}"#), Ok(()));
+        for (status, body) in [
+            (502, "<html>"),
+            (502, r#"{"message":"Server Error"}"#),
+            (200, r#"{"data":{"#),
+            (
+                200,
+                r#"{"data":{},"errors":[{"message":"Something went wrong"}]}"#,
+            ),
+        ] {
+            assert_eq!(read(status, body), Err(Failure::Unknown), "{status} {body}");
+        }
+        let refused = read(
+            403,
+            r#"{"message":"Resource not accessible by integration"}"#,
+        );
+        assert!(matches!(
+            refused,
+            Err(Failure::Not(why)) if why.kind == ReviewProblemKind::NotAllowed
+        ));
+    }
+
+    #[test]
+    fn a_classic_token_without_access_to_repositories_cant_review() {
+        let data = json!({ "repository": { "pullRequest": { "id": "PR", "headRefOid": "1" } } });
+        let blocked = |scopes| read_context(&data, scopes).unwrap().access.blocked;
+        assert_eq!(
+            blocked(Some("gist, read:org")),
+            Some(ReviewBlock::ReadOnlySignIn)
+        );
+        assert_eq!(blocked(Some("gist, repo")), None);
+        assert_eq!(blocked(None), None);
     }
 
     #[test]
