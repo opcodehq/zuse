@@ -138,9 +138,9 @@ pub(super) fn persona(workspace: &str, intern: &Intern) -> Persona {
     Persona {
         picture: crate::intern_chat::avatars::picture_path(workspace, intern),
         name: intern.config.name.chars().take(80).collect(),
-        avatar: Some(intern.config.avatar.clone().unwrap_or_else(|| {
-            zuse_protocol::presentation::intern_mascots::default_avatar(&intern.id)
-        })),
+        avatar: Some(zuse_protocol::presentation::intern_mascots::avatar_of(
+            intern,
+        )),
     }
 }
 impl Slack {

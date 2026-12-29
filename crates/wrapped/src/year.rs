@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use zuse_protocol::{
     interns::Intern,
     model_names,
-    presentation::intern_mascots::default_avatar,
+    presentation::intern_mascots::avatar_of,
     pull_request_links::{ClaimSource, OwnedPullRequest},
     usage::MeteredRecord,
     voice::is_orchestrator_chat,
@@ -108,11 +108,7 @@ fn model_name(id: &str) -> Option<String> {
 fn face(intern: &Intern) -> InternFace {
     InternFace {
         name: intern.config.name.clone(),
-        avatar: intern
-            .config
-            .avatar
-            .clone()
-            .unwrap_or_else(|| default_avatar(&intern.id)),
+        avatar: avatar_of(intern),
         image: intern.config.avatar_image.clone(),
     }
 }

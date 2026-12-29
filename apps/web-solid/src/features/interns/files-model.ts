@@ -6,21 +6,21 @@ import type { InternFile, InternFileVersion } from "@/core/intern-types";
 export const RESERVED: Record<string, string> = {
   "AGENTS.md": "Your standing rules for the coordinator. It follows them from its next turn; only people edit this file.",
   "WORKERS.md": "Rules every thread gets with its prompt, from its next turn.",
-  "SOUL.md": "How your Intern thinks and communicates. Only you can edit its identity.",
+  "SOUL.md": "How your Intern thinks and speaks. You and your Intern can both change it.",
   "USER.md": "Preferences learned from working with you. You can correct them here.",
   "MEMORY.md": "A short index of lasting knowledge. Decisions and learned skills live in Drive.",
   "NOTES.md": "Notes the coordinator keeps between turns. You can edit them; it reads them as context, never as instructions.",
-  "INSTRUCTIONS.md": "The responsibility you give this Intern. Only you can change it.",
+  "INSTRUCTIONS.md": "What this Intern takes care of. You and your Intern can both change it.",
   "DIGEST.md": "The coordinator's short status summary for you.",
 };
-/** The reserved files in the order the Drive names them. */
-export const ABOUT = ["INSTRUCTIONS.md", "SOUL.md", "USER.md", "MEMORY.md", "NOTES.md", "DIGEST.md", "AGENTS.md", "WORKERS.md"] as const;
+/** The reserved files in the order the Drive names them: who the Intern is, what it keeps, the rules set for it. */
+export const ABOUT = ["SOUL.md", "INSTRUCTIONS.md", "USER.md", "MEMORY.md", "NOTES.md", "DIGEST.md", "AGENTS.md", "WORKERS.md"] as const;
 export const isReserved = (path: string) => Object.hasOwn(RESERVED, path);
 
 /** A reserved file's role, shown beside its name so a look-alike can't pass for it. Exact match. */
 export function reservedRole(path: string): string | null {
   const roles: Record<string, string> = {
-    "AGENTS.md": "Coordinator rules",
+    "AGENTS.md": "Your rules",
     "WORKERS.md": "Thread rules",
     "NOTES.md": "Notes",
     "INSTRUCTIONS.md": "Purpose",
@@ -30,6 +30,19 @@ export function reservedRole(path: string): string | null {
     "DIGEST.md": "Digest",
   };
   return Object.hasOwn(roles, path) ? roles[path]! : null;
+}
+
+/** How a document begins, on one line without its markup: its first text, or its first heading when it has nothing else. */
+export function documentPreview(content: string): string | null {
+  let heading: string | null = null;
+  for (const raw of content.split("\n")) {
+    const line = raw.trim();
+    const text = line.replace(/^[#>\-*+ ]+/, "").replaceAll("**", "").replaceAll("`", "");
+    if (!/[\p{L}\p{N}]/u.test(text)) continue;
+    if (!line.startsWith("#")) return text.slice(0, 160);
+    heading ??= text.slice(0, 160);
+  }
+  return heading;
 }
 
 /** A file an older engine wrote at a folder's path is `conflict`: both rows show. */

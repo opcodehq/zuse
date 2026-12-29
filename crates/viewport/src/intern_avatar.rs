@@ -75,11 +75,7 @@ impl InternFace {
 
     pub fn of(intern: &Intern) -> Self {
         Self {
-            avatar: intern
-                .config
-                .avatar
-                .clone()
-                .unwrap_or_else(|| intern_mascots::default_avatar(&intern.id)),
+            avatar: intern_mascots::avatar_of(intern),
             image: intern.config.avatar_image.clone().map(SharedString::from),
             mood: Mood::Awake,
         }

@@ -359,9 +359,9 @@ impl SlackLinks {
         let intern = self.intern_of(chat)?;
         Some(Persona {
             name: intern.config.name.chars().take(80).collect(),
-            avatar: Some(intern.config.avatar.clone().unwrap_or_else(|| {
-                zuse_protocol::presentation::intern_mascots::default_avatar(&intern.id)
-            })),
+            avatar: Some(zuse_protocol::presentation::intern_mascots::avatar_of(
+                &intern,
+            )),
             // A local Intern's picture never leaves this device.
             picture: None,
         })

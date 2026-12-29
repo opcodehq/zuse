@@ -7,7 +7,7 @@ import { targetForChat, type Target } from "@/features/workspace/store";
 import { Icon } from "@/ui/Icon";
 import { StatusIcon } from "@/ui/StatusIcon";
 import { IconButton, Menu } from "@/ui/primitives";
-import { Drive, driveActions, FileDialogs } from "./Drive";
+import { Drive, FileDialogs } from "./Drive";
 import { InternSettings } from "./InternSettings";
 import { IssuePage } from "./Issue";
 import { Overview } from "./Overview";
@@ -91,10 +91,6 @@ export function InternPanel(props: { intern: Intern; width: number }) {
           </For>
         </nav>
         <div class="zp-panel-actions">
-          <Show when={!editing() && tab() === "drive"}>
-            <IconButton size="sm" icon="document-add" iconSize={14} label="New file" onClick={() => driveActions.newFile(props.intern)} />
-            <IconButton size="sm" icon="folder-add" iconSize={14} label="New folder" onClick={() => driveActions.newFolder(props.intern)} />
-          </Show>
           <Menu
             placement="bottom-end"
             trigger={attrs => <IconButton {...attrs} size="sm" icon="more-horizontal" iconSize={14} label="More" />}

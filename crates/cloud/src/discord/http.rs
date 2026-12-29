@@ -174,9 +174,7 @@ impl Discord {
             let picture = match intern.config.avatar_image.clone() {
                 Some(image) => Ok(image),
                 None => {
-                    let avatar = intern.config.avatar.clone().unwrap_or_else(|| {
-                        zuse_protocol::presentation::intern_mascots::default_avatar(&intern.id)
-                    });
+                    let avatar = zuse_protocol::presentation::intern_mascots::avatar_of(&intern);
                     crate::intern_chat::avatars::render_avatar(&avatar)
                         .map(|png| format!("data:image/png;base64,{}", STANDARD.encode(png)))
                 }

@@ -1,8 +1,7 @@
 // What the Intern Overview lists in each section. A port of the Overview split in crates/viewport/src/intern_issues.rs.
-import type { IssuePriority, IssueStatus, Intern, InternDecision, InternFile, InternIssue } from "@/core/intern-types";
+import type { IssuePriority, IssueStatus, Intern, InternDecision, InternIssue } from "@/core/intern-types";
 import { ISSUE_STATUS_ORDER } from "@/ui/issue-status";
 import type { ThreadMark } from "./thread-model";
-import { latestFiles } from "./files-model";
 
 const PRIORITIES: IssuePriority[] = ["urgent", "high", "normal", "low"];
 const CLOSED = new Set(["done", "canceled"]);
@@ -31,11 +30,6 @@ export function overviewNeedsYou(intern: Pick<Intern, "issues" | "decisions">): 
 const LIVE: ReadonlySet<ThreadMark> = new Set(["working", "needsYou", "queued", "failed"]);
 /** The Overview's Threads section lists only live threads; finished and not-started ones stay in the Threads tab. */
 export const overviewThreadShown = (mark: ThreadMark) => LIVE.has(mark);
-
-/** Drive files worth showing on the Overview: the latest non-empty version, skipping the untouched starter instructions. */
-export function overviewFiles(files: readonly InternFile[]): InternFile[] {
-  return latestFiles(files).filter(f => f.content.trim() && (f.path !== "INSTRUCTIONS.md" || f.version > 1));
-}
 
 /** Folded Overview sections, by title. Returns the next set: toggling one leaves the others alone. */
 export function toggleSection(folded: readonly string[], title: string): string[] {

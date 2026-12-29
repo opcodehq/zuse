@@ -37,10 +37,14 @@ pub fn desktop_thread_label(intern: &Intern, id: &str, title: Option<&str>) -> S
     thread_label(intern, id, title)
 }
 
+/// A row's padding on each side.
+const ROW_INSET: f32 = 10.;
 const TEXT: u32 = 0xe5e5e5;
 const MUTED: u32 = 0x777777;
 const BORDER: u32 = 0x343434;
 const FAINT: u32 = 0x5c5c5c;
+/// Section and group headings.
+const HEADING: u32 = 0xa4a8a3;
 const HOVER: u32 = 0x1f211f;
 const MENU: u32 = 0x1c1d19;
 #[derive(Clone)]
@@ -817,7 +821,14 @@ impl IssuePanel {
             }
             let key = status.label().to_owned();
             let closed = self.collapsed.contains(&key);
-            body = body.child(section(status, issues.len(), &key, closed, cx));
+            body = body.child(section(
+                status,
+                issues.len(),
+                &key,
+                closed,
+                self.desktop,
+                cx,
+            ));
             if !closed {
                 for i in issues {
                     body = body.child(self.issue_row(i, cx));
@@ -833,7 +844,8 @@ impl IssuePanel {
                     .child("Nothing needs you right now. When the Intern needs a decision, it hands the issue to you here."),
             );
         }
-        body.into_any_element()
+        body.when(self.desktop, |d| d.mx(px(-ROW_INSET)))
+            .into_any_element()
     }
     /// A calm placeholder with the next step as a button.
     fn empty_state(
@@ -976,10 +988,14 @@ impl IssuePanel {
         let slug = title.to_lowercase().replace(' ', "-");
         let header = row()
             .w_full()
-            .h(px(32.))
-            .pr(px(6.))
             .rounded(px(7.))
-            .when(!self.desktop, |d| d.bg(rgb(0x1c1c1c)))
+            .map(|d| {
+                if self.desktop {
+                    d.h(px(28.))
+                } else {
+                    d.h(px(32.)).pr(px(6.)).bg(rgb(0x1c1c1c))
+                }
+            })
             .child(
                 row()
                     .id(SharedString::from(format!("overview-section-{slug}")))
@@ -992,11 +1008,15 @@ impl IssuePanel {
                     .aria_expanded(!closed)
                     .flex_1()
                     .h_full()
-                    .pl(px(if self.desktop { 2. } else { 10. }))
+                    .pl(px(if self.desktop { 0. } else { 10. }))
                     .gap(px(7.))
                     .cursor_pointer()
                     .text_size(px(12.5))
-                    .child(div().text_color(rgb(0xc9ccc8)).child(title))
+                    .child(
+                        div()
+                            .text_color(rgb(if self.desktop { HEADING } else { 0xc9ccc8 }))
+                            .child(title),
+                    )
                     .child(
                         div()
                             .debug_selector(move || {
@@ -1019,8 +1039,17 @@ impl IssuePanel {
                     ),
             )
             .children(action);
-        let list = column().gap(px(2.)).child(header);
-        if closed { list } else { rows(self, list, cx) }
+        let list = column().gap(px(2.));
+        if closed {
+            return list.child(header);
+        }
+        if self.desktop {
+            // Titles and rows share the panel's left edge; a row's hover
+            // reaches past it.
+            let rows = rows(self, column().gap(px(2.)).mx(px(-ROW_INSET)), cx);
+            return list.child(header).child(rows);
+        }
+        rows(self, list.child(header), cx)
     }
     /// A Needs you row: its glyph, the title, then `CODE · for <person>`,
     /// with priority and age on the right. Opens the issue or decision.
@@ -1085,7 +1114,7 @@ impl IssuePanel {
             .rounded(px(6.))
             .cursor_pointer()
             .hover(|s| s.bg(rgb(HOVER)))
-            .child(div().pt(px(3.)).child(glyph))
+            .child(div().pt(px(4.5)).child(glyph))
             .child(
                 column()
                     .flex_1()
@@ -1124,7 +1153,7 @@ impl IssuePanel {
                     .flex_none()
                     .items_end()
                     .gap(px(4.))
-                    .pt(px(2.))
+                    .pt(px(1.))
                     .children(priority.map(priority_icon))
                     .children(
                         age.map(|age| div().text_size(px(11.5)).text_color(rgb(FAINT)).child(age)),
@@ -2015,7 +2044,7 @@ impl IssuePanel {
             )
         {
             body = body.child(
-                row().child(
+                row().ml(px(-8.)).child(
                     button(
                         "issue-details",
                         if expanded { "Hide details" } else { "Details" },
@@ -2273,7 +2302,7 @@ impl IssuePanel {
                     .py(px(11.))
                     .rounded(px(10.))
                     .border_1()
-                    .border_color(rgb(0x262626))
+                    .border_color(rgb(0x2a2a2a))
                     .text_size(px(12.5))
                     .text_color(rgb(0x6a6a6a))
                     .on_click(cx.listener(move |this, _, w, cx| {
@@ -3297,6 +3326,7 @@ fn section(
     count: usize,
     key: &str,
     closed: bool,
+    desktop: bool,
     cx: &Context<IssuePanel>,
 ) -> Stateful<Div> {
     let key = key.to_owned();
@@ -3311,11 +3341,11 @@ fn section(
         .px(px(10.))
         .gap(px(8.))
         .rounded(px(6.))
-        .bg(rgb(0x151515))
+        .when(!desktop, |d| d.bg(rgb(0x151515)))
         .cursor_pointer()
         .text_size(px(12.))
         .child(status_icon(status))
-        .child(div().text_color(rgb(0xa4a8a3)).child(status.label()))
+        .child(div().text_color(rgb(HEADING)).child(status.label()))
         .child(div().text_color(rgb(FAINT)).child(count.to_string()))
         .child(div().flex_1())
         .child(

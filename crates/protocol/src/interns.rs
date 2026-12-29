@@ -851,6 +851,21 @@ pub enum InternAction {
     Configure {
         config: InternConfig,
     },
+    /// Change who the Intern is to people, and nothing else of its settings,
+    /// so the Intern may do it to itself. What is left out stays as it is.
+    SetIdentity {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        name: Option<String>,
+        /// A character id from the mascot catalog.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        mascot: Option<String>,
+        /// A colour id from the mascot catalog.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        color: Option<String>,
+    },
     SetStatus {
         status: InternStatus,
     },
@@ -1090,7 +1105,8 @@ impl InternAction {
             Self::Decide { decision } => Targets(vec![decision_target(&decision.id)]),
             // Append-only, set-like or idempotent: the engine validates them
             // against the current state, and files carry their own version.
-            Self::Consult { .. }
+            Self::SetIdentity { .. }
+            | Self::Consult { .. }
             | Self::TrackWork { .. }
             | Self::RecordDecision { .. }
             | Self::CreateIssue { .. }
@@ -1497,6 +1513,23 @@ pub fn command_summary(command: &InternCommand, result: Option<&Intern>) -> serd
         InternAction::DeleteFolder { path, files } => {
             let count = files.iter().filter(|file| file.version != 0).count();
             format!("Deleted folder {path} ({count} files)")
+        }
+        InternAction::SetIdentity { .. } => {
+            let config = &intern.config;
+            let avatar = crate::presentation::intern_mascots::avatar_of(intern);
+            out["identity"] = serde_json::json!({
+                "name": config.name,
+                "mascot": avatar.mascot,
+                "color": avatar.color,
+            });
+            if config.avatar_image.is_some() {
+                format!(
+                    "You are {} now. The owner's own picture still shows instead of your character",
+                    config.name
+                )
+            } else {
+                format!("You are {} now", config.name)
+            }
         }
         InternAction::Create { .. }
         | InternAction::Configure { .. }

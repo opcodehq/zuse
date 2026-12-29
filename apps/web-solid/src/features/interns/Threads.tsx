@@ -64,7 +64,7 @@ export function Threads(props: { intern: Intern }) {
   };
   return (
     <div class="zp-threads">
-      <div class="zp-list-head"><h3>Threads · {workers().length}</h3><button type="button" class="zp-ov-action" data-strong="true" onClick={() => setStarting(true)}>New thread</button></div>
+      <div class="zp-list-head"><h3>Threads · {workers().length}</h3><IconButton size="sm" icon="plus" iconSize={14} label="New thread" onClick={() => setStarting(true)} /></div>
       <For each={workers()} fallback={<p class="zp-ov-empty">Threads this Intern starts or adopts appear here.</p>}>
         {worker => (
           <Thread intern={props.intern} id={worker.chatId} status={status(worker)} usage={cost(worker.chatId)}>

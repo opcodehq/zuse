@@ -243,8 +243,11 @@ impl Shell {
             .gap(px(4.0))
             .child(
                 div()
-                    .text_size(crate::typography::ui_rems(11.0))
-                    .text_color(theme.text_faint)
+                    .h(px(28.0))
+                    .flex()
+                    .items_center()
+                    .text_size(crate::typography::ui_rems(12.5))
+                    .text_color(theme.text_muted)
                     .child("Automations"),
             );
         let Some(rows) = ui.rows.clone() else {

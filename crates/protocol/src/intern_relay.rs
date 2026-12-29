@@ -146,6 +146,7 @@ pub fn manages(method: &str, params: &Value) -> bool {
                     command.action,
                     Action::Create { .. }
                         | Action::Configure { .. }
+                        | Action::SetIdentity { .. }
                         | Action::SetStatus { .. }
                         | Action::Delete
                         | Action::FreshConversation
@@ -178,6 +179,7 @@ mod tests {
             json!({"type":"setStatus","status":"paused"}),
             json!({"type":"delete"}),
             json!({"type":"freshConversation"}),
+            json!({"type":"setIdentity","name":"Iris"}),
         ] {
             assert!(
                 manages(control::INTERN_COMMAND, &command(action.clone())),

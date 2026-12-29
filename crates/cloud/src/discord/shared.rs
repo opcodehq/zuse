@@ -83,9 +83,7 @@ impl Persona {
         Self {
             picture: crate::intern_chat::avatars::picture_path(workspace, intern),
             name: role_name(&intern.config.name),
-            avatar: intern.config.avatar.clone().unwrap_or_else(|| {
-                zuse_protocol::presentation::intern_mascots::default_avatar(&intern.id)
-            }),
+            avatar: zuse_protocol::presentation::intern_mascots::avatar_of(intern),
         }
     }
 }

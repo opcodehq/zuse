@@ -1183,10 +1183,7 @@ impl Interns {
             | InternAction::CreateFolder { .. }
             | InternAction::MoveFolder { .. }
             | InternAction::DeleteFolder { .. } => {
-                if settles_purpose(command, coordinator) {
-                    effects.purpose_doc = Some(remote.read(id, PURPOSE_FILE, None)?.content);
-                }
-                check_file_authority(command, coordinator, effects.purpose_doc.as_deref())?;
+                check_file_authority(command, coordinator)?;
                 let mut changed = intern.clone();
                 effects.listing = Some(Self::apply_remote(remote, &mut changed, command)?);
                 effects.purpose = (changed.config.purpose != intern.config.purpose)
@@ -1250,16 +1247,7 @@ impl Interns {
             .optional()?;
         let mut intern = self.addressed(&command, stored)?;
         let before = intern.clone();
-        if settles_purpose(&command, coordinator) {
-            let purpose = match &drive.purpose_doc {
-                Some(doc) => doc.clone(),
-                None if remote.is_some() => bail!("Intern purpose was not read"),
-                None => latest_file(&tx, &intern.id, PURPOSE_FILE)?.1,
-            };
-            check_file_authority(&command, coordinator, Some(&purpose))?;
-        } else {
-            check_file_authority(&command, coordinator, None)?;
-        }
+        check_file_authority(&command, coordinator)?;
         check_revision(&tx, &intern, &command)?;
         let chat_config = match &mut command.action {
             InternAction::Configure { config } => {
@@ -1346,6 +1334,22 @@ impl Interns {
                     }
                 }
                 intern.config = config.clone();
+            }
+            InternAction::SetIdentity {
+                name,
+                mascot,
+                color,
+            } => {
+                let mut config = intern.config.clone();
+                if let Some(name) = name {
+                    config.name = name.trim().to_owned();
+                }
+                if mascot.is_some() || color.is_some() {
+                    config.avatar =
+                        Some(chosen_avatar(&intern, mascot.as_deref(), color.as_deref())?);
+                }
+                validate_config(&config, &self.inner.device)?;
+                intern.config = config;
             }
             InternAction::SetStatus { status } => intern.status = *status,
             InternAction::AdoptWorker { worker } | InternAction::Delegate { worker, .. } => {
@@ -1696,6 +1700,7 @@ impl Interns {
             command.action,
             InternAction::Create { .. }
                 | InternAction::Configure { .. }
+                | InternAction::SetIdentity { .. }
                 | InternAction::FreshConversation
         ) {
             tx.execute(
@@ -2284,45 +2289,54 @@ impl HoldSource {
 /// What a command changed on the Drive before its transaction.
 #[derive(Default)]
 struct DriveEffects {
-    /// The purpose document a coordinator's purpose write replaces.
-    purpose_doc: Option<String>,
     /// The purpose line a file command set.
     purpose: Option<String>,
     /// The Intern's folders after the change.
     listing: Option<RemoteListing>,
 }
 
-/// A coordinator writing the purpose: allowed only while it is empty.
-fn settles_purpose(command: &InternCommand, coordinator: bool) -> bool {
-    coordinator
-        && matches!(&command.action, InternAction::WriteFile { path, .. } if path == PURPOSE_FILE)
-}
-
-/// The user's own files are the user's to edit. An Intern created without a
-/// purpose records the one its owner settles on (`purpose`, the current
-/// document, when [`settles_purpose`]); from then on only the owner changes it.
-fn check_file_authority(
-    command: &InternCommand,
-    coordinator: bool,
-    purpose: Option<&str>,
-) -> Result<()> {
+/// An Intern writes who it is (its identity and purpose), but not the rules
+/// its owner set for it and its threads.
+fn check_file_authority(command: &InternCommand, coordinator: bool) -> Result<()> {
     let (InternAction::WriteFile { path, .. } | InternAction::RestoreFile { path, .. }) =
         &command.action
     else {
         return Ok(());
     };
-    let settling =
-        settles_purpose(command, coordinator) && purpose.is_some_and(|doc| doc.trim().is_empty());
     ensure!(
-        !coordinator
-            || settling
-            || !matches!(
-                path.as_str(),
-                files::RULES_FILE | PURPOSE_FILE | "SOUL.md" | files::WORKERS_FILE
-            ),
+        !coordinator || !matches!(path.as_str(), files::RULES_FILE | files::WORKERS_FILE),
         "{path} holds the user's rules for you, so only the user edits it. Suggest the change to them instead"
     );
     Ok(())
+}
+
+/// The look `mascot` and `color` ask for, each left as it is when absent. An
+/// id outside the catalog is refused with the ones that exist: clients would
+/// draw a different character for it.
+fn chosen_avatar(
+    intern: &Intern,
+    mascot: Option<&str>,
+    color: Option<&str>,
+) -> Result<InternAvatar> {
+    use zuse_protocol::presentation::intern_mascots::{COLORS, MASCOTS, avatar_of};
+    let mut avatar = avatar_of(intern);
+    if let Some(id) = mascot {
+        ensure!(
+            MASCOTS.iter().any(|m| m.id == id),
+            "Unknown mascot {id:?}. Choose one of: {}",
+            MASCOTS.iter().map(|m| m.id).collect::<Vec<_>>().join(", ")
+        );
+        avatar.mascot = id.to_owned();
+    }
+    if let Some(id) = color {
+        ensure!(
+            COLORS.iter().any(|c| c.id == id),
+            "Unknown color {id:?}. Choose one of: {}",
+            COLORS.iter().map(|c| c.id).collect::<Vec<_>>().join(", ")
+        );
+        avatar.color = id.to_owned();
+    }
+    Ok(avatar)
 }
 
 fn check_revision(

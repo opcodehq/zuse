@@ -5,7 +5,7 @@ import { createEffect, createMemo, createSignal, createStore, For, Show } from "
 import type { Intern, InternAction, InternFile } from "@/core/intern-types";
 import { Button, Dialog, IconButton, Menu } from "@/ui/primitives";
 import { closePage, panelFor, pageKey, showPage } from "./panel";
-import { ABOUT, ancestors, buildTree, folderReview, isReserved, latestFiles, parentOf, pathProblem, RESERVED, reservedRole, rowKey, visibleRows, type TreeNode, type TreeRow } from "./files-model";
+import { ABOUT, ancestors, buildTree, documentPreview, filesUnder, folderReview, isReserved, latestFiles, parentOf, pathProblem, RESERVED, reservedRole, rowKey, visibleRows, type TreeNode, type TreeRow } from "./files-model";
 import { command, commandState, loadResources, resources } from "./state";
 
 // Per Intern: which folders are open and which row is selected, kept while the inspector changes pages.
@@ -66,7 +66,6 @@ function FileTree(props: { intern: Intern; onOpen?: (path: string) => void }) {
   const expanded = createMemo(() => new Set(tree().expanded));
   const rows = createMemo(() => visibleRows(nodes(), expanded()));
   const rowAt = createMemo(() => new Map(rows().map((r) => [rowKey(r.node), r])));
-  const extra = () => latestFiles(resources.files).filter((f) => !isReserved(f.path)).length + folders().length;
   // Open the top folders that hold something the first time the files arrive.
   createEffect(
     () => !tree().seeded && !resources.loading && resources.files.length > 0 && resources.id === props.intern.id,
@@ -145,12 +144,20 @@ function FileTree(props: { intern: Intern; onOpen?: (path: string) => void }) {
       <div class="zp-about">
         <For each={ABOUT}>
           {path => {
-            const written = () => !!latestFiles(resources.files).find(f => f.path === path)?.content.trim();
-            return <button type="button" data-empty={written() ? undefined : "true"} title={written() ? path : `${path} · empty`} aria-label={written() ? reservedRole(path)! : `${reservedRole(path)}, empty`} onClick={() => props.onOpen?.(path)}>{reservedRole(path)}</button>;
+            const preview = () => documentPreview(latestFiles(resources.files).find(f => f.path === path)?.content ?? "");
+            return (
+              <button type="button" data-empty={preview() ? undefined : "true"} title={preview() ? undefined : "Nothing here yet"} aria-label={preview() ? reservedRole(path)! : `${reservedRole(path)}, empty`} onClick={() => props.onOpen?.(path)}>
+                <span>{reservedRole(path)}</span><span class="zp-about-preview">{preview()}</span>
+              </button>
+            );
           }}
         </For>
       </div>
-      <div class="zp-list-head"><h3>Files</h3></div>
+      <div class="zp-list-head zp-files-head">
+        <h3>Files</h3>
+        <IconButton size="sm" icon="document-add" iconSize={14} label="New file" onClick={() => newFile(selectedFolder(props.intern.id))} />
+        <IconButton size="sm" icon="folder-add" iconSize={14} label="New folder" onClick={() => setPending({ kind: "folder", path: prefix(selectedFolder(props.intern.id)) })} />
+      </div>
       <Show when={resources.error}>
         <div class="zp-error zp-files-error" role="alert">
           <span>{resources.error}</span>
@@ -182,25 +189,18 @@ function FileTree(props: { intern: Intern; onOpen?: (path: string) => void }) {
                   data-key={key}
                   data-conflict={node().kind === "file" && (node() as Extract<TreeNode, { kind: "file" }>).conflict ? "true" : undefined}
                   data-missing={!folder() && !file() ? "true" : undefined}
-                  style={{ "padding-left": 8 + row().depth * 16 + "px" }}
+                  style={{ "padding-left": 8 + row().depth * 22 + "px" }}
                   onFocus={(event) => event.target === event.currentTarget && select(key)}
                   onClick={(event) => {
                     if (!(event.target as Element).closest(".zp-tree-more")) activate(row());
                   }}
                 >
-                  <For each={Array.from({ length: row().depth })}>
-                    {(_, level) => <span class="zp-tree-guide" style={{ left: 14 + level() * 16 + "px" }} aria-hidden="true" />}
-                  </For>
-                  <span class="zp-tree-caret" aria-hidden="true">
-                    <Show when={folder()}>
-                      <Icon name={row().expanded ? "alt-arrow-down" : "alt-arrow-right"} size={11} />
-                    </Show>
-                  </span>
                   <FileIcon name={node().name} directory={folder()} open={row().expanded} />
                   <span class="zp-tree-name">{node().name}</span>
                   <Show when={node().kind === "file" && (node() as Extract<TreeNode, { kind: "file" }>).conflict}>
                     <span class="zp-tree-hint zp-tree-conflict">conflicts with folder</span>
                   </Show>
+                  <Show when={folder() && !row().expanded && filesUnder(resources.files, node().path).length}>{count => <span class="zp-tree-count">{count()}</span>}</Show>
                   <span class="zp-tree-more">
                     <Menu
                       placement="bottom-end"
@@ -217,10 +217,8 @@ function FileTree(props: { intern: Intern; onOpen?: (path: string) => void }) {
             }}
           </For>
         </div>
-        <Show when={!extra()}>
-          <p class="zp-muted zp-files-empty">
-            Add folders and documents for the coordinator and its threads to open when they need them. Files you add stay out of their prompts until opened.
-          </p>
+        <Show when={!rows().length}>
+          <p class="zp-muted zp-files-empty">Files you or {props.intern.config.name} save show up here.</p>
         </Show>
       </Show>
     </div>
@@ -232,11 +230,6 @@ const prefix = (folder: string) => (folder ? folder + "/" : "");
 const selectedFolder = (id: string) => {
   const key = treeOf(id).selected;
   return !key ? "" : key.startsWith("d:") ? key.slice(2) : parentOf(key.slice(2));
-};
-/** The panel's New file and New folder, which start in the selected folder. */
-export const driveActions = {
-  newFile: (intern: Intern) => newFile(selectedFolder(intern.id)),
-  newFolder: (intern: Intern) => setPending({ kind: "folder", path: prefix(selectedFolder(intern.id)) }),
 };
 const newFile = (folder: string) => setPending({ kind: "edit", draft: { path: prefix(folder), content: "", version: 0 } });
 
@@ -270,12 +263,12 @@ function FilePage(props: { intern: Intern; path: string }) {
   return (
     <div class="zp-file-page">
       <div class="zp-file-header">
-        <FileIcon name={props.path} />
-        <strong class="zp-file-title" title={props.path}>{props.path}</strong>
-        <Show when={reservedRole(props.path)}>{(role) => <small class="zp-file-role">{role()}</small>}</Show>
-        <Show when={file()}>{(f) => <small class="zp-muted">v{f().version}</small>}</Show>
+        <div class="zp-file-heading">
+          <h2 title={props.path}>{reservedRole(props.path) ?? node().name}</h2>
+          <small>{[reserved() ? props.path : parentOf(props.path), file() ? `Version ${file()!.version}` : ""].filter(Boolean).join("  ·  ")}</small>
+        </div>
         <Show when={file() || reserved()}>
-          <Button size="sm" onClick={() => editFile(props.intern, props.path)}>{file() ? "Edit" : "Write"}</Button>
+          <Button size="sm" onClick={() => editFile(props.intern, props.path)}>{file()?.content.trim() ? "Edit" : "Write"}</Button>
         </Show>
         <Show when={file() && !reserved()}>
           <Menu
@@ -299,7 +292,7 @@ function FilePage(props: { intern: Intern; path: string }) {
             {resources.loading
               ? "Loading file…"
               : reserved()
-                ? "Not written yet."
+                ? "Nothing here yet."
                 : deleted()
                   ? "This file was deleted. Restore an earlier version from Version history."
                   : "This file was moved or no longer exists."}
@@ -307,7 +300,7 @@ function FilePage(props: { intern: Intern; path: string }) {
         }
       >
         {(f) => (
-          <Show when={f().content.trim()} fallback={<p class="zp-muted">Empty.</p>}>
+          <Show when={f().content.trim()} fallback={<p class="zp-muted">Nothing here yet.</p>}>
             <Show when={/\.(md|markdown)$/i.test(f().path)} fallback={<pre class="zp-file-preview">{f().content}</pre>}>
               <Markdown text={f().content} live={false} />
             </Show>

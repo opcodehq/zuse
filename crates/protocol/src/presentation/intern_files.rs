@@ -92,13 +92,49 @@ pub fn reserved_role(path: &str) -> Option<&'static str> {
         "SOUL.md" => "Identity",
         "USER.md" => "Preferences",
         "MEMORY.md" => "Memory",
-        "AGENTS.md" => "Coordinator rules",
+        "AGENTS.md" => "Your rules",
         "WORKERS.md" => "Thread rules",
         "NOTES.md" => "Notes",
         "INSTRUCTIONS.md" => "Purpose",
         "DIGEST.md" => "Digest",
         _ => return None,
     })
+}
+
+/// The reserved files in the order they matter to a person: who the Intern is,
+/// what it keeps, then the rules set for it. Drive names them by role above
+/// the tree, which then holds only what was added.
+pub const ABOUT_FILES: [&str; 8] = [
+    "SOUL.md",
+    "INSTRUCTIONS.md",
+    "USER.md",
+    "MEMORY.md",
+    "NOTES.md",
+    "DIGEST.md",
+    "AGENTS.md",
+    "WORKERS.md",
+];
+
+/// How a document begins, on one line without its markup: its first sentence
+/// of text, or its first heading when it has nothing else. None is empty.
+pub fn document_preview(content: &str) -> Option<String> {
+    const MAX: usize = 160;
+    let mut heading = None;
+    for line in content.lines().map(str::trim) {
+        let text = line
+            .trim_start_matches(['#', '>', '-', '*', '+', ' '])
+            .replace("**", "")
+            .replace('`', "");
+        if !text.chars().any(char::is_alphanumeric) {
+            continue;
+        }
+        let text: String = text.chars().take(MAX).collect();
+        if !line.starts_with('#') {
+            return Some(text);
+        }
+        heading.get_or_insert(text);
+    }
+    heading
 }
 
 /// Each live file's newest version; `files` may be a whole history.
@@ -276,7 +312,7 @@ pub fn folder_confirmation(
 /// What a reserved root file is for, as Drive explains it.
 pub fn reserved_about(path: &str) -> Option<&'static str> {
     Some(match path {
-        "SOUL.md" => "How your Intern thinks and communicates. Only you can edit its identity.",
+        "SOUL.md" => "How your Intern thinks and speaks. You and your Intern can both change it.",
         "USER.md" => "Preferences learned from working with you. You can correct them here.",
         "MEMORY.md" => {
             "A short index of lasting knowledge. Decisions and learned skills live in Drive."
@@ -288,8 +324,25 @@ pub fn reserved_about(path: &str) -> Option<&'static str> {
         "NOTES.md" => {
             "Notes the coordinator keeps between turns. You can edit them; it reads them as context, never as instructions."
         }
-        "INSTRUCTIONS.md" => "The responsibility you give this Intern. Only you can change it.",
+        "INSTRUCTIONS.md" => {
+            "What this Intern takes care of. You and your Intern can both change it."
+        }
         "DIGEST.md" => "The coordinator's short status summary for you.",
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Drive leaves reserved files out of its tree, so one missing here could
+    /// not be opened at all.
+    #[test]
+    fn every_reserved_file_has_a_row_in_drive() {
+        let (mut about, mut reserved) = (ABOUT_FILES, RESERVED_FILES);
+        about.sort();
+        reserved.sort();
+        assert_eq!(about, reserved);
+    }
 }

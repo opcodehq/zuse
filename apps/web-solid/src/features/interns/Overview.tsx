@@ -1,4 +1,4 @@
-// The Intern's Overview: who it is, then what needs the person, its work, its live threads and its files, each folding on its own.
+// The Intern's Overview: who it is, then what needs the person, its work and its live threads, each folding on its own.
 // Mirrors the native Overview in crates/viewport/src/intern_issues.rs.
 import { createSignal, For, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
@@ -13,9 +13,9 @@ import { computerOf } from "./cloud";
 import { overviewStatus } from "./cloud-model";
 import { Decision } from "./Decision";
 import { IssueEditor } from "./Issue";
-import { overviewFiles, overviewIssues, overviewNeedsYou, overviewThreadShown, toggleSection } from "./issues-model";
+import { overviewIssues, overviewNeedsYou, overviewThreadShown, toggleSection } from "./issues-model";
 import { showPage } from "./panel";
-import { openThread, resources, setTab, statusLabel, workerLabel, workerMark } from "./state";
+import { openThread, setTab, statusLabel, workerLabel, workerMark } from "./state";
 import { THREAD_LOOKS } from "./thread-model";
 import { ThreadMarkIcon } from "./ThreadMark";
 import { IssueRow } from "./Work";
@@ -46,14 +46,20 @@ function Hero(props: { intern: Intern }) {
   const line = () => overviewStatus(props.intern, working(), statusLabel(props.intern.status), computerOf(props.intern.id));
   return (
     <div class="zp-hero">
-      <Avatar avatar={avatarOf(props.intern)} image={props.intern.config.avatarImage} size={64} mood={moodOf(props.intern, now())} />
-      <h2>{props.intern.config.name}</h2>
-      <Show when={line().text}>
-        <span class="zp-overview-status" data-status={props.intern.status} data-danger={line().danger ? "true" : undefined}><Show when={line().dot}><i /></Show>{line().text}</span>
+      <div class="zp-hero-head">
+        <Avatar avatar={avatarOf(props.intern)} image={props.intern.config.avatarImage} size={48} mood={moodOf(props.intern, now())} />
+        <div>
+          <h2 title={props.intern.config.name}>{props.intern.config.name}</h2>
+          <Show when={line().text}>
+            <span class="zp-overview-status" data-status={props.intern.status} data-danger={line().danger ? "true" : undefined}><Show when={line().dot}><i /></Show>{line().text}</span>
+          </Show>
+        </div>
+      </div>
+      <Show when={props.intern.config.purpose.trim()}>
+        <button type="button" class="zp-hero-purpose" title="Open purpose" onClick={() => showPage(props.intern.id, { kind: "file", path: "INSTRUCTIONS.md" })}>{props.intern.config.purpose}</button>
       </Show>
-      <Show when={props.intern.config.purpose.trim()}><p title={props.intern.config.purpose}>{props.intern.config.purpose}</p></Show>
       <Show when={props.intern.config.repositories.length}>
-        <div class="zp-repository-chips">
+        <div class="zp-hero-projects">
           <For each={props.intern.config.repositories}>{repo => <span><Icon name="folder" size={13} />{state.spaces[repo.spaceId]?.name ?? state.spaces[repo.spaceId]?.path ?? repo.spaceId}</span>}</For>
         </div>
       </Show>
@@ -68,7 +74,6 @@ export function Overview(props: { intern: Intern; onOpenIssue: (id: string) => v
   const open = () => overviewIssues(props.intern.issues);
   // A thread on open work is already told by its issue.
   const threads = () => props.intern.workers.filter(w => overviewThreadShown(workerMark(props.intern, w.chatId)) && !open().some(i => i.threads.includes(w.chatId)));
-  const files = () => (resources.id === props.intern.id ? overviewFiles(resources.files) : []);
   return (
     <>
       <Hero intern={props.intern} />
@@ -98,11 +103,6 @@ export function Overview(props: { intern: Intern; onOpenIssue: (id: string) => v
               const mark = () => workerMark(props.intern, w.chatId);
               return <button type="button" class="zp-line" data-mark={mark()} onClick={() => openThread(props.intern, w.chatId)}><ThreadMarkIcon mark={mark()} /><span class="zp-line-title">{workerLabel(props.intern, w.chatId)}</span><small>{THREAD_LOOKS[mark()].label}</small></button>;
             }}</For>
-          </Section>
-        </Show>
-        <Show when={files().length}>
-          <Section title="Drive" count={files().length}>
-            <For each={files()}>{f => <button type="button" class="zp-line" onClick={() => showPage(props.intern.id, { kind: "file", path: f.path })}><Icon name="document" size={13} /><span class="zp-line-title">{f.path}</span></button>}</For>
           </Section>
         </Show>
       </div>

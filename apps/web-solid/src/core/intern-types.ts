@@ -142,6 +142,7 @@ export interface InternEvent {
 }
 export type InternAction =
   | { type: "create" | "configure"; config: InternConfig }
+  | { type: "setIdentity"; name?: string; mascot?: string; color?: string }
   | { type: "setStatus"; status: InternStatus }
   | { type: "adoptWorker"; worker: InternWorker }
   | {

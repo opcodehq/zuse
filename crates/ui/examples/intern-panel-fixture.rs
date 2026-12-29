@@ -457,6 +457,16 @@ fn files() -> Vec<InternFile> {
     };
     vec![
         file(
+            "SOUL.md",
+            3,
+            "Calm and exact. Leads with the answer, then the evidence.\n\n- Says plainly when something is unverified.\n- Never pads an update. No news is one line.\n- Dry humour is fine, except when a release is on fire.",
+        ),
+        file(
+            "MEMORY.md",
+            2,
+            "# Memory\n\nReleases go out on Tuesdays, after the smoke test.",
+        ),
+        file(
             "AGENTS.md",
             2,
             "# Rules\n\n- Ask before opening pull requests that touch billing.\n- Keep threads to one issue each.",
@@ -689,6 +699,12 @@ fn main() -> anyhow::Result<()> {
                     |_, cx| cx.new(|cx| shell::Shell::new(state.clone(), boot, cx)),
                 )
                 .unwrap();
+            // The attached engine reports its own empty lists once the window
+            // is up, so each step puts the seeded ones back.
+            let seeded = {
+                let s = state.read(cx);
+                (s.interns.clone(), s.chats.clone(), s.sessions.clone())
+            };
             state.update(cx, |_, cx| cx.notify());
             // No activation: the capture reads this window only, and the
             // fixture must not take keyboard focus from the desktop.
@@ -696,6 +712,11 @@ fn main() -> anyhow::Result<()> {
                 let run: anyhow::Result<()> = async {
                     pause(cx, 1500).await;
                     for step in &steps {
+                        state.update(cx, |s, cx| {
+                            (s.interns, s.chats, s.sessions) = seeded.clone();
+                            s.selected_chat = Some(COORDINATOR.into());
+                            cx.notify();
+                        });
                         if matches!(step.as_str(), "chat" | "working" | "question" | "approval") {
                             let working = step == "working";
                             let frame = conversation_frame(&device, step)?;
