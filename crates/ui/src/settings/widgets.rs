@@ -542,6 +542,19 @@ pub fn page_subtitle(theme: &Theme, copy: impl Into<SharedString>) -> gpui::Div 
         .child(copy.into())
 }
 
+/// A text field's frame, matching the select controls.
+pub fn input_box(theme: &Theme, input: impl IntoElement) -> gpui::Div {
+    div()
+        .w_full()
+        .px(px(6.))
+        .py(px(3.))
+        .rounded(px(7.))
+        .bg(theme.input_glass_bg())
+        .border_1()
+        .border_color(theme.border_strong)
+        .child(input)
+}
+
 /// Small label above a group of controls (`text-[13px] font-medium`) — the
 /// "Theme" caption over a picker, not a page headline.
 pub fn field_label(theme: &Theme, label: impl Into<SharedString>) -> gpui::Div {

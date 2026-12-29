@@ -18,10 +18,9 @@ use std::time::Duration;
 use anyhow::{Context, ensure};
 
 use super::{Service, captured_env, print_log_tail};
-use folder::{Definition, Folder, State, remove_file, wait_until};
 use task::Task;
+use zuse_update::service::windows::{Definition, Folder, State, remove_file, wait_until};
 
-mod folder;
 mod supervisor;
 mod task;
 

@@ -181,3 +181,7 @@ cli-paired_link_file = Fichier privé contenant un lien d’association pour se 
 cli-desktop_missing = L’application de bureau Zuse n’est pas installée ici, aucune fenêtre ne peut donc s’ouvrir. Utilisez plutôt l’une de ces commandes.
 
 cli-status_remote = Accès à distance
+
+cli-doctor = Vérifier cette installation et indiquer comment corriger les problèmes
+
+cli-doctor_json = Afficher le rapport en JSON, pour les scripts

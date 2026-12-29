@@ -116,14 +116,24 @@ export function Menu(props: { trigger: (triggerProps: Record<string, unknown>) =
   );
 }
 
+/** Where a dialog starts: the field it marks with `autofocus`, else its first control. Kobalte only asks two frames after
+ * opening, so someone who is already in a field stays there instead of typing the rest into another one. */
+export function startFocus(event: Event) {
+  const dialog = event.currentTarget as HTMLElement;
+  if (dialog.contains(document.activeElement)) return event.preventDefault();
+  const field = dialog.querySelector<HTMLElement>("[autofocus]");
+  if (!field) return;
+  event.preventDefault();
+  field.focus();
+}
+
 export function Dialog(props: { open: boolean; onOpenChange: (open: boolean) => void; title: string; description?: string; children?: JSX.Element; footer?: JSX.Element; class?: string }) {
   return (
     <KDialog open={props.open} onOpenChange={props.onOpenChange}>
       <KDialog.Portal>
         <KDialog.Overlay class="dialog-overlay" />
         <KDialog.Content class={props.class ? `dialog ${props.class}` : "dialog"}
-          // A form that names its first field starts there, not on Close.
-          onOpenAutoFocus={event => { const field = (event.currentTarget as HTMLElement | null)?.querySelector<HTMLElement>("[autofocus]"); if (field) { event.preventDefault(); field.focus(); } }}
+          onOpenAutoFocus={startFocus}
           onKeyDown={event => { if (event.key === "Escape" && !event.defaultPrevented && (event.target as Element).closest('[role="dialog"]') === event.currentTarget) { event.preventDefault(); event.stopPropagation(); props.onOpenChange(false); } }}>
           <div class="dialog-header"><KDialog.Title class="dialog-title">{props.title}</KDialog.Title><KDialog.CloseButton class="dialog-close" aria-label="Close dialog"><Icon name="close" size={14} /></KDialog.CloseButton></div>
           <Show when={props.description}>

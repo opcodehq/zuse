@@ -181,3 +181,7 @@ cli-paired_link_file = 接続に使うペアリングリンクを含むプライ
 cli-desktop_missing = ここには Zuse デスクトップアプリがインストールされていないため、ウィンドウを開けません。代わりに次のコマンドを使ってください。
 
 cli-status_remote = リモートアクセス
+
+cli-doctor = このインストールを確認し、問題の直し方を表示する
+
+cli-doctor_json = スクリプト向けにレポートを JSON で出力する
