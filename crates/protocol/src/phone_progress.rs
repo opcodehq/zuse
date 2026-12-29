@@ -5,12 +5,12 @@
 //! already knows the state of cloud chats. The server merges both into one
 //! [`Picture`] and pushes it to the account's phones.
 //!
-//! A phone shows what a desktop notification says and no more: the chat's
-//! title and its state. Titles of chats on a person's own computers never
-//! reach the server readable. The phone gives each computer it connects to a
-//! key ([`FollowPhone`]), and the computer seals the titles with it.
+//! A phone shows a chat's title, its state and how far the run has come
+//! ([`Run`]). Words of chats on a person's own computers never reach the
+//! server readable. The phone gives each computer it connects to a key
+//! ([`FollowPhone`]), and the computer seals the words ([`Texts`]) with it.
 use crate::{
-    Session,
+    Session, TodoItem, TodoStatus, ToolCall,
     view::{Indicator, effective_indicator},
 };
 use chrono::{DateTime, Utc};
@@ -31,6 +31,12 @@ pub const ROWS: usize = 3;
 /// Most chats one computer reports, and characters of a title.
 pub const MAX_CHATS: usize = 50;
 pub const MAX_TITLE: usize = 80;
+/// Steps of a plan a phone lists, and characters of one. Apple takes no push
+/// over 4 KB.
+pub const STEPS: usize = 5;
+pub const MAX_STEP: usize = 40;
+/// The numbers of a run go out at most this often.
+pub const RUN_EVERY_MS: i64 = 15_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -74,6 +80,134 @@ impl ProgressState {
     }
 }
 
+/// What an agent is at, for a run without a plan.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Doing {
+    #[default]
+    Thinking,
+    Reading,
+    Editing,
+    Running,
+    Searching,
+    Browsing,
+    /// A tool, or something a newer computer does.
+    #[serde(other)]
+    Working,
+}
+
+impl From<&ToolCall> for Doing {
+    fn from(call: &ToolCall) -> Self {
+        match call {
+            ToolCall::Exec { .. } => Self::Running,
+            ToolCall::ReadFile { .. } => Self::Reading,
+            ToolCall::WriteFile { .. } | ToolCall::EditFile { .. } | ToolCall::ApplyPatch { .. } => {
+                Self::Editing
+            }
+            ToolCall::Search { .. } | ToolCall::Glob { .. } => Self::Searching,
+            ToolCall::WebFetch { .. } | ToolCall::WebSearch { .. } => Self::Browsing,
+            ToolCall::Todo { .. } | ToolCall::Mcp { .. } | ToolCall::Unknown { .. } => {
+                Self::Working
+            }
+        }
+    }
+}
+
+/// How far a run has come, in numbers.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Run {
+    /// When it began, epoch milliseconds.
+    pub began: i64,
+    /// The agent, as [`crate::HarnessId`] writes it.
+    pub agent: String,
+    pub doing: Doing,
+    /// Steps of the agent's plan, and how many it ticked off. Without a plan
+    /// both are 0.
+    pub steps: u32,
+    pub done: u32,
+    /// The place in the plan of the first step in [`Texts::steps`].
+    pub first: u32,
+    pub added: u32,
+    pub removed: u32,
+    pub files: u32,
+}
+
+/// A run with the names of its steps.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct NamedRun {
+    #[serde(flatten)]
+    pub run: Run,
+    /// At most [`STEPS`], around the one the agent is at.
+    pub steps: Vec<String>,
+}
+
+impl NamedRun {
+    /// Takes over the agent's plan. Finished steps come first, then the one
+    /// it is at: a phone fills up from the start.
+    pub fn plan(&mut self, items: &[TodoItem]) {
+        let mut items: Vec<&TodoItem> = items.iter().collect();
+        items.sort_by_key(|item| match item.status() {
+            TodoStatus::Completed => 0,
+            TodoStatus::InProgress => 1,
+            TodoStatus::Pending => 2,
+        });
+        let done = items.iter().filter(|item| item.done).count();
+        let first = done
+            .saturating_sub(STEPS / 2)
+            .min(items.len().saturating_sub(STEPS));
+        let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+        self.run.steps = count(items.len());
+        self.run.done = count(done);
+        self.run.first = count(first);
+        let named = items.iter().skip(first).take(STEPS);
+        self.steps = named.map(|item| line(&item.text, MAX_STEP)).collect();
+    }
+}
+
+/// `text` on one line, at most `most` characters long.
+fn line(text: &str, most: usize) -> String {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let text = words.join(" ");
+    if text.chars().count() <= most {
+        return text;
+    }
+    let cut: String = text.chars().take(most - 1).collect();
+    format!("{}…", cut.trim_end())
+}
+
+/// The words of a chat, readable or sealed for one phone.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Texts {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Steps of the plan from [`Run::first`] on, one per line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steps: Option<String>,
+}
+
+impl Texts {
+    pub fn of(title: Option<&str>, steps: &[String]) -> Self {
+        let title = title.map(|title| line(title, MAX_TITLE));
+        Self {
+            title: title.filter(|title| !title.is_empty()),
+            steps: (!steps.is_empty()).then(|| steps.join("\n")),
+        }
+    }
+
+    /// The words sealed for the phone that has `key`.
+    #[cfg(feature = "asset-cipher")]
+    pub fn seal(&self, key: &seal::Key, chat: &str) -> Self {
+        let seal = |text: &Option<String>| key.seal(chat, text.as_deref()?);
+        Self {
+            title: seal(&self.title),
+            steps: seal(&self.steps),
+        }
+    }
+}
+
 /// What a computer reports: all its chats with something to show. The report
 /// replaces the computer's previous one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -90,9 +224,11 @@ pub struct ReportedChat {
     pub state: ProgressState,
     /// Epoch milliseconds.
     pub since: i64,
-    /// The title, sealed for each phone that follows the computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<Run>,
+    /// Its words, sealed for each phone that follows the computer.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub titles: BTreeMap<String, String>,
+    pub texts: BTreeMap<String, Texts>,
 }
 
 /// The answer to a [`Report`]: the account's phones. A computer forgets the
@@ -103,6 +239,21 @@ pub struct Reported {
     pub phones: Vec<String>,
 }
 
+/// Where a cloud computer reports [`CloudRuns`]. The server answers whether a
+/// phone follows (`followed`).
+pub const CLOUD_RUNS_PATH: [&str; 2] = ["runtime", "run-progress"];
+/// Most runs in one [`CloudRuns`].
+pub const MAX_RUNS: usize = 50;
+
+/// How far runs on a cloud computer have come, by chat. The server knows
+/// their states and titles already.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudRuns {
+    pub storage_incarnation_id: String,
+    pub runs: BTreeMap<String, NamedRun>,
+}
+
 /// One chat on a phone.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -110,19 +261,26 @@ pub struct ProgressChat {
     pub id: String,
     pub state: ProgressState,
     pub since: i64,
-    /// The title of a cloud chat.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub title: Option<String>,
-    /// The title of a chat on the person's own computer, sealed for this phone.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sealed: Option<String>,
+    pub run: Option<Run>,
+    /// Whether the words are sealed for this phone, as those of a chat on the
+    /// person's own computer are.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sealed: bool,
+    #[serde(flatten)]
+    pub texts: Texts,
+}
+
+/// The order chats take on a phone: those that need the person first.
+pub fn order(state: ProgressState, since: i64, id: &str) -> impl Ord + '_ {
+    (state, std::cmp::Reverse(since), id)
 }
 
 /// What a phone shows.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Picture {
-    /// The first [`ROWS`] chats, those that need the person first.
+    /// The first [`ROWS`] chats in [`order`]. Only the first names its steps.
     pub chats: Vec<ProgressChat>,
     pub working: usize,
     pub waiting: usize,
@@ -132,14 +290,11 @@ impl Picture {
     pub fn of(mut chats: Vec<ProgressChat>) -> Self {
         let count = |state| chats.iter().filter(|chat| chat.state == state).count();
         let (working, waiting) = (count(ProgressState::Working), count(ProgressState::Waiting));
-        chats.sort_by(|a, b| {
-            (a.state, std::cmp::Reverse(a.since), &a.id).cmp(&(
-                b.state,
-                std::cmp::Reverse(b.since),
-                &b.id,
-            ))
-        });
+        chats.sort_by(|a, b| order(a.state, a.since, &a.id).cmp(&order(b.state, b.since, &b.id)));
         chats.truncate(ROWS);
+        for chat in chats.iter_mut().skip(1) {
+            chat.texts.steps = None;
+        }
         Self {
             chats,
             working,
@@ -179,7 +334,7 @@ pub struct Phone {
     /// iPhone: a development build, which Apple serves from another host.
     #[serde(default)]
     pub sandbox: bool,
-    /// Its pictures carry no titles.
+    /// Its pictures carry no words, only states and numbers.
     #[serde(default)]
     pub hide_names: bool,
 }
@@ -220,7 +375,7 @@ pub fn valid_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"-_.:".contains(&b))
 }
 
-/// Titles sealed for one phone: AES-256-GCM as nonce, ciphertext and tag in
+/// Words sealed for one phone: AES-256-GCM as nonce, ciphertext and tag in
 /// base64, bound to the chat's id.
 #[cfg(feature = "asset-cipher")]
 pub mod seal {
@@ -238,15 +393,14 @@ pub mod seal {
             Aes256Gcm::new_from_slice(&bytes).ok().map(Self)
         }
 
-        pub fn seal(&self, chat: &str, title: &str) -> Option<String> {
-            let title: String = title.chars().take(super::MAX_TITLE).collect();
+        pub fn seal(&self, chat: &str, text: &str) -> Option<String> {
             let nonce = Aes256Gcm::generate_nonce(&mut OsRng);
             let sealed = self
                 .0
                 .encrypt(
                     &nonce,
                     Payload {
-                        msg: title.as_bytes(),
+                        msg: text.as_bytes(),
                         aad: chat.as_bytes(),
                     },
                 )
@@ -257,7 +411,7 @@ pub mod seal {
         pub fn open(&self, chat: &str, sealed: &str) -> Option<String> {
             let bytes = STANDARD.decode(sealed).ok()?;
             let (nonce, sealed) = bytes.split_at_checked(12)?;
-            let title = self
+            let text = self
                 .0
                 .decrypt(
                     Nonce::from_slice(nonce),
@@ -267,7 +421,7 @@ pub mod seal {
                     },
                 )
                 .ok()?;
-            String::from_utf8(title).ok()
+            String::from_utf8(text).ok()
         }
     }
 }
@@ -292,8 +446,9 @@ mod tests {
             id: id.into(),
             state,
             since,
-            title: None,
-            sealed: None,
+            run: None,
+            sealed: false,
+            texts: Texts::default(),
         }
     }
 
@@ -353,6 +508,63 @@ mod tests {
         assert_eq!((picture.working, picture.waiting), (2, 1));
         assert!(picture.live());
         assert!(!Picture::of(vec![chat("done", Done, 9)]).live());
+    }
+
+    fn step(text: &str, status: TodoStatus) -> TodoItem {
+        TodoItem::new(text, status)
+    }
+
+    #[test]
+    fn a_plan_fills_up_from_the_start_and_names_the_steps_around_now() {
+        use TodoStatus::*;
+        let mut run = NamedRun::default();
+        run.plan(&[
+            step("Open a pull request", Pending),
+            step("Run the\n  tests", InProgress),
+            step("Find the slow query", Completed),
+        ]);
+        assert_eq!((run.run.done, run.run.steps, run.run.first), (1, 3, 0));
+        let names = ["Find the slow query", "Run the tests", "Open a pull request"];
+        assert_eq!(run.steps, names);
+
+        let long: Vec<TodoItem> = (0..9)
+            .map(|n| step(&n.to_string(), if n < 4 { Completed } else { Pending }))
+            .collect();
+        run.plan(&long);
+        assert_eq!((run.run.first, run.steps.join("")), (2, "23456".into()));
+        run.plan(&long[..4]);
+        assert_eq!((run.run.first, run.steps.len()), (0, 4));
+        run.plan(&[]);
+        assert_eq!(run, NamedRun::default());
+    }
+
+    #[test]
+    fn words_are_cut_to_what_a_phone_shows() {
+        let mut run = NamedRun::default();
+        run.plan(&[step(&"long ".repeat(30), TodoStatus::Pending)]);
+        let texts = Texts::of(Some(&"字".repeat(200)), &run.steps);
+        assert_eq!(texts.title.unwrap().chars().count(), MAX_TITLE);
+        let step = texts.steps.unwrap();
+        assert!(step.ends_with("long…") && step.chars().count() <= MAX_STEP);
+        assert_eq!(Texts::of(Some(" "), &[]), Texts::default());
+    }
+
+    #[test]
+    fn only_the_first_chat_names_its_steps() {
+        let named = |id: &str, since| ProgressChat {
+            texts: Texts::of(Some(id), &["Run the tests".into()]),
+            ..chat(id, ProgressState::Working, since)
+        };
+        let picture = Picture::of(vec![named("old", 1), named("new", 5)]);
+        let steps = picture.chats.iter().map(|chat| chat.texts.steps.as_deref());
+        assert_eq!(steps.collect::<Vec<_>>(), [Some("Run the tests"), None]);
+        assert_eq!(picture.chats[1].texts.title.as_deref(), Some("old"));
+    }
+
+    #[test]
+    fn what_a_newer_computer_does_still_reads_as_work() {
+        let run: Run = serde_json::from_value(json!({"doing": "painting", "new": 1})).unwrap();
+        assert_eq!(run.doing, Doing::Working);
     }
 
     #[cfg(feature = "asset-cipher")]

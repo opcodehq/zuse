@@ -74,7 +74,7 @@ class HomeWidgets(private val app: ZuseApplication) {
             change(change = choose)
             val preview = Bundle()
             shelf().next?.let {
-                preview.putParcelable(AppWidgetManager.EXTRA_APPWIDGET_PREVIEW, AgentHomeWidget.views(app, 0, Shown.Widget(it)))
+                preview.putParcelable(AppWidgetManager.EXTRA_APPWIDGET_PREVIEW, AgentHomeWidget.views(app, 0, Shown.Widget(it), 340f))
             }
             AppWidgetManager.getInstance(app)
                 ?.requestPinAppWidget(ComponentName(app, AgentHomeWidget::class.java), preview, null)

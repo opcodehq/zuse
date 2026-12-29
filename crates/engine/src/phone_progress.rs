@@ -1,10 +1,11 @@
 //! Reports what this computer's chats are doing to the phones that follow it
 //! (see [`zuse_protocol::phone_progress`]).
 //!
-//! A phone asks for it while it is connected, and gives the key its titles are
+//! A phone asks for it while it is connected, and gives the key its words are
 //! sealed with. Without such a phone, or signed out, nothing is reported. A
-//! change goes out at once; while a chat runs the report repeats, so the
-//! server can tell a computer that went to sleep from one that is working.
+//! chat that starts, waits or ends is reported at once, and how far a run has
+//! come now and then. While a chat runs the report repeats, so the server can
+//! tell a computer that went to sleep from one that is working.
 
 use crate::cloud::identity::CloudIdentity;
 use crate::{SessionsEngine, WorkspaceHost};
@@ -18,8 +19,8 @@ use std::time::Duration;
 use tokio::sync::Notify;
 use zuse_protocol::Session;
 use zuse_protocol::phone_progress::{
-    FollowPhone, HEARTBEAT_MS, MAX_CHATS, ProgressState, Report, Reported, ReportedChat, seal::Key,
-    valid_id,
+    FollowPhone, HEARTBEAT_MS, MAX_CHATS, NamedRun, ProgressState, RUN_EVERY_MS, Report, Reported,
+    ReportedChat, Texts, order, seal::Key, valid_id,
 };
 
 /// Changes that come together go out as one report.
@@ -148,6 +149,7 @@ impl Inner {
 
     /// The chats a person sees in their chat list that have something to show.
     fn progress(&self, sessions: &[Session], now: DateTime<Utc>) -> Vec<Progress> {
+        let runs = self.sessions.watch_runs();
         let mut progress: Vec<Progress> = sessions
             .iter()
             .filter_map(|session| {
@@ -158,10 +160,11 @@ impl Inner {
                     state,
                     since: since.timestamp_millis(),
                     title: chat.title,
+                    run: runs.borrow().get(&session.chat_id).cloned(),
                 })
             })
             .collect();
-        progress.sort_by_key(|chat| (!chat.state.live(), std::cmp::Reverse(chat.since)));
+        progress.sort_by(|a, b| order(a.state, a.since, &a.id).cmp(&order(b.state, b.since, &b.id)));
         progress.truncate(MAX_CHATS);
         progress
     }
@@ -171,18 +174,21 @@ impl Inner {
             .iter()
             .filter_map(|follower| Some((follower.phone.as_str(), Key::parse(&follower.key)?)))
             .collect();
-        let chats = progress.iter().map(|chat| {
-            let title = chat.title.as_deref().unwrap_or_default();
-            let titles: BTreeMap<String, String> = keys
+        let chats = progress.iter().enumerate().map(|(place, chat)| {
+            // A phone lists the steps of its first chat only.
+            let steps = chat.run.as_ref().filter(|_| place == 0);
+            let steps = steps.map_or(&[][..], |run| &run.steps);
+            let texts = Texts::of(chat.title.as_deref(), steps);
+            let sealed: BTreeMap<String, Texts> = keys
                 .iter()
-                .filter(|_| !title.is_empty())
-                .filter_map(|(phone, key)| Some(((*phone).to_owned(), key.seal(&chat.id, title)?)))
+                .map(|(phone, key)| ((*phone).to_owned(), texts.seal(key, &chat.id)))
                 .collect();
             ReportedChat {
                 id: chat.id.clone(),
                 state: chat.state,
                 since: chat.since,
-                titles,
+                run: chat.run.as_ref().map(|run| run.run.clone()),
+                texts: sealed,
             }
         });
         Report {
@@ -192,7 +198,7 @@ impl Inner {
     }
 }
 
-/// What a report says before its titles are sealed: sealing never gives the
+/// What a report says before its words are sealed: sealing never gives the
 /// same text twice, so this is what tells whether something changed.
 #[derive(Clone, PartialEq)]
 struct Progress {
@@ -200,6 +206,14 @@ struct Progress {
     state: ProgressState,
     since: i64,
     title: Option<String>,
+    run: Option<NamedRun>,
+}
+
+/// Whether both name the same chats in the same states, however far the runs
+/// have come.
+fn same_chats(a: &[Progress], b: &[Progress]) -> bool {
+    let says = |chat: &Progress| (chat.id.clone(), chat.state, chat.since, chat.title.clone());
+    a.iter().map(says).eq(b.iter().map(says))
 }
 
 /// The account's server.
@@ -224,10 +238,13 @@ impl Server for CloudIdentity {
 }
 
 async fn run(inner: Weak<Inner>, auth: CloudIdentity, server: impl Server) {
-    let Some((mut statuses, wake)) = inner
-        .upgrade()
-        .map(|inner| (inner.sessions.watch_sessions(), inner.wake.clone()))
-    else {
+    let Some((mut statuses, mut runs, wake)) = inner.upgrade().map(|inner| {
+        (
+            inner.sessions.watch_sessions(),
+            inner.sessions.watch_runs(),
+            inner.wake.clone(),
+        )
+    }) else {
         return;
     };
     let mut account = auth.watch_state();
@@ -235,6 +252,7 @@ async fn run(inner: Weak<Inner>, auth: CloudIdentity, server: impl Server) {
     let mut last: Vec<Progress> = Vec::new();
     loop {
         let sessions = statuses.borrow_and_update().clone();
+        runs.mark_unchanged();
         let Some(strong) = inner.upgrade() else {
             return;
         };
@@ -265,15 +283,24 @@ async fn run(inner: Weak<Inner>, auth: CloudIdentity, server: impl Server) {
             }
         };
         // Sessions are touched every few seconds while they run. Only a
-        // change of what a phone shows ends the wait early.
+        // change of what a phone shows ends the wait early, and a run that
+        // came further not before its time.
+        let run_due = tokio::time::Instant::now() + Duration::from_millis(RUN_EVERY_MS as u64);
         let changed = async {
+            let mut further = false;
             loop {
-                statuses.changed().await.ok()?;
+                tokio::select! {
+                    changed = statuses.changed() => changed.ok()?,
+                    changed = runs.changed() => changed.ok()?,
+                    () = tokio::time::sleep_until(run_due), if further => return Some(()),
+                }
                 let sessions = statuses.borrow_and_update().clone();
-                if inner.upgrade()?.progress(&sessions, Utc::now()) != last {
+                let progress = inner.upgrade()?.progress(&sessions, Utc::now());
+                if !same_chats(&progress, &last) {
                     tokio::time::sleep(SETTLE).await;
                     return Some(());
                 }
+                further = progress != last;
             }
         };
         tokio::select! {

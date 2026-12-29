@@ -777,6 +777,14 @@ async fn run(args: Args) -> Result<()> {
     } else {
         None
     };
+    if let Some(storage) = &bootstrap.runtime_storage {
+        tokio::spawn(zuse_cloud_runtime::run_progress::report(
+            core.sessions.watch_runs(),
+            authority.clone(),
+            updates.clone(),
+            storage.storage_incarnation_id.clone(),
+        ));
+    }
     let publisher = if bootstrap.extra.get("nativeTranscriptProjectionEnabled")
         == Some(&serde_json::Value::Bool(true))
     {

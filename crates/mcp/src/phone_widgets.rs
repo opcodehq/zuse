@@ -15,7 +15,7 @@ pub const NAME: &str = "phone_widget";
 pub fn definition() -> ToolDef {
     ToolDef {
         name: NAME,
-        description: "Make, change, list or delete widgets for the Home Screen of the user's phone. save shows the widget as a card in this chat; the user adds it from the Zuse app on their phone. With the id of a widget, save replaces its title and items. A widget holds fixed text: it changes only when you save it again, and the phone takes the change over when Zuse is open there. To keep one current, save an automation whose prompt names the widget's id. Items are drawn top to bottom and a small widget shows only the first few, so what matters most comes first. A button opens its https link, or this chat without one; a list item can have a link too. Nothing on a widget runs code or sends a message. delete removes it from the user's phone as well.",
+        description: "Make, change, list or delete widgets for the Home Screen of the user's phone. save shows the widget as a card in this chat; the user adds it from the Zuse app on their phone. With the id of a widget, save replaces its title and items. A widget holds fixed text: it changes only when you save it again, and the phone takes the change over when Zuse is open there. To keep one current, save an automation whose prompt names the widget's id. Items are drawn top to bottom and a small widget may show only the first number or gauge, so what matters most comes first. A button opens its https link, or this chat without one; a list item can have a link too. Nothing on a widget runs code or sends a message. delete removes it from the user's phone as well.",
         input_schema: schema(),
     }
 }

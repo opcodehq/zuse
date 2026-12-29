@@ -14,6 +14,7 @@ extension WorkspaceModel {
   import ActivityKit
   import WidgetKit
   import ZuseProgress
+  import ZuseWidgetLook
 
   /// Running chats on the lock screen and in the widgets, right while Zuse is closed too. This
   /// registers the phone with the account's server, which pushes what changes, and asks each
@@ -279,13 +280,15 @@ extension WorkspaceModel {
       if !signedIn { return "Sign in to see running chats on your lock screen." }
       if progress.offered == false { return "Zuse Cloud can’t send live progress yet." }
       return
-        "On your lock screen and in the widgets, while agents work. Connect a computer here once to include its chats."
+        "How far your agents are, on your lock screen and in the widgets. Connect a computer here once to include its chats."
     }
     var body: some View {
       List {
         Section {
           ProgressCard(.sample(at: .now, names: progress.showsNames), asOf: nil, key: nil)
-            .padding(.vertical, 6)
+            .frame(height: 150).padding(9)
+            .background(Look.card, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+            .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
             .allowsHitTesting(false)
             .opacity(progress.on && available ? 1 : 0.45)
             .accessibilityHidden(true)
@@ -331,19 +334,26 @@ extension WorkspaceModel {
 
   #if DEBUG
     enum ProgressPreview {
-      /// `--progress-preview` puts sample chats on the lock screen and in the widgets.
+      /// `--progress-preview` puts sample chats on the lock screen and in the widgets; with
+      /// `--one-chat`, one.
       static var enabled: Bool {
         ProcessInfo.processInfo.arguments.contains("--progress-preview")
       }
       @MainActor static func start() {
-        let picture = ProgressPicture.sample(at: .now)
+        let alone = ProcessInfo.processInfo.arguments.contains("--one-chat")
+        let picture = ProgressPicture.sample(at: .now, others: !alone)
         ProgressStore.shared?.erase()
         _ = try? ProgressStore.shared?.keep(ProgressUpdate(picture: picture, at: .now))
         WidgetCenter.shared.reloadAllTimelines()
-        _ = try? Activity.request(
-          attributes: ProgressAttributes(),
-          content: ActivityContent(
-            state: picture, staleDate: .now.addingTimeInterval(ProgressUpdate.stale)))
+        Task {
+          for old in Activity<ProgressAttributes>.activities {
+            await old.end(nil, dismissalPolicy: .immediate)
+          }
+          _ = try? Activity.request(
+            attributes: ProgressAttributes(),
+            content: ActivityContent(
+              state: picture, staleDate: .now.addingTimeInterval(ProgressUpdate.stale)))
+        }
       }
     }
   #endif

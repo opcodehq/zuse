@@ -19,9 +19,11 @@
 
 mod at_work;
 mod handoff_fence;
+mod run_progress;
 mod usage_resume;
 
 pub(crate) use handoff_fence::HandoffFence;
+pub use run_progress::Runs;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
@@ -550,6 +552,7 @@ struct Inner {
     /// registry. Nothing that holds `statuses` or the registry waits on it.
     publication: Mutex<()>,
     sessions_tx: watch::Sender<Vec<Session>>,
+    run_progress: run_progress::RunProgress,
     calls_changed: watch::Sender<()>,
     /// Last dispatched request per chat — the steer→new-turn fallback re-derives its
     /// run config from this (chat config rows land with the workspace doc in M4).
@@ -831,6 +834,7 @@ impl SessionsEngine {
                 statuses: Mutex::new(HashMap::new()),
                 publication: Mutex::new(()),
                 sessions_tx,
+                run_progress: run_progress::RunProgress::new(),
                 calls_changed: watch::Sender::default(),
                 last_requests: Mutex::new(HashMap::new()),
                 harness_sessions: Mutex::new(HashMap::new()),
@@ -4610,6 +4614,10 @@ impl Inner {
         if starting_turn && let Ok(seq) = self.journal.next_seq(chat_id) {
             lock(&self.turn_starts).insert(chat_id.to_owned(), seq);
         }
+        let running = lock(&self.statuses).get(chat_id).is_some_and(is_active);
+        if status == SessionStatus::Working && !running {
+            self.run_progress.begin(chat_id, now_ms());
+        }
         // Only initialization reads durable metadata. Never hold the status lock while
         // reading the workspace (session publication takes those locks in that order).
         // The workspace is this runtime's scope; remote-host rows cannot seed local runs.
@@ -7583,6 +7591,7 @@ async fn drive_run(
             }
             _ => {}
         }
+        inner.run_progress.note(&chat_id, harness_id, &event);
 
         // Startup-crash retry: a run that dies before ever starting (errored
         // Done, no SessionStarted, nothing streamed) means the AGENT CHILD

@@ -52,16 +52,48 @@ private func update(_ chats: ProgressChat...) -> ProgressUpdate {
 
 @Test func readsWhatTheServerSends() throws {
   let sent = """
-    {"picture":{"chats":[{"id":"a","state":"working","since":1800000000000,"sealed":"x","new":1}],
+    {"picture":{"chats":[{"id":"a","state":"working","since":1800000000000,"sealed":true,
+    "title":"x","steps":"y","new":1,"run":{"began":1799999940000,"agent":"codex","doing":"painting",
+    "steps":7,"done":4,"first":2,"added":248,"removed":31,"files":6,"new":1}}],
     "working":1,"waiting":0},"at":1800000000000,"buzz":"a"}
     """
   let read = try JSONDecoder().decode(ProgressUpdate.self, from: Data(sent.utf8))
   #expect(read.date == now)
   #expect(read.picture.chats[0].began == now)
-  #expect(read.picture.chats[0].sealed == "x")
+  let run = read.picture.chats[0].run
+  #expect(run?.start == now.addingTimeInterval(-60) && run?.doing == .working)
+  #expect(run?.added == 248 && run?.removed == 31 && run?.files == 6)
   let nameless = read.withoutNames
   #expect(nameless.date == now && nameless.picture.working == 1)
-  #expect(nameless.picture.chats == [chat("a", .working)])
+  let named = nameless.picture.chats[0]
+  #expect(named.title == nil && named.steps == nil && named.run == run)
+  // A computer from before runs were counted.
+  let old = #"{"id":"a","state":"working","since":1}"#
+  #expect(try JSONDecoder().decode(ProgressChat.self, from: Data(old.utf8)).run == nil)
+}
+
+@Test func chatsWithoutRoomAreCounted() {
+  let picture = ProgressPicture.sample(at: now)
+  #expect(picture.more == 0)
+  #expect(picture.first(2).chats.count == 2 && picture.first(2).more == 1)
+}
+
+@Test func aChatSaysHowFarItIsAndWhatItIsAt() {
+  func words(_ state: ProgressState, _ run: ProgressRun?, _ steps: String? = nil) -> ProgressWords {
+    ProgressWords(
+      ProgressChat(id: "a", state: state, since: now, run: run, title: "Login", steps: steps), nil)
+  }
+  let run = ProgressRun(began: now, agent: "codex", doing: .editing, steps: 7, done: 4, first: 2)
+  let going = words(.working, run, "Three\nFour\nFive\nSix")
+  #expect(going.steps.map(\.place) == [.done, .done, .now, .ahead])
+  #expect(going.line == "Five" && going.count == "4 of 7")
+  #expect(going.spoken == "Login, 4 of 7 steps done, Five")
+  #expect(words(.waiting, run, "Three\nFour\nFive").line == "Needs your answer")
+  // Without names, or without a plan, it still says what the agent does.
+  #expect(words(.working, run).line == "Editing files")
+  let planless = words(.working, ProgressRun(began: now, agent: "codex", doing: .running))
+  #expect(planless.count == nil && planless.line == "Running a command")
+  #expect(words(.working, nil).line == "Working")
 }
 
 @Test func anUpdateThatWasOvertakenIsNotKept() throws {
@@ -91,10 +123,13 @@ private func update(_ chats: ProgressChat...) -> ProgressUpdate {
   let key = ProgressKey(encoded: "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=")!
   let sealed =
     "AAECAwQFBgcICQoLAWuuO7GNpzvhLvDi38kIDOSzCIWJ6ghaoawKdEUmCdv0Fg=="
-  func title(_ id: String) -> String? {
-    key.title(of: ProgressChat(id: id, state: .working, since: now, sealed: sealed))
+  func title(_ id: String, _ key: ProgressKey?) -> String {
+    ProgressWords(
+      ProgressChat(id: id, state: .working, since: now, sealed: true, title: sealed), key
+    ).title
   }
-  #expect(title("chat") == "Fix the login page")
-  #expect(title("another") == nil)
-  #expect(ProgressKey().title(of: chat("chat", .working)) == nil)
+  #expect(title("chat", key) == "Fix the login page")
+  #expect(title("another", key) == "Chat")
+  #expect(title("chat", ProgressKey()) == "Chat")
+  #expect(title("chat", nil) == "Chat")
 }

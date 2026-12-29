@@ -20,23 +20,43 @@ public struct ProgressChat: Codable, Hashable, Identifiable, Sendable {
   public let state: ProgressState
   /// Milliseconds since 1970.
   public let since: Int64
-  /// Plain for a cloud chat.
-  public let title: String?
-  /// For a chat on your own computer, closed with this phone's `ProgressKey`.
-  public let sealed: String?
+  /// How far it has come; nil for a computer from before that.
+  public let run: ProgressRun?
+  /// Whether the words are closed with this phone's `ProgressKey`, as those of a chat on your own
+  /// computer are.
+  let sealed: Bool
+  let title: String?
+  /// Names of steps, one per line.
+  let steps: String?
 
   public init(
-    id: String, state: ProgressState, since: Date, title: String? = nil, sealed: String? = nil
+    id: String, state: ProgressState, since: Date, run: ProgressRun? = nil, sealed: Bool = false,
+    title: String? = nil, steps: String? = nil
   ) {
     self.id = id
     self.state = state
     self.since = since.milliseconds
-    self.title = title
+    self.run = run
     self.sealed = sealed
+    self.title = title
+    self.steps = steps
+  }
+  public init(from decoder: Decoder) throws {
+    let chat = try decoder.container(keyedBy: CodingKeys.self)
+    id = try chat.decode(String.self, forKey: .id)
+    state = try chat.decode(ProgressState.self, forKey: .state)
+    since = try chat.decode(Int64.self, forKey: .since)
+    run = try? chat.decodeIfPresent(ProgressRun.self, forKey: .run)
+    sealed = try chat.decodeIfPresent(Bool.self, forKey: .sealed) ?? false
+    title = try chat.decodeIfPresent(String.self, forKey: .title)
+    steps = try chat.decodeIfPresent(String.self, forKey: .steps)
   }
   public var began: Date { Date(milliseconds: since) }
   /// Opens the chat in Zuse.
   public var link: URL { ChatLink.url(chat: id) }
+  var withoutNames: ProgressChat {
+    ProgressChat(id: id, state: state, since: began, run: run)
+  }
 }
 
 /// The chats a phone shows: the first few, those that need you first, and how many there are.
@@ -51,21 +71,47 @@ public struct ProgressPicture: Codable, Hashable, Sendable {
     self.waiting = waiting
   }
   public static let none = ProgressPicture(chats: [], working: 0, waiting: 0)
-  /// Made up, for the widget gallery and Settings.
-  public static func sample(at now: Date, names: Bool = true) -> ProgressPicture {
-    func chat(_ title: String, _ state: ProgressState, _ minutes: Double) -> ProgressChat {
-      ProgressChat(
-        id: title, state: state, since: now.addingTimeInterval(-minutes * 60),
-        title: names ? title : nil)
+  /// Made up, for the widget gallery, Settings and previews.
+  public static func sample(at now: Date, names: Bool = true, others: Bool = true)
+    -> ProgressPicture
+  {
+    func chat(
+      _ title: String, _ state: ProgressState, _ minutes: Double, _ agent: String,
+      _ done: Int, _ steps: [String], _ lines: (Int, Int), _ files: Int
+    ) -> ProgressChat {
+      let began = now.addingTimeInterval(-minutes * 60)
+      let run = ProgressRun(
+        began: began, agent: agent, steps: steps.count, done: done, added: lines.0,
+        removed: lines.1, files: files)
+      return ProgressChat(
+        id: title, state: state, since: began, run: run, title: names ? title : nil,
+        steps: names ? steps.prefix(5).joined(separator: "\n") : nil)
     }
-    return ProgressPicture(
-      chats: [
-        chat("Move the settings page", .waiting, 1), chat("Fix the login test", .working, 4),
-        chat("Update the release notes", .working, 12),
-      ], working: 2, waiting: 1)
+    let search = chat(
+      "Speed up search", .working, 4.2, "codex", 2,
+      [
+        "Find the slow query", "Add an index", "Run the tests", "Update the docs",
+        "Open a pull request",
+      ], (248, 31), 6)
+    guard others else { return ProgressPicture(chats: [search], working: 1, waiting: 0) }
+    let settings = chat(
+      "Settings page", .waiting, 1, "claude-code", 3,
+      ["Read the page", "Move the menu", "Pick the icons", "Check on a phone", "Run the tests"],
+      (96, 40), 4)
+    let notes = chat(
+      "Release notes", .working, 12, "cursor", 1,
+      ["Read the changes", "Write a draft", "Sort by area", "Add pictures", "Check links", "Save"],
+      (12, 0), 1)
+    return ProgressPicture(chats: [settings, search, notes], working: 2, waiting: 1)
   }
 
   public var live: Bool { working + waiting > 0 }
+  /// Where there is room for only `count` of them; the others are counted.
+  public func first(_ count: Int) -> ProgressPicture {
+    var first = self
+    first.chats = Array(chats.prefix(count))
+    return first
+  }
   /// Running chats that have no row of their own.
   public var more: Int { max(0, working + waiting - chats.count(where: \.state.live)) }
   /// "1 needs you, 2 working"
@@ -103,7 +149,7 @@ public struct ProgressUpdate: Codable, Equatable, Sendable {
 
   public var withoutNames: ProgressUpdate {
     var picture = picture
-    picture.chats = picture.chats.map { ProgressChat(id: $0.id, state: $0.state, since: $0.began) }
+    picture.chats = picture.chats.map(\.withoutNames)
     return ProgressUpdate(picture: picture, at: date)
   }
 

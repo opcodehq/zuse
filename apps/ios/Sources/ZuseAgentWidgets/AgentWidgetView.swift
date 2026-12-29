@@ -1,11 +1,12 @@
 #if canImport(SwiftUI)
   import SwiftUI
+  import ZuseWidgetLook
 
   /// Draws a widget from the top and leaves out what there is no room for. With room to spare, the
-  /// lines of a list spread out.
+  /// lines of a list spread out. It brings its own margins, for `Look.card` behind it.
   public struct AgentWidgetView: View {
     public enum Size: Sendable {
-      /// A small Home Screen widget: the lead only, and no links, which can't be tapped there.
+      /// A small Home Screen widget, up to its edges.
       case small
       case regular
       /// A card in a chat or in Settings, as tall as it needs to be.
@@ -30,28 +31,37 @@
     }
 
     public var body: some View {
-      FittingStack(spacing: size == .card ? 16 : 13) {
+      Group {
+        if size == .small { AnyView(SmallWidget(widget: widget)) } else { AnyView(column) }
+      }
+      .foregroundStyle(Look.text)
+    }
+    private var column: some View {
+      FittingStack(spacing: 7) {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-          Text(widget.title).font(.footnote.weight(.semibold)).lineLimit(1)
+          Text(widget.title).font(.system(size: 16, weight: .semibold)).lineLimit(1)
           Spacer(minLength: 0)
-          saved?.font(.caption).foregroundStyle(.secondary).lineLimit(1).fixedSize()
+          saved?.font(.system(size: 13, weight: .medium)).foregroundStyle(Look.quiet)
+            .lineLimit(1).fixedSize()
         }
+        .padding(.horizontal, 11).padding(.top, 8).padding(.bottom, 3)
         ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
           switch line {
-          case .item(.button(let label, let link)):
-            Ruled(height: rowHeight) {
-              ButtonView(label: label, destination: destination(link))
-            }
-          case .item(let item): ItemView(item: item, size: size, destination: destination)
+          case .item(let item):
+            ItemView(item: item, destination: destination).layoutValue(key: Tallest.self, value: item.tallest)
           case .entry(let entry):
-            Ruled(height: rowHeight) { EntryView(entry: entry, destination: destination) }
+            EntryView(entry: entry, destination: destination)
+              .frame(
+                maxWidth: .infinity, minHeight: size == .card ? 40 : 30, maxHeight: .infinity,
+                alignment: .leading)
+              .padding(.horizontal, 11)
+              .layoutValue(key: IsEntry.self, value: true)
+              .layoutValue(key: Tallest.self, value: 58)
           }
         }
       }
       .frame(maxWidth: .infinity, alignment: .topLeading)
     }
-
-    private var rowHeight: CGFloat { size == .card ? 44 : 34 }
 
     private enum Line {
       case item(AgentWidget.Item)
@@ -60,86 +70,146 @@
     /// A list gives up its last entries, not all of them.
     private var lines: [Line] {
       widget.items.flatMap { item -> [Line] in
-        switch item {
-        case .list(let entries): entries.map(Line.entry)
-        case .button where size == .small: []
-        case .row(let items) where size == .small: items.prefix(1).map(Line.item)
-        default: [.item(item)]
-        }
+        if case .list(let entries) = item { entries.map(Line.entry) } else { [.item(item)] }
       }
     }
   }
 
   extension AgentWidget.Tone {
-    fileprivate func color(_ plain: Color) -> Color {
+    /// Of a tile that stands out: something needs a look.
+    fileprivate var alert: Color? {
       switch self {
-      case .neutral: plain
-      case .good: .green
-      case .warn: .orange
-      case .bad: .red
+      case .neutral, .good: nil
+      case .warn: Look.orange
+      case .bad: Look.red
       }
     }
-    /// Color is for what needs a look; that something is fine can stay quiet.
-    fileprivate var needsLook: Bool { self == .warn || self == .bad }
+    fileprivate func text(_ plain: Color) -> Color { self == .good ? Look.green : alert ?? plain }
   }
 
-  /// A line of a list, with a hairline above it.
-  private struct Ruled<Content: View>: View {
-    let height: CGFloat
-    @ViewBuilder let content: Content
+  extension AgentWidget.Item {
+    /// The first thing a small widget can show large.
+    fileprivate var lead: AgentWidget.Item? {
+      switch self {
+      case .number, .gauge: self
+      case .row(let items): items.lazy.compactMap(\.lead).first
+      case .text, .list, .button: nil
+      }
+    }
+    /// How far it grows where there is room to spare; 0 stays as it is.
+    fileprivate var tallest: CGFloat {
+      switch self {
+      case .number: 90
+      case .gauge: 58
+      case .row(let items): items.map(\.tallest).max() ?? 0
+      case .text, .list, .button: 0
+      }
+    }
+  }
+
+  /// A small widget is one tile: its first number or how far something is, or else its first words.
+  /// It has no links, which can't be tapped there.
+  private struct SmallWidget: View {
+    let widget: AgentWidget
+
     var body: some View {
-      content
-        .frame(maxWidth: .infinity, minHeight: height, maxHeight: .infinity, alignment: .leading)
-        .overlay(alignment: .top) { Color.primary.opacity(0.1).frame(height: 0.5) }
-        .layoutValue(key: IsRuled.self, value: true)
+      switch widget.items.lazy.compactMap(\.lead).first {
+      case .number(let value, let label, let tone):
+        FillingTile(tone.alert.map { Fill(1, $0) }, axis: .vertical, radius: 0) {
+          tile { words(value, label) }
+        }
+      case .gauge(let label, let value, let text, let tone):
+        FillingTile(Fill(value, next: 0.12, tone.alert ?? Look.citron), axis: .vertical, radius: 0) {
+          tile { words("\(Int((value * 100).rounded()))%", text.hasSuffix("%") ? label : text) }
+        }
+      default:
+        FillingTile(nil, radius: 0) {
+          tile {
+            ForEach(Array(texts.prefix(3).enumerated()), id: \.offset) { index, text in
+              Text(text).font(.system(size: index == 0 ? 20 : 14, weight: index == 0 ? .semibold : .regular))
+                .lineLimit(index == 0 ? 3 : 1)
+            }
+          }
+        }
+      }
+    }
+    private var texts: [String] {
+      widget.items.flatMap { item -> [String] in
+        switch item {
+        case .text(let text, _, _): [text]
+        case .list(let entries): entries.map(\.text)
+        default: []
+        }
+      }
+    }
+    private func tile(@ViewBuilder _ content: () -> some View) -> some View {
+      VStack(alignment: .leading, spacing: 3) {
+        Text(widget.title).font(.system(size: 14, weight: .semibold)).lineLimit(2).keepsClear()
+        Spacer(minLength: 4)
+        content()
+      }
+      .padding(16)
+      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+    }
+    @ViewBuilder private func words(_ value: String, _ label: String) -> some View {
+      Text(value).font(.system(size: 56, weight: .semibold)).tracking(-2.5).monospacedDigit()
+        .lineLimit(1).minimumScaleFactor(0.45).keepsClear()
+      Text(label).font(.system(size: 13, weight: .semibold)).lineLimit(1).keepsClear()
     }
   }
 
   private struct ItemView: View {
     let item: AgentWidget.Item
-    let size: AgentWidgetView.Size
     let destination: (URL?) -> URL?
 
     var body: some View {
       switch item {
       case .text(let text, let style, let tone):
         Text(text)
-          .font(style == .title ? .title3.weight(.semibold) : style == .caption ? .caption : .subheadline)
-          .foregroundStyle(tone.color(style == .caption ? .secondary : .primary))
+          .font(
+            style == .title
+              ? .system(size: 20, weight: .semibold)
+              : .system(size: style == .caption ? 12 : 15, weight: .medium)
+          )
+          .foregroundStyle(tone.text(style == .caption ? Look.quiet : Look.text))
           .lineLimit(3)
           .fixedSize(horizontal: false, vertical: true)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .padding(.horizontal, 11).padding(.vertical, 2)
       case .number(let value, let label, let tone):
-        VStack(alignment: .leading, spacing: 1) {
-          Text(value).font(size == .small ? .system(size: 50, weight: .semibold) : .largeTitle.weight(.semibold))
-            .monospacedDigit().tracking(-0.8)
-            .foregroundStyle(tone.color(.primary))
-          Text(label).font(.caption).foregroundStyle(.secondary)
-        }
-        .lineLimit(1).minimumScaleFactor(0.6)
-        .accessibilityElement(children: .combine)
-      case .gauge(let label, let value, let text, let tone):
-        VStack(spacing: 8) {
-          HStack(spacing: 8) {
-            Text(label).lineLimit(1)
-            Spacer(minLength: 0)
-            Text(text).monospacedDigit().foregroundStyle(.secondary).fixedSize()
+        FillingTile(tone.alert.map { Fill(1, $0) }) {
+          VStack(alignment: .leading, spacing: 0) {
+            Text(value).font(.system(size: 30, weight: .semibold)).tracking(-1.2).monospacedDigit()
+            Text(label).font(.system(size: 12, weight: .medium))
+              .foregroundStyle(tone.alert == nil ? Look.quiet : Look.ink)
           }
-          .font(.footnote)
-          Capsule().fill(Color.primary.opacity(0.08)).frame(height: 6)
-            .overlay(alignment: .leading) {
-              GeometryReader { bar in
-                Capsule().fill(tone.needsLook ? tone.color(.primary) : .primary)
-                  .frame(width: bar.size.width * value)
-              }
-            }
+          .lineLimit(1).minimumScaleFactor(0.6)
+          .padding(.horizontal, 13).padding(.vertical, 9)
+          .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        }
+        .accessibilityElement(children: .ignore).accessibilityLabel("\(value) \(label)")
+      case .gauge(let label, let value, let text, let tone):
+        FillingTile(Fill(value, next: value < 1 ? 0.12 : 0, tone.alert ?? Look.citron)) {
+          HStack(spacing: 8) {
+            Text(label).font(.system(size: 15, weight: .semibold)).keepsClear()
+            Spacer(minLength: 0)
+            Text(text).font(.system(size: 13, weight: .semibold)).monospacedDigit().fixedSize()
+              .keepsClear()
+          }
+          .lineLimit(1).padding(.horizontal, 13).frame(minHeight: 42, maxHeight: .infinity)
         }
         .accessibilityElement()
         .accessibilityLabel(label).accessibilityValue(text)
-      case .button(let label, let link): ButtonView(label: label, destination: destination(link))
+      case .button(let label, let link):
+        if let url = destination(link) {
+          Link(destination: url) { button(label) }.buttonStyle(.plain)
+        } else {
+          button(label)
+        }
       case .row(let items):
-        HStack(alignment: .top, spacing: 12) {
+        HStack(spacing: 6) {
           ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-            AnyView(ItemView(item: item, size: size, destination: destination))
+            AnyView(ItemView(item: item, destination: destination))
               .frame(maxWidth: .infinity, alignment: .leading)
           }
         }
@@ -147,21 +217,16 @@
       case .list: EmptyView()
       }
     }
-  }
-
-  private struct ButtonView: View {
-    let label: String
-    let destination: URL?
-    var body: some View {
-      if let destination { Link(destination: destination) { title } } else { title }
-    }
-    private var title: some View {
-      HStack(spacing: 8) {
-        Text(label).lineLimit(1)
-        Spacer(minLength: 0)
-        Image(systemName: "chevron.right").imageScale(.small).accessibilityHidden(true)
+    private func button(_ label: String) -> some View {
+      FillingTile(nil) {
+        HStack(spacing: 8) {
+          Text(label).lineLimit(1)
+          Spacer(minLength: 0)
+          Image(systemName: "arrow.up.right").imageScale(.small).accessibilityHidden(true)
+        }
+        .font(.system(size: 14, weight: .semibold))
+        .padding(.horizontal, 13).frame(height: 40)
       }
-      .font(.footnote.weight(.medium)).foregroundStyle(Color.secondary)
       .contentShape(Rectangle())
     }
   }
@@ -172,7 +237,7 @@
 
     var body: some View {
       if let link = entry.link, let url = destination(link) {
-        Link(destination: url) { row }
+        Link(destination: url) { row }.buttonStyle(.plain)
       } else {
         row
       }
@@ -180,33 +245,30 @@
     private var row: some View {
       HStack(spacing: 10) {
         if let done = entry.done {
-          Image(systemName: done ? "checkmark.circle.fill" : "circle")
-            .foregroundStyle(Color.secondary)
-            .accessibilityLabel(done ? "Done" : "Not done")
+          StepMark(done ? .done : .ahead).accessibilityLabel(done ? "Done" : "Not done")
         }
-        Text(entry.text).strikethrough(entry.done == true)
+        Text(entry.text).font(.system(size: 15, weight: .medium))
           .foregroundStyle(
             entry.done == true
-              ? Color.secondary : entry.detail == nil && entry.tone.needsLook ? entry.tone.color(.primary) : .primary)
+              ? Look.quiet : entry.detail == nil ? entry.tone.text(Look.text) : Look.text)
         Spacer(minLength: 0)
         if let detail = entry.detail {
-          Text(detail).font(.footnote)
-            .foregroundStyle(entry.tone.needsLook ? entry.tone.color(.secondary) : .secondary)
+          Text(detail).font(.system(size: 13, weight: .medium))
+            .foregroundStyle(entry.tone.text(Look.quiet)).layoutPriority(1)
         }
       }
-      .font(.subheadline).lineLimit(1)
+      .lineLimit(1)
       .contentShape(Rectangle())
       .accessibilityElement(children: .combine)
     }
   }
 
-  private struct IsRuled: LayoutValueKey { static let defaultValue = false }
+  private struct IsEntry: LayoutValueKey { static let defaultValue = false }
+  private struct Tallest: LayoutValueKey { static let defaultValue: CGFloat = 0 }
 
   /// A column that shows only the subviews that fit whole. The first one that doesn't ends it.
   private struct FittingStack: Layout {
     let spacing: CGFloat
-    /// A line of a list grows no taller than this.
-    private let tallest: CGFloat = 58
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
       let natural = subviews.map { $0.sizeThatFits(.init(width: proposal.width, height: nil)) }
@@ -231,27 +293,28 @@
         shown += 1
       }
       // One line of a longer list looks like all of it.
-      if shown < subviews.count, shown > 1, subviews[shown][IsRuled.self],
-        subviews[shown - 1][IsRuled.self], !subviews[shown - 2][IsRuled.self]
+      if shown < subviews.count, shown > 1, subviews[shown][IsEntry.self],
+        subviews[shown - 1][IsEntry.self], !subviews[shown - 2][IsEntry.self]
       {
         shown -= 1
         used -= heights[shown] + gap(before: shown, in: subviews)
       }
-      var spare = max(0, bounds.height - used)
-      let ruled = subviews.indices.prefix(shown).filter { subviews[$0][IsRuled.self] }
-      for index in ruled {
-        let more = min(spare / CGFloat(ruled.count), max(0, tallest - heights[index]))
-        heights[index] += more
+      // Room to spare goes to the lines of a list, or to tiles where there is none.
+      let entries = subviews.indices.prefix(shown).filter { subviews[$0][IsEntry.self] }
+      let growing =
+        entries.isEmpty
+        ? subviews.indices.prefix(shown).filter { subviews[$0][Tallest.self] > 0 } : entries
+      let spare = max(0, bounds.height - used) / CGFloat(max(growing.count, 1))
+      for index in growing {
+        heights[index] += min(spare, max(0, subviews[index][Tallest.self] - heights[index]))
       }
-      // Without a list, what the widget says sits at its foot, under the title.
-      if !ruled.isEmpty { spare = 0 }
       var top = bounds.minY
       for (index, subview) in subviews.enumerated() {
         guard index < shown else {
           subview.place(at: CGPoint(x: bounds.minX, y: bounds.maxY + 10_000), proposal: .zero)
           continue
         }
-        top += gap(before: index, in: subviews) + (index == 1 ? spare : 0)
+        top += gap(before: index, in: subviews)
         subview.place(
           at: CGPoint(x: bounds.minX, y: top),
           proposal: .init(width: bounds.width, height: heights[index]))
@@ -261,7 +324,7 @@
 
     private func gap(before index: Int, in subviews: Subviews) -> CGFloat {
       guard index > 0 else { return 0 }
-      return subviews[index][IsRuled.self] && subviews[index - 1][IsRuled.self] ? 0 : spacing
+      return subviews[index][IsEntry.self] && subviews[index - 1][IsEntry.self] ? 0 : spacing
     }
   }
 #endif

@@ -18,19 +18,93 @@ enum class ProgressState(val live: Boolean, val text: String) {
     @SerialName("done") Done(false, "Run finished"),
 }
 
+/** How far a run has come, in numbers (`zuse_protocol::phone_progress::Run`). */
+@Serializable
+data class ProgressRun(
+    /** Milliseconds since 1970. */
+    val began: Long,
+    val agent: String,
+    /** What the agent is at, for a run without a plan. */
+    val doing: String = "working",
+    /** Steps of the agent's plan, and how many it ticked off. Both are 0 without a plan. */
+    val steps: Int = 0,
+    val done: Int = 0,
+    /** The place in the plan of the first step that has a name here. */
+    val first: Int = 0,
+    val added: Int = 0,
+    val removed: Int = 0,
+    val files: Int = 0,
+) {
+    internal val doingText: String
+        get() =
+            when (doing) {
+                "thinking" -> "Thinking"
+                "reading" -> "Reading files"
+                "editing" -> "Editing files"
+                "running" -> "Running a command"
+                "searching" -> "Searching"
+                "browsing" -> "Browsing the web"
+                // A newer computer may know more.
+                else -> "Working"
+            }
+}
+
+/** A step of a plan, as a phone lists it. */
+data class ProgressStep(val name: String, val place: Place) {
+    enum class Place { Done, Now, Ahead }
+}
+
 @Serializable
 data class ProgressChat(
     val id: String,
     val state: ProgressState,
     /** Milliseconds since 1970. */
     val since: Long,
-    /** Plain for a cloud chat. */
     val title: String? = null,
-    /** For a chat on your own computer, closed with this phone's [ProgressKey]. */
-    val sealed: String? = null,
+    val run: ProgressRun? = null,
+    /** Names of the steps around the one it is at, one on each line. */
+    val steps: String? = null,
+    /** For a chat on your own computer, [title] and [steps] are closed with this phone's [ProgressKey]. */
+    val sealed: Boolean = false,
 ) {
     val name: String
-        get() = title?.ifBlank { null } ?: "Chat"
+        get() = title?.takeUnless { sealed || it.isBlank() } ?: "Chat"
+
+    val plan: List<ProgressStep>
+        get() {
+            val names = steps?.takeUnless { sealed }?.split("\n")?.filter { it.isNotEmpty() }.orEmpty()
+            val done = run?.done ?: 0
+            return names.mapIndexed { at, name ->
+                val step = (run?.first ?: 0) + at
+                ProgressStep(
+                    name,
+                    when {
+                        step < done -> ProgressStep.Place.Done
+                        step == done && state.live -> ProgressStep.Place.Now
+                        else -> ProgressStep.Place.Ahead
+                    },
+                )
+            }
+        }
+
+    /** What is happening: the step the agent is at, or what it needs. */
+    val line: String
+        get() =
+            when (state) {
+                ProgressState.Waiting -> "Needs your answer"
+                ProgressState.Failed -> "Run failed"
+                ProgressState.Done -> "Finished"
+                ProgressState.Working ->
+                    plan.firstOrNull { it.place == ProgressStep.Place.Now }?.name ?: run?.doingText ?: "Working"
+            }
+
+    /** "4 of 7"; null without a plan. */
+    val count: String?
+        get() = run?.takeIf { it.steps > 0 }?.let { "${it.done} of ${it.steps}" }
+
+    /** All of it, for a screen reader. */
+    val spoken: String
+        get() = listOfNotNull(name, count?.let { "$it steps done" }, line).joinToString(", ")
 }
 
 /** The chats a phone shows: the first few, those that need you first, and how many there are. */
@@ -50,7 +124,7 @@ data class ProgressPicture(
     val more: Int
         get() = (running - chats.count { it.state.live }).coerceAtLeast(0)
 
-    fun withoutNames() = copy(chats = chats.map { it.copy(title = null, sealed = null) })
+    fun withoutNames() = copy(chats = chats.map { it.copy(title = null, steps = null) })
 
     /** "1 needs you, 2 working" */
     val summary: String
@@ -112,7 +186,7 @@ data class ProgressUpdate(
 }
 
 /**
- * Opens the titles your computers close for this phone. Zuse's server passes them on without being
+ * Opens the words your computers close for this phone. Zuse's server passes them on without being
  * able to read them.
  */
 class ProgressKey private constructor(private val bytes: ByteArray) {
@@ -120,17 +194,23 @@ class ProgressKey private constructor(private val bytes: ByteArray) {
     val encoded: String
         get() = Base64.getEncoder().encodeToString(bytes)
 
-    /** The picture with the titles this key opens; the others stay without one. */
+    /** The picture with the words this key opens; the others are left out. */
     fun open(picture: ProgressPicture): ProgressPicture =
-        picture.copy(chats = picture.chats.map { it.copy(title = it.title ?: title(it), sealed = null) })
+        picture.copy(
+            chats =
+                picture.chats.map {
+                    if (it.sealed) it.copy(title = open(it.title, it.id), steps = open(it.steps, it.id), sealed = false)
+                    else it
+                }
+        )
 
-    private fun title(chat: ProgressChat): String? {
+    private fun open(text: String?, chat: String): String? {
         return try {
-            val sealed = Base64.getDecoder().decode(chat.sealed ?: return null)
+            val sealed = Base64.getDecoder().decode(text ?: return null)
             if (sealed.size < NONCE) return null
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(bytes, "AES"), GCMParameterSpec(128, sealed, 0, NONCE))
-            cipher.updateAAD(chat.id.toByteArray())
+            cipher.updateAAD(chat.toByteArray())
             String(cipher.doFinal(sealed, NONCE, sealed.size - NONCE))
         } catch (_: AEADBadTagException) {
             null

@@ -4,6 +4,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 import sh.zuse.core.ProgressState.*
+import sh.zuse.core.ProgressStep.Place
 import sh.zuse.core.ProgressUpdate.Shown
 
 class ProgressTests {
@@ -55,10 +56,11 @@ class ProgressTests {
         // The same bytes as in `zuse_protocol::phone_progress`.
         val key = ProgressKey.parse("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=")!!
         val sealed = "AAECAwQFBgcICQoLAWuuO7GNpzvhLvDi38kIDOSzCIWJ6ghaoawKdEUmCdv0Fg=="
+        val closed = """"sealed":true,"title":"$sealed","steps":"$sealed""""
         fun row(id: String, more: String) = """{"id":"$id","state":"working","since":$now,"new":1,$more}"""
         val sent =
-            """{"picture":{"chats":[${row("chat", "\"sealed\":\"$sealed\"")},${row("other", "\"sealed\":\"$sealed\"")},
-            ${row("cloud", "\"title\":\"Release notes\"")},${row("broken", "\"sealed\":\"?\"")}],
+            """{"picture":{"chats":[${row("chat", closed)},${row("other", closed)},
+            ${row("cloud", "\"title\":\"Release notes\"")},${row("broken", "\"sealed\":true,\"title\":\"?\"")}],
             "working":4,"waiting":0},"at":$now,"buzz":"chat"}"""
         val read = WireJson.decodeFromString<ProgressUpdate>(sent)
         assertEquals("chat", read.buzz)
@@ -66,9 +68,28 @@ class ProgressTests {
             listOf("Fix the login page", "Chat", "Release notes", "Chat"),
             key.open(read.picture).chats.map { it.name },
         )
+        assertEquals(listOf("Fix the login page", null), key.open(read.picture).chats.take(2).map { it.steps })
+        assertEquals("Chat", read.picture.chats[0].name)
         assertEquals(List(4) { "Chat" }, key.open(read.picture.withoutNames()).chats.map { it.name })
         assertEquals("Chat", ProgressKey.create().open(read.picture).chats[0].name)
         assertNull(ProgressKey.parse("short"))
         assertEquals(key.encoded, ProgressKey.parse(key.encoded)?.encoded)
+    }
+
+    @Test
+    fun aChatSaysHowFarItIsAndWhatItIsAt() {
+        val run = ProgressRun(now, "codex", doing = "editing", steps = 7, done = 4, first = 2)
+        fun going(state: ProgressState, run: ProgressRun?, steps: String? = null) =
+            ProgressChat("a", state, now, "Login", run, steps)
+        val going = going(Working, run, "Three\nFour\nFive\nSix")
+        assertEquals(listOf(Place.Done, Place.Done, Place.Now, Place.Ahead), going.plan.map { it.place })
+        assertEquals("Five", going.line)
+        assertEquals("Login, 4 of 7 steps done, Five", going.spoken)
+        assertEquals("Needs your answer", going(Waiting, run, "Three\nFour\nFive").line)
+        // Without names, or without a plan, it still says what the agent does.
+        assertEquals("Editing files", going(Working, run).line)
+        val planless = going(Working, ProgressRun(now, "codex", doing = "painting"))
+        assertEquals("Login, Working", planless.spoken)
+        assertNull(planless.count)
     }
 }

@@ -66,8 +66,8 @@ final class AgentWidgetTests: XCTestCase {
         XCUIElement.ElementType.icon.rawValue)
     ).firstMatch
     if found.waitForExistence(timeout: 10) { found.tap() }
-    // The gallery lists the running chats' two sizes first.
-    for _ in 0..<4 {
+    // The gallery lists the running chats' three sizes first.
+    for _ in 0..<5 {
       Thread.sleep(forTimeInterval: 1)
       springboard.swipeLeft()
     }

@@ -1,19 +1,24 @@
 import SwiftUI
 import WidgetKit
 import ZuseProgress
+import ZuseWidgetLook
 
 /// Running chats on the Home Screen and the lock screen.
 struct ProgressWidget: Widget {
   var body: some WidgetConfiguration {
     StaticConfiguration(kind: "progress", provider: ProgressProvider()) { entry in
       ProgressWidgetView(shown: entry.shown)
-        .containerBackground(.background, for: .widget)
+        .followsTint()
+        .containerBackground(Look.card, for: .widget)
     }
     .configurationDisplayName("Running chats")
     .description("What your agents are doing, and which need you.")
     .supportedFamilies([
-      .systemSmall, .systemMedium, .accessoryRectangular, .accessoryCircular, .accessoryInline,
+      .systemSmall, .systemMedium, .systemLarge, .accessoryRectangular, .accessoryCircular,
+      .accessoryInline,
     ])
+    // A small one fills up to its edges.
+    .contentMarginsDisabled()
   }
 }
 
@@ -63,57 +68,54 @@ struct ProgressWidgetView: View {
 
   @ViewBuilder private func chats(_ picture: ProgressPicture, _ asOf: Date?) -> some View {
     let key = ProgressKey.saved()
-    let count = picture.waiting > 0 ? picture.waiting : picture.working
     Group {
       switch family {
       case .accessoryInline: Label(picture.summary, systemImage: symbol(picture))
-      case .accessoryCircular:
-        ZStack {
-          AccessoryWidgetBackground()
-          VStack(spacing: 0) {
-            Image(systemName: symbol(picture)).font(.system(size: 14, weight: .semibold))
-            if picture.live { Text("\(count)").font(.title3.weight(.semibold)).monospacedDigit() }
-          }
-        }
-        .accessibilityElement().accessibilityLabel(picture.summary)
+      case .accessoryCircular: ring(picture)
       case .accessoryRectangular:
-        VStack(alignment: .leading, spacing: 1) {
-          Label(picture.summary, systemImage: symbol(picture)).font(.headline).lineLimit(1)
-          ForEach(picture.chats.prefix(2)) { chat in
-            HStack(spacing: 6) {
-              Text(chat.name(key)).lineLimit(1).privacySensitive()
-              Spacer(minLength: 0)
-              ProgressDetail(chat, asOf: asOf).foregroundStyle(.secondary)
-            }
-            .font(.footnote)
-          }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        if let first = picture.chats.first { glance(first, key, asOf) }
       case .systemSmall:
-        if let first = picture.chats.first {
-          VStack(alignment: .leading, spacing: 4) {
-            ProgressStatus(first)
-            Spacer(minLength: 4)
-            Text(first.name(key)).font(.title3.weight(.semibold)).lineLimit(3)
-              .minimumScaleFactor(0.85).privacySensitive()
-            Group {
-              let others = picture.working + picture.waiting - 1
-              if first.state.live, others > 0 {
-                Text("\(others) more running")
-              } else if first.state == .working {
-                ProgressDetail(first, asOf: asOf)
-              }
-            }
-            .font(.footnote).foregroundStyle(.secondary).lineLimit(1)
-          }
-          .frame(maxWidth: .infinity, alignment: .leading)
-        }
-      default:
-        ProgressCard(picture, asOf: asOf, key: key)
-          .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        if let first = picture.chats.first { ProgressTile(first, asOf: asOf, key: key) }
+      case .systemLarge: ProgressBoard(picture, asOf: asOf, key: key).padding(9)
+      default: ProgressCard(picture, asOf: asOf, key: key).padding(9)
       }
     }
     .widgetURL(picture.chats.first?.link)
+  }
+
+  /// How far the chat that matters most is, around how many run.
+  private func ring(_ picture: ProgressPicture) -> some View {
+    let run = picture.chats.first?.run
+    let steps = max(run?.steps ?? 0, 1)
+    return Gauge(value: Double(run?.done ?? 0), in: 0...Double(steps)) {
+      EmptyView()
+    } currentValueLabel: {
+      if let run, run.steps > 0, picture.waiting == 0 {
+        Text("\(run.done)/\(run.steps)").monospacedDigit()
+      } else {
+        Image(systemName: symbol(picture))
+      }
+    }
+    .gaugeStyle(.accessoryCircularCapacity)
+    .accessibilityElement().accessibilityLabel(picture.summary)
+  }
+  private func glance(_ chat: ProgressChat, _ key: ProgressKey?, _ asOf: Date?) -> some View {
+    let words = ProgressWords(chat, key)
+    return VStack(alignment: .leading, spacing: 3) {
+      HStack(spacing: 5) {
+        AgentMark(chat, size: 13)
+        Text(words.title).lineLimit(1).privacySensitive()
+        Spacer(minLength: 4)
+        if let run = chat.run, run.steps > 0 { Text("\(run.done)/\(run.steps)").monospacedDigit() }
+      }
+      .font(.headline)
+      if let run = chat.run, run.steps > 0 {
+        ProgressView(value: Double(run.done), total: Double(run.steps)).widgetAccentable()
+      }
+      Text(words.line).font(.footnote).lineLimit(1).privacySensitive()
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .accessibilityElement(children: .ignore).accessibilityLabel(words.spoken)
   }
 
   @ViewBuilder private func message(_ text: String, _ symbol: String) -> some View {
@@ -129,8 +131,9 @@ struct ProgressWidgetView: View {
       VStack(spacing: 8) {
         Image("brand-mark").resizable().scaledToFit().frame(width: 24, height: 24)
           .accessibilityHidden(true)
-        Text(text).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+        Text(text).font(.footnote).foregroundStyle(Look.quiet).multilineTextAlignment(.center)
       }
+      .foregroundStyle(Look.text).padding(16)
     }
   }
 

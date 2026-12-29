@@ -233,7 +233,7 @@ fn activity_payload(push: &Push, now: i64) -> Value {
     }
     if let Some(chat) = &push.buzz {
         aps["alert"] = json!({
-            "title": chat.title.as_deref().unwrap_or("Zuse"),
+            "title": chat.texts.title.as_deref().filter(|_| !chat.sealed).unwrap_or("Zuse"),
             "body": match chat.state {
                 ProgressState::Waiting => "Waiting on your input",
                 ProgressState::Failed => "Run failed",
@@ -320,7 +320,9 @@ fn tls() -> anyhow::Result<Arc<rustls::ClientConfig>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zuse_protocol::phone_progress::{Picture, Platform, ProgressChat};
+    use zuse_protocol::phone_progress::{
+        MAX_STEP, MAX_TITLE, Picture, Platform, ProgressChat, Run, STEPS, Texts,
+    };
 
     const NOW: i64 = 1_800_000_000_000;
 
@@ -340,8 +342,9 @@ mod tests {
             id: "chat".into(),
             state,
             since: NOW,
-            title: Some("Fix the login page".into()),
-            sealed: None,
+            run: None,
+            sealed: false,
+            texts: Texts::of(Some("Fix the login page"), &[]),
         });
         Push {
             step,
@@ -398,13 +401,28 @@ mod tests {
 
     #[test]
     fn every_payload_fits_what_apple_takes() {
+        // The longest words, four bytes a character, sealed.
+        let sealed = |characters: usize| Some("a".repeat((characters * 4 + 28).div_ceil(3) * 4));
         let chats = (0..9).map(|n| ProgressChat {
             id: format!("{n}{}", "a".repeat(40)),
             state: ProgressState::Working,
             since: NOW,
-            title: None,
-            // The longest title, sealed.
-            sealed: Some("a".repeat((80 * 4 + 28) / 3 * 4 + 4)),
+            run: Some(Run {
+                began: NOW,
+                agent: "claude-code".into(),
+                steps: 100,
+                done: 99,
+                first: 95,
+                added: 99_999,
+                removed: 99_999,
+                files: 999,
+                ..Run::default()
+            }),
+            sealed: true,
+            texts: Texts {
+                title: sealed(MAX_TITLE),
+                steps: sealed((MAX_STEP + 1) * STEPS),
+            },
         });
         let mut push = push(Step::Start, Some(ProgressState::Working));
         push.picture = Picture::of(chats.collect());

@@ -1,10 +1,13 @@
 //! When a phone hears of a new picture, and whether it may buzz.
 use serde::{Deserialize, Serialize};
-use zuse_protocol::phone_progress::{Picture, Progress, ProgressChat, ProgressState};
+use zuse_protocol::phone_progress::{Picture, Progress, ProgressChat, ProgressState, Run};
 
 /// An unchanged picture is sent again after this long, before phones call it
 /// stale (`zuse_protocol::phone_progress::STALE_MS`).
 pub(super) const REFRESH_MS: i64 = 8 * 60_000;
+/// Lines, files and what an agent is at change all the time: they go along
+/// with the next step, or by themselves after this long.
+const DETAILS_MS: i64 = 60_000;
 /// A result older than this never buzzes: the phone was out of reach, or the
 /// chat only came back into view.
 const FRESH_MS: i64 = 2 * 60_000;
@@ -14,17 +17,34 @@ const FRESH_MS: i64 = 2 * 60_000;
 #[serde(rename_all = "camelCase", default)]
 pub(super) struct Shown {
     /// `None` for a phone that was never told anything.
-    chats: Option<Vec<(String, ProgressState, i64)>>,
+    chats: Option<Vec<Told>>,
     working: usize,
     waiting: usize,
     pub(super) at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Told {
+    id: String,
+    state: ProgressState,
+    since: i64,
+    run: Option<Run>,
 }
 
 impl Shown {
     pub(super) fn after(picture: &Picture, now: i64) -> Self {
         let chats = picture.chats.iter();
         Self {
-            chats: Some(chats.map(|c| (c.id.clone(), c.state, c.since)).collect()),
+            chats: Some(
+                chats
+                    .map(|chat| Told {
+                        id: chat.id.clone(),
+                        state: chat.state,
+                        since: chat.since,
+                        run: chat.run.clone(),
+                    })
+                    .collect(),
+            ),
             working: picture.working,
             waiting: picture.waiting,
             at: now,
@@ -39,7 +59,15 @@ impl Shown {
         self.chats
             .iter()
             .flatten()
-            .any(|(id, state, _)| *id == chat.id && *state == chat.state)
+            .any(|told| told.id == chat.id && told.state == chat.state)
+    }
+
+    /// What is worth telling at once: states and steps.
+    fn headlines(&self) -> Vec<(&str, ProgressState, i64, Option<(u32, u32)>)> {
+        let steps = |run: &Run| (run.done, run.steps);
+        let told = self.chats.iter().flatten();
+        told.map(|chat| (chat.id.as_str(), chat.state, chat.since, chat.run.as_ref().map(steps)))
+            .collect()
     }
 }
 
@@ -59,7 +87,8 @@ pub(super) struct Push {
     pub picture: Picture,
     /// The chat this push is about, when it should get the person's attention.
     pub buzz: Option<ProgressChat>,
-    /// Whether it says anything new, or only that the picture still holds.
+    /// Whether a chat or a step changed. Otherwise only details did, or it
+    /// says that the picture still holds.
     pub news: bool,
 }
 
@@ -73,18 +102,32 @@ impl Push {
     }
 }
 
+/// What a phone hears next.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Next {
+    Push(Push),
+    /// Nothing before this time, unless the picture changes.
+    At(i64),
+    /// Nothing runs, and the phone knows.
+    Never,
+}
+
 /// What to tell a phone that was last told `shown`.
-pub(super) fn plan(shown: &Shown, picture: Picture, now: i64) -> Option<Push> {
+pub(super) fn plan(shown: &Shown, picture: Picture, now: i64) -> Next {
     let step = match (shown.live(), picture.live()) {
-        (false, false) => return None,
+        (false, false) => return Next::Never,
         (false, true) => Step::Start,
         (true, true) => Step::Update,
         (true, false) => Step::End,
     };
     let after = Shown::after(&picture, shown.at);
-    let news = after != *shown;
-    if !news && now - shown.at < REFRESH_MS {
-        return None;
+    let counts = |shown: &Shown| (shown.chats.is_some(), shown.working, shown.waiting);
+    let news = counts(&after) != counts(shown) || after.headlines() != shown.headlines();
+    if !news {
+        let due = shown.at + if after == *shown { REFRESH_MS } else { DETAILS_MS };
+        if now < due {
+            return Next::At(due);
+        }
     }
     let buzz = picture.chats.iter().find(|chat| {
         shown.chats.is_some()
@@ -95,7 +138,7 @@ pub(super) fn plan(shown: &Shown, picture: Picture, now: i64) -> Option<Push> {
                 ProgressState::Working => false,
             }
     });
-    Some(Push {
+    Next::Push(Push {
         step,
         buzz: buzz.cloned(),
         picture,
@@ -115,8 +158,15 @@ mod tests {
             id: id.into(),
             state,
             since,
-            title: None,
-            sealed: None,
+            run: None,
+            sealed: false,
+            texts: Default::default(),
+        }
+    }
+    fn push(shown: &Shown, picture: Picture, now: i64) -> Push {
+        match plan(shown, picture, now) {
+            Next::Push(push) => push,
+            other => panic!("{other:?}"),
         }
     }
     fn picture(chats: &[(&str, ProgressState, i64)]) -> Picture {
@@ -129,15 +179,15 @@ mod tests {
     #[test]
     fn a_run_starts_quietly_buzzes_when_it_needs_someone_and_ends() {
         let began = NOW - 1000;
-        let start = plan(&told(&[]), picture(&[("a", Working, began)]), NOW).unwrap();
+        let start = push(&told(&[]), picture(&[("a", Working, began)]), NOW);
         assert_eq!((start.step, start.buzz), (Step::Start, None));
 
         let shown = told(&[("a", Working, began)]);
-        let waiting = plan(&shown, picture(&[("a", Waiting, NOW)]), NOW).unwrap();
+        let waiting = push(&shown, picture(&[("a", Waiting, NOW)]), NOW);
         assert_eq!(waiting.step, Step::Update);
         assert_eq!(waiting.buzz.unwrap().id, "a");
 
-        let done = plan(&shown, picture(&[("a", Done, NOW)]), NOW).unwrap();
+        let done = push(&shown, picture(&[("a", Done, NOW)]), NOW);
         assert_eq!(done.step, Step::End);
         assert_eq!(done.buzz.unwrap().state, Done);
     }
@@ -146,27 +196,52 @@ mod tests {
     fn the_same_picture_is_only_repeated_before_it_goes_stale() {
         let shown = told(&[("a", Working, NOW)]);
         let same = || picture(&[("a", Working, NOW)]);
-        assert_eq!(plan(&shown, same(), NOW + REFRESH_MS - 1), None);
-        let again = plan(&shown, same(), NOW + REFRESH_MS).unwrap();
+        assert_eq!(
+            plan(&shown, same(), NOW + REFRESH_MS - 1),
+            Next::At(NOW + REFRESH_MS)
+        );
+        let again = push(&shown, same(), NOW + REFRESH_MS);
         assert!(!again.news && again.buzz.is_none());
-        assert_eq!(plan(&told(&[]), picture(&[]), NOW + REFRESH_MS), None);
+        assert_eq!(plan(&told(&[]), picture(&[]), NOW), Next::Never);
+    }
+
+    #[test]
+    fn a_step_is_told_at_once_and_details_only_now_and_then() {
+        let at = |done, added| {
+            let run = Run {
+                steps: 5,
+                done,
+                added,
+                ..Run::default()
+            };
+            Picture::of(vec![ProgressChat {
+                run: Some(run),
+                ..chat("a", Working, NOW)
+            }])
+        };
+        let shown = Shown::after(&at(1, 10), NOW);
+        let step = push(&shown, at(2, 10), NOW + 1);
+        assert!(step.news && step.buzz.is_none());
+        let soon = plan(&shown, at(1, 20), NOW + 1);
+        assert_eq!(soon, Next::At(NOW + DETAILS_MS));
+        assert!(!push(&shown, at(1, 20), NOW + DETAILS_MS).news);
     }
 
     #[test]
     fn nothing_buzzes_twice_late_or_for_a_phone_that_just_joined() {
         let waiting = [("a", Waiting, NOW), ("b", Working, NOW)];
-        let push = plan(&told(&waiting), picture(&[("a", Waiting, NOW)]), NOW).unwrap();
+        let push = push(&told(&waiting), picture(&[("a", Waiting, NOW)]), NOW);
         assert_eq!(push.buzz, None);
-        let joined = plan(&Shown::default(), picture(&waiting), NOW).unwrap();
+        let joined = push(&Shown::default(), picture(&waiting), NOW);
         assert_eq!(joined.buzz, None);
         let late = [("a", Done, NOW - FRESH_MS), ("b", Working, NOW)];
-        let push = plan(&told(&[("b", Working, NOW)]), picture(&late), NOW).unwrap();
+        let push = push(&told(&[("b", Working, NOW)]), picture(&late), NOW);
         assert!(push.news && push.buzz.is_none());
     }
 
     #[test]
     fn a_lost_computer_ends_without_a_result() {
-        let push = plan(&told(&[("a", Working, NOW)]), picture(&[]), NOW).unwrap();
+        let push = push(&told(&[("a", Working, NOW)]), picture(&[]), NOW);
         assert_eq!((push.step, push.buzz), (Step::End, None));
         assert!(push.picture.chats.is_empty());
     }

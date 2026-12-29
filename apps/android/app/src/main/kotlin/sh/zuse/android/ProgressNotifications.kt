@@ -9,12 +9,15 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.util.SizeF
+import android.widget.RemoteViews
 import androidx.core.app.NotificationChannelCompat
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import sh.zuse.core.ProgressChat
 import sh.zuse.core.ProgressPicture
+import sh.zuse.core.ProgressRun
 import sh.zuse.core.ProgressState
 import sh.zuse.core.ProgressUpdate
 
@@ -101,15 +104,30 @@ object ProgressNotifications {
     internal fun running(context: Context, picture: ProgressPicture, lastsMs: Long): android.app.Notification {
         val first = picture.chats.firstOrNull()
         val single = first?.takeIf { picture.running == 1 }
-        val lines = picture.chats.filter { it.state.live }.map { "${it.name}: ${it.state.text}" }
+        val lines =
+            picture.chats.filter { it.state.live }.map { chat ->
+                "${chat.name}: ${listOfNotNull(chat.count, chat.line).joinToString(", ")}"
+            }
         val more = if (picture.more > 0) listOf("${picture.more} more") else emptyList()
         val title = single?.name ?: picture.summary
-        val text = single?.state?.text ?: lines.firstOrNull()
+        val text = single?.line ?: lines.firstOrNull()
+        val plan = single?.run?.takeIf { it.steps > 0 }
         return builder(context, RUNNING, title, text)
             .apply {
-                if (single == null) setStyle(NotificationCompat.BigTextStyle().bigText((lines + more).joinToString("\n")))
-                if (single?.state == ProgressState.Working) setWhen(single.since).setUsesChronometer(true)
-                else setShowWhen(false).setShortCriticalText(chip(picture))
+                when {
+                    // Android 16 draws live updates itself, at the top of the lock screen.
+                    Build.VERSION.SDK_INT < 36 ->
+                        setStyle(NotificationCompat.DecoratedCustomViewStyle())
+                            .setCustomBigContentView(drawn(context, picture))
+                    plan != null -> setStyle(steps(plan))
+                    single == null ->
+                        setStyle(NotificationCompat.BigTextStyle().bigText((lines + more).joinToString("\n")))
+                }
+                if (plan != null) setSubText("${single.count} steps").setProgress(plan.steps, plan.done, false)
+                if (single?.state == ProgressState.Working)
+                    setWhen(single.run?.began ?: single.since).setUsesChronometer(true)
+                else setShowWhen(false)
+                if (plan != null || single?.state != ProgressState.Working) setShortCriticalText(chip(picture, plan))
             }
             // What the lock screen shows when it hides what is private.
             .setPublicVersion(builder(context, RUNNING, picture.summary, null).build())
@@ -124,10 +142,34 @@ object ProgressNotifications {
             .build()
     }
 
+    /** The same card as on the Home Screen. */
+    private fun drawn(context: Context, picture: ProgressPicture): RemoteViews {
+        // Android scales it to the width it gives a notification.
+        val width = (context.resources.configuration.screenWidthDp - 64).coerceIn(240, 420).toFloat()
+        val height = if (picture.chats.size == 1 && picture.more == 0) 138f else 16f + 50 * picture.chats.size
+        return ProgressWidget.views(
+            context,
+            ProgressUpdate.Shown.Chats(picture, null),
+            SizeF(width, height),
+            System.currentTimeMillis(),
+        )
+    }
+
+    /** A bar with a part for every step, as long as Android shows that many. */
+    private fun steps(run: ProgressRun): NotificationCompat.ProgressStyle {
+        val parts = if (run.steps > 10) listOf(run.steps) else List(run.steps) { 1 }
+        return NotificationCompat.ProgressStyle()
+            .setProgressSegments(
+                parts.map { NotificationCompat.ProgressStyle.Segment(it).setColor(WidgetSheet.CITRON) }
+            )
+            .setProgress(run.done)
+    }
+
     /** What fits in the status bar. */
-    private fun chip(picture: ProgressPicture) =
+    private fun chip(picture: ProgressPicture, plan: ProgressRun?) =
         when {
             picture.waiting > 0 -> "Needs you"
+            plan != null -> "${plan.done}/${plan.steps}"
             else -> "${picture.working} chats"
         }
 

@@ -19,11 +19,11 @@ class AgentHomeWidgetTests {
     private val app = ApplicationProvider.getApplicationContext<android.app.Application>()
     private val widgets = WidgetSamples.widgets.map { AgentWidget.read(it)!! }
 
-    private fun draw(shown: Shown): View = AgentHomeWidget.views(app, 7, shown).apply(app, FrameLayout(app))
+    private fun draw(shown: Shown): View = AgentHomeWidget.views(app, 7, shown, 340f).apply(app, FrameLayout(app))
 
     /** The texts of every line, as the Home Screen draws it. */
     private fun lines(widget: AgentWidget): List<List<String>> {
-        val lines = AgentHomeWidget.lines(app, widget)
+        val lines = AgentHomeWidget.lines(app, widget, 324f)
         return (0 until lines.itemCount).map { lines.getItemView(it).apply(app, FrameLayout(app)).texts() }
     }
 
@@ -50,8 +50,8 @@ class AgentHomeWidgetTests {
         assertEquals(
             listOf(
                 listOf("Ships on Friday"),
-                listOf("Tests", "184 of 200"),
-                listOf("Translations", "60%"),
+                listOf("Tests, 184 of 200"),
+                listOf("Translations, 60%"),
                 listOf("Done", "Write the release notes"),
                 listOf("Not done", "Ask design for the pictures"),
                 listOf("Ask about it"),

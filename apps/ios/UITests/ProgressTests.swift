@@ -51,13 +51,15 @@ final class ProgressTests: XCTestCase {
     Thread.sleep(forTimeInterval: 1)
     capture("dynamic-island-expanded")
     XCUIDevice.shared.press(.home)
-    let lock = NSSelectorFromString("pressLockButton")
-    XCUIDevice.shared.perform(lock)
+    captureLockScreen("lock-screen")
+  }
+  @MainActor private func captureLockScreen(_ name: String) {
+    XCUIDevice.shared.perform(NSSelectorFromString("pressLockButton"))
     Thread.sleep(forTimeInterval: 2)
     XCUIDevice.shared.press(.home)
     allow()
     Thread.sleep(forTimeInterval: 2)
-    capture("lock-screen")
+    capture(name)
   }
 
   @MainActor func testTheWidgetGoesOnTheHomeScreen() throws {
@@ -88,10 +90,21 @@ final class ProgressTests: XCTestCase {
     springboard.swipeLeft()
     Thread.sleep(forTimeInterval: 1)
     capture("widget-gallery-medium")
+    springboard.swipeLeft()
+    Thread.sleep(forTimeInterval: 1)
+    capture("widget-gallery-large")
     let add = springboard.buttons.matching(NSPredicate(format: "label CONTAINS 'Add Widget'")).firstMatch
     if add.waitForExistence(timeout: 5) { add.tap() }
     XCUIDevice.shared.press(.home)
     Thread.sleep(forTimeInterval: 2)
     capture("home-screen")
+    // One chat has the room of all three.
+    app.terminate()
+    XCTAssertTrue(launch("--one-chat").wait(for: .runningForeground, timeout: 20))
+    Thread.sleep(forTimeInterval: 2)
+    XCUIDevice.shared.press(.home)
+    Thread.sleep(forTimeInterval: 2)
+    capture("home-screen-one-chat")
+    captureLockScreen("lock-screen-one-chat")
   }
 }

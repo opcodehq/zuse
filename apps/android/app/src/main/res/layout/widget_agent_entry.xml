@@ -3,15 +3,15 @@
     android:id="@+id/item"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:background="@drawable/widget_ruled"
     android:gravity="center_vertical"
-    android:minHeight="48dp"
-    android:orientation="horizontal">
+    android:minHeight="44dp"
+    android:orientation="horizontal"
+    android:paddingHorizontal="11dp">
 
     <ImageView
         android:id="@+id/check"
-        android:layout_width="18dp"
-        android:layout_height="18dp"
+        android:layout_width="15dp"
+        android:layout_height="15dp"
         android:layout_marginEnd="10dp" />
 
     <TextView
@@ -22,6 +22,7 @@
         android:ellipsize="end"
         android:maxLines="1"
         android:textColor="@color/widget_text"
+        android:textFontWeight="500"
         android:textSize="15sp" />
 
     <TextView
@@ -33,5 +34,6 @@
         android:maxWidth="140dp"
         android:maxLines="1"
         android:textColor="@color/widget_quiet"
+        android:textFontWeight="500"
         android:textSize="13sp" />
 </LinearLayout>

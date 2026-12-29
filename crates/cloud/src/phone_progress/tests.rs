@@ -10,7 +10,13 @@ use plan::{Push, Step};
 use sqlx::postgres::PgPoolOptions;
 use std::{collections::VecDeque, sync::Mutex};
 use tower::ServiceExt;
-use zuse_protocol::phone_progress::ProgressState::{self, *};
+use zuse_protocol::{
+    TodoItem, TodoStatus,
+    phone_progress::{
+        CloudRuns, NamedRun,
+        ProgressState::{self, *},
+    },
+};
 
 /// Who asks is the token itself.
 struct Anyone;
@@ -160,8 +166,12 @@ impl Fixture {
             id: (*id).into(),
             state: *state,
             since: *since,
-            titles: ["one", "two"]
-                .map(|phone| (phone.into(), format!("{id} for {phone}")))
+            run: None,
+            texts: ["one", "two"]
+                .map(|phone| {
+                    let title = format!("{id} for {phone}");
+                    (phone.into(), Texts::of(Some(&title), &[]))
+                })
                 .into(),
         });
         let report = Report {
@@ -250,12 +260,12 @@ async fn each_phone_gets_its_own_titles_and_no_one_elses_chats() {
     f.follow("bea", "other").await;
     f.report("ada", "desk", &[("a", Working, now())]).await;
     assert_eq!(
-        f.follow("ada", "one").await["chats"][0]["sealed"],
+        f.follow("ada", "one").await["chats"][0]["title"],
         "a for one"
     );
     let hidden = f.follow("ada", "two").await;
     assert_eq!(hidden["chats"][0]["state"], "working");
-    assert_eq!(hidden["chats"][0].get("sealed"), None);
+    assert_eq!(hidden["chats"][0].get("title"), None);
     assert_eq!(f.follow("bea", "other").await["chats"], json!([]));
 
     let mut told = f.told(now()).await;
@@ -342,6 +352,39 @@ async fn cloud_chats_are_followed_by_their_turns() {
     assert_eq!(f.told(t).await[0].2, [Working, Working]);
     let picture = f.follow("ada", "one").await;
     assert_eq!(picture["chats"][0]["title"], "Fix the login page");
+
+    // How far a run has come, as its computer tells.
+    let runtime = f.service.app.runtime.clone().unwrap();
+    f.sql("UPDATE api_cloud_workspaces SET runtime_credential_hash=encode(sha256('credential'),'hex'),request_config=request_config||jsonb_build_object('runtimeCredentialExpiresAtMs',9999999999999,'runtimeRpcProtocol','zuse-rpc-v1','runtimeBootstrapReceipt',jsonb_build_object('workspaceId','mine','generation',1,'gatewayEpoch',1),'rustRuntimeStorage',jsonb_build_object('storageIncarnationId','disk')) WHERE workspace_id='mine'").await;
+    let further = |disk: &str, chat: &str| {
+        let mut run = NamedRun::default();
+        run.plan(&[
+            TodoItem::new("Read the code", TodoStatus::Completed),
+            TodoItem::new("Run the tests", TodoStatus::InProgress),
+        ]);
+        CloudRuns {
+            storage_incarnation_id: disk.into(),
+            runs: [(chat.into(), run)].into(),
+        }
+    };
+    let tell = async |credential: &str, disk: &str, chat: &str| {
+        runtime
+            .runs_came_further("mine", credential, &further(disk, chat), t)
+            .await
+    };
+    assert!(tell("stolen", "disk", "mine").await.is_err());
+    assert!(tell("credential", "another", "mine").await.is_err());
+    // It speaks for its own chats only.
+    assert!(tell("credential", "disk", "team").await.unwrap());
+    assert!(tell("credential", "disk", "mine").await.unwrap());
+    assert_eq!(f.told(t).await.len(), 1);
+    let chats = f.follow("ada", "one").await["chats"].clone();
+    let mine = chats.as_array().unwrap().iter().find(|c| c["id"] == "mine");
+    let mine = mine.unwrap();
+    assert_eq!((&mine["run"]["done"], &mine["run"]["steps"]), (&json!(1), &json!(2)));
+    assert_eq!(mine["steps"], "Read the code\nRun the tests");
+    let team = chats.as_array().unwrap().iter().find(|c| c["id"] == "team");
+    assert_eq!(team.unwrap().get("run"), None);
 
     // Someone who left a workspace hears no more of its chats.
     f.sql("INSERT INTO zuse_workspace_member_changes(organization_id,membership_id,actor_id,target_user_id,updated_at) VALUES('team','membership','owner','ada',1)").await;

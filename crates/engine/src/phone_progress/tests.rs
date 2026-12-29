@@ -5,12 +5,13 @@ use tokio::sync::mpsc;
 use zuse_doc::SessionCommandPayload;
 use zuse_protocol::{
     AgentEvent, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest, SandboxLevel,
-    SteeringMode,
+    SteeringMode, TodoItem, TodoStatus, ToolCall,
 };
 use zuse_providers::{Harness, HarnessError, RunControls};
 
 const CHAT: &str = "chat-1";
 const TITLE: &str = "Fix the login page";
+const SECRET: &str = "Change the password check";
 const WAIT: Duration = Duration::from_secs(20);
 
 /// An agent that works until it is told to finish.
@@ -49,6 +50,15 @@ impl Harness for Patient {
             session_id: "session".into(),
             assistant_message_id: "answer".into(),
         };
+        let plan = AgentEvent::ToolCall {
+            id: "plan".into(),
+            call: ToolCall::Todo {
+                items: vec![
+                    TodoItem::new("Read the code", TodoStatus::Completed),
+                    TodoItem::new(SECRET, TodoStatus::InProgress),
+                ],
+            },
+        };
         let text = AgentEvent::TextDelta {
             text: "Done.".into(),
         };
@@ -64,7 +74,9 @@ impl Harness for Patient {
             futures::stream::iter([Ok(text), Ok(done)])
         })
         .flatten();
-        Ok(futures::stream::iter([Ok(started)]).chain(rest).boxed())
+        Ok(futures::stream::iter([Ok(started), Ok(plan)])
+            .chain(rest)
+            .boxed())
     }
 }
 
@@ -183,14 +195,21 @@ async fn a_following_phone_hears_a_run_start_and_finish() {
     fixture.start();
     let working = fixture.hear(ProgressState::Working).await;
     assert_eq!(working.id, CHAT);
-    let sealed = &working.titles["phone"];
-    assert_eq!(
-        Key::parse(&key(1)).unwrap().open(CHAT, sealed).as_deref(),
-        Some(TITLE)
-    );
+    let open = |sealed: &Option<String>| {
+        let key = Key::parse(&key(1)).unwrap();
+        key.open(CHAT, sealed.as_deref().unwrap()).unwrap()
+    };
+    assert_eq!(open(&working.texts["phone"].title), TITLE);
     fixture.finish.notify_one();
     let done = fixture.hear(ProgressState::Done).await;
     assert!(done.since >= working.since);
+    let run = done.run.as_ref().unwrap();
+    assert_eq!((run.done, run.steps, run.agent.as_str()), (1, 2, "mock"));
+    let steps = open(&done.texts["phone"].steps);
+    assert_eq!(steps, format!("Read the code\n{SECRET}"));
+    // Nothing but the phone can read what the chat is about.
+    let sent = serde_json::to_string(&done).unwrap();
+    assert!(!sent.contains(SECRET) && !sent.contains(TITLE));
     fixture.core.shutdown().await;
 }
 
@@ -221,7 +240,7 @@ async fn a_phone_the_account_no_longer_has_is_forgotten() {
     fixture.hear(ProgressState::Working).await;
     fixture.finish.notify_one();
     let done = fixture.hear(ProgressState::Done).await;
-    assert_eq!(done.titles.keys().collect::<Vec<_>>(), ["kept"]);
+    assert_eq!(done.texts.keys().collect::<Vec<_>>(), ["kept"]);
     fixture.core.shutdown().await;
 }
 

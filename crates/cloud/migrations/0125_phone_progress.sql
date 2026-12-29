@@ -1,6 +1,6 @@
 -- Running chats on phones that are not in use (crates/cloud/src/phone_progress).
 --
--- A computer reports its chats, titles sealed for each phone; the state of
+-- A computer reports its chats, words sealed for each phone; the state of
 -- cloud chats is read from their turns. Whatever changes a person's picture
 -- adds a wake, and the worker pushes the new picture to that person's phones.
 CREATE TABLE IF NOT EXISTS zuse_rust_progress_phones (
@@ -26,6 +26,17 @@ CREATE TABLE IF NOT EXISTS zuse_rust_progress_reports (
     reported_at bigint NOT NULL,
     PRIMARY KEY(account_id, computer_id)
 );
+
+-- How far the latest run of a cloud chat has come, as its computer reported it
+-- (zuse_protocol::phone_progress::NamedRun, sealed). Kept for a day.
+CREATE TABLE IF NOT EXISTS zuse_rust_progress_runs (
+    workspace_id text NOT NULL REFERENCES api_cloud_workspaces(workspace_id) ON DELETE CASCADE,
+    session_id text NOT NULL,
+    run_ciphertext text NOT NULL CHECK(length(run_ciphertext) <= 16384),
+    reported_at bigint NOT NULL,
+    PRIMARY KEY(workspace_id, session_id)
+);
+CREATE INDEX IF NOT EXISTS zuse_rust_progress_runs_reported ON zuse_rust_progress_runs(reported_at);
 
 -- Added by a turn's own transaction, so only ever inserted there: a turn
 -- never waits for a push.
@@ -62,7 +73,7 @@ DECLARE schema_name text := current_schema(); app_role text; name text;
 BEGIN
     app_role := CASE schema_name WHEN 'zuse_staging' THEN 'zuse_cloud_staging' WHEN 'zuse_production' THEN 'zuse_cloud_production' END;
     IF app_role IS NULL OR NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname = app_role) THEN RETURN; END IF;
-    FOREACH name IN ARRAY ARRAY['zuse_rust_progress_phones', 'zuse_rust_progress_reports', 'zuse_rust_progress_wakes'] LOOP
+    FOREACH name IN ARRAY ARRAY['zuse_rust_progress_phones', 'zuse_rust_progress_reports', 'zuse_rust_progress_runs', 'zuse_rust_progress_wakes'] LOOP
         EXECUTE format('GRANT SELECT,INSERT,UPDATE,DELETE ON TABLE %I.%I TO %I', schema_name, name, app_role);
     END LOOP;
 END $grants$;

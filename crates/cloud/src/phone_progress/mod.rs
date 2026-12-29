@@ -28,7 +28,7 @@ use sqlx::PgPool;
 use std::sync::Arc;
 use zuse_protocol::phone_progress::{
     LOST_MS, MAX_CHATS, Phone, Picture, Platform, Progress, ProgressChat, RESULT_MS, Report,
-    Reported, ReportedChat, valid_id,
+    Reported, ReportedChat, Texts, valid_id,
 };
 
 /// Phones one account keeps; the one unused for longest leaves first.
@@ -198,7 +198,13 @@ impl PhoneProgress {
 
     async fn report(&self, person: &str, report: Report) -> Result<Reported, ApiError> {
         let fits = |chat: &ReportedChat| {
-            valid_id(&chat.id) && chat.titles.values().all(|title| title.len() <= 1024)
+            let fits = |text: &Option<String>| text.as_ref().is_none_or(|text| text.len() <= 1536);
+            valid_id(&chat.id)
+                && chat.run.as_ref().is_none_or(|run| run.agent.len() <= 256)
+                && chat
+                    .texts
+                    .values()
+                    .all(|texts| fits(&texts.title) && fits(&texts.steps))
         };
         if !valid_id(&report.computer)
             || report.chats.len() > MAX_CHATS
@@ -236,7 +242,7 @@ impl PhoneProgress {
         let says = |chats: &[ReportedChat]| -> Vec<_> {
             chats
                 .iter()
-                .map(|c| (c.id.clone(), c.state, c.since))
+                .map(|c| (c.id.clone(), c.state, c.since, c.run.clone()))
                 .collect()
         };
         if says(before.as_deref().map_or(&[], |chats| chats)) != says(&report.chats) {
@@ -270,11 +276,12 @@ impl PhoneProgress {
         let own = reports.into_iter().flat_map(|(chats, reported_at)| {
             chats.0.into_iter().map(move |mut chat| {
                 let shown = ProgressChat {
-                    sealed: chat.titles.remove(phone),
+                    sealed: true,
+                    texts: chat.texts.remove(phone).unwrap_or_default(),
                     id: chat.id,
                     state: chat.state,
                     since: chat.since,
-                    title: None,
+                    run: chat.run,
                 };
                 (shown, reported_at + LOST_MS)
             })
@@ -289,7 +296,7 @@ impl PhoneProgress {
         let mut chats = Vec::new();
         for (mut chat, live_until) in own.chain(cloud) {
             if hide_names.unwrap_or(false) {
-                (chat.title, chat.sealed) = (None, None);
+                (chat.texts, chat.sealed) = (Texts::default(), false);
             }
             let ends = if chat.state.live() {
                 live_until

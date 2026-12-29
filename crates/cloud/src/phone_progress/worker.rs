@@ -2,7 +2,7 @@
 use super::*;
 use crate::db::wake::{Sleeper, Wakeups, Work};
 use futures::StreamExt;
-use plan::{REFRESH_MS, Shown, plan};
+use plan::{Next, REFRESH_MS, Shown, plan};
 use sqlx::{Row, postgres::PgRow};
 use std::time::Duration;
 
@@ -93,9 +93,13 @@ impl PhoneProgress {
     async fn tell(&self, due: &Due, now: i64) -> Result<(), ApiError> {
         let (picture, until) = self.picture(&due.account_id, &due.phone_id, now).await?;
         let live = picture.live();
-        let Some(push) = plan(&due.shown, picture, now) else {
-            let next = live.then(|| next_look(due.shown.at, until));
-            return self.settle(due, &due.phone, &due.shown, next).await;
+        let push = match plan(&due.shown, picture, now) {
+            Next::Push(push) => push,
+            Next::At(at) => {
+                let next = Some(sooner(at, until));
+                return self.settle(due, &due.phone, &due.shown, next).await;
+            }
+            Next::Never => return self.settle(due, &due.phone, &due.shown, None).await,
         };
         let Some(carrier) = self.carrier(due.phone.platform) else {
             return self.settle(due, &due.phone, &due.shown, None).await;
@@ -115,7 +119,7 @@ impl PhoneProgress {
             self.put_off(due, now).await;
             return Ok(());
         }
-        let next = live.then(|| next_look(now, until));
+        let next = live.then(|| sooner(now + REFRESH_MS, until));
         self.settle(due, &phone, &Shown::after(&push.picture, now), next)
             .await
     }
@@ -160,9 +164,8 @@ impl PhoneProgress {
     }
 }
 
-/// While work runs a phone is told again before it calls the picture stale,
-/// and as soon as part of it ends by itself.
-fn next_look(told_at: i64, until: Option<i64>) -> i64 {
-    let refresh = told_at + REFRESH_MS;
-    until.map_or(refresh, |at| at.min(refresh))
+/// When a phone is looked at again: as soon as part of its picture ends by
+/// itself, or at `at`.
+fn sooner(at: i64, until: Option<i64>) -> i64 {
+    until.map_or(at, |until| until.min(at))
 }

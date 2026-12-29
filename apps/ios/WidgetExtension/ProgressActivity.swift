@@ -2,6 +2,7 @@ import ActivityKit
 import SwiftUI
 import WidgetKit
 import ZuseProgress
+import ZuseWidgetLook
 
 /// Running chats on the lock screen and in the Dynamic Island.
 struct ProgressActivity: Widget {
@@ -9,36 +10,42 @@ struct ProgressActivity: Widget {
     ActivityConfiguration(for: ProgressAttributes.self) { context in
       let picture = context.state
       ProgressCard(picture, asOf: context.asOf, key: .saved())
-        .padding(16)
-        .activityBackgroundTint(nil)
+        .padding(9)
+        // One chat has a tile between two lines; more are a lane each. iOS cuts off after 160.
+        .frame(height: height(picture))
+        .activityBackgroundTint(Look.card)
         .widgetURL(picture.chats.first?.link)
     } dynamicIsland: { context in
       let picture = context.state
       let first = picture.chats.first
       return DynamicIsland {
         DynamicIslandExpandedRegion(.bottom) {
-          ProgressCard(picture, asOf: context.asOf, key: .saved(), rowHeight: 27)
-            .padding(.horizontal, 4)
+          // The camera takes the height of a third lane.
+          let shown = picture.first(2)
+          ProgressCard(shown, asOf: context.asOf, key: .saved())
+            .frame(height: height(shown) - 26)
         }
       } compactLeading: {
         if let first {
-          ProgressMark(first.state, size: 16)
+          AgentMark(first, size: 17).foregroundStyle(first.state.color)
             .accessibilityElement().accessibilityLabel(picture.summary)
         }
       } compactTrailing: {
-        if picture.working + picture.waiting > 1 {
-          Text("\(picture.working + picture.waiting)").monospacedDigit()
-            .accessibilityHidden(true)
-        } else if let first {
-          ProgressDetail(first, asOf: context.asOf).font(.footnote)
-        }
+        if let first { ProgressGlance(first, asOf: context.asOf) }
       } minimal: {
         if let first {
-          ProgressMark(first.state, size: 16)
+          AgentMark(first, size: 16).foregroundStyle(first.state.color)
             .accessibilityElement().accessibilityLabel(picture.summary)
         }
       }
       .widgetURL(first?.link)
+    }
+  }
+  private func height(_ picture: ProgressPicture) -> CGFloat {
+    switch picture.chats.count {
+    case 0: 0
+    case 1: picture.live ? 142 : 92
+    case let lanes: CGFloat(lanes) * 45 + 18
     }
   }
 }

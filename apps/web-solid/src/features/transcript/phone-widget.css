@@ -1,39 +1,42 @@
-.t-widget { margin: 0; max-width: 340px; display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 10px; }
-.t-widget-card { display: flex; flex-direction: column; gap: 14px; min-width: 0; padding: 16px 18px 18px; border: 1px solid var(--border); border-radius: 20px; background: var(--card); }
-/* The lines of a list go on into a button below it, and have room of their own below them. */
-.t-widget-card > :is(.t-widget-list, .t-widget-button) + .t-widget-button { margin-top: -14px; }
-.t-widget-card > :is(.t-widget-list, .t-widget-button):last-child { margin-bottom: -14px; }
-.t-widget-card h4 { margin: 0; color: var(--text-strong); font-size: 13px; font-weight: 600; line-height: 18px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The look of Zuse's widgets on a phone: near-black in light and dark, and color only for work. */
+.t-widget { --w-card: #0d0d0c; --w-tile: #1c1c1a; --w-text: #fbfbf4; --w-quiet: #9b9b90; --w-ink: #141413; --w-citron: #e6f451; margin: 0; max-width: 340px; display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 10px; }
+.t-widget-card { display: flex; flex-direction: column; gap: 7px; min-width: 0; padding: 8px; border-radius: 22px; box-shadow: inset 0 0 0 1px rgb(251 251 244 / 0.1); background: var(--w-card); color: var(--w-text); }
+.t-widget-card h4 { margin: 0; padding: 7px 11px 3px; color: var(--w-text); font-size: 15px; font-weight: 600; line-height: 20px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .t-widget figcaption { display: flex; align-items: center; gap: 6px; padding: 0 4px; color: var(--text-muted); font-size: 12px; line-height: 16px; }
-.t-widget [data-tone="good"] { --tone: var(--success); }
-.t-widget [data-tone="warn"] { --tone: var(--warning); }
-.t-widget [data-tone="bad"] { --tone: var(--danger); }
-.t-widget p { margin: 0; color: var(--tone, var(--text-strong)); overflow-wrap: anywhere; }
-.t-widget-title { font-size: 19px; font-weight: 600; line-height: 25px; }
+.t-widget [data-tone="good"] { --tone: #5fdc93; }
+.t-widget [data-tone="warn"] { --tone: #ff9f2e; }
+.t-widget [data-tone="bad"] { --tone: #ff7d6e; }
+.t-widget p { margin: 0; padding: 2px 11px; color: var(--tone, var(--w-text)); font-weight: 500; overflow-wrap: anywhere; }
+.t-widget-title { font-size: 20px; line-height: 26px; }
+.t-widget-card .t-widget-title { font-weight: 600; }
 .t-widget-body { font-size: 14px; line-height: 19px; }
-.t-widget-card .t-widget-caption { color: var(--tone, var(--text-muted)); font-size: 12px; line-height: 16px; }
-.t-widget-row { display: flex; gap: 12px; min-width: 0; }
+.t-widget-card .t-widget-caption { color: var(--tone, var(--w-quiet)); font-size: 12px; line-height: 16px; }
+.t-widget-row { display: flex; gap: 6px; min-width: 0; }
 .t-widget-row > div { flex: 1; min-width: 0; }
-.t-widget-number { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; }
-.t-widget-number strong { color: var(--tone, var(--text-strong)); font-size: 34px; font-weight: 600; line-height: 42px; }
-.t-widget-number span { color: var(--text-muted); font-size: 12px; line-height: 16px; }
+.t-widget-number { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; padding: 8px 13px 9px; border-radius: 16px; background: var(--w-tile); }
+.t-widget-number strong { color: inherit; font-size: 30px; font-weight: 600; line-height: 36px; letter-spacing: -0.04em; font-variant-numeric: tabular-nums; }
+.t-widget-number span { color: var(--w-quiet); font-size: 12px; font-weight: 500; line-height: 16px; }
 .t-widget-number > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.t-widget-gauge { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; font-size: 12px; line-height: 16px; }
-.t-widget-gauge > span { overflow: hidden; color: var(--text-strong); text-overflow: ellipsis; white-space: nowrap; }
-.t-widget-gauge > span + span { color: var(--text-muted); font-variant-numeric: tabular-nums; }
-.t-widget-gauge > div { grid-column: 1 / -1; height: 6px; overflow: hidden; border-radius: 3px; background: var(--input); }
-.t-widget-gauge i { display: block; height: 100%; border-radius: 3px; background: var(--text-strong); }
-.t-widget-gauge:is([data-tone="warn"], [data-tone="bad"]) i { background: var(--tone); }
+/* A tile that needs a look is full of its color. */
+.t-widget-number:is([data-tone="warn"], [data-tone="bad"]) { background: var(--tone); color: var(--w-ink); }
+.t-widget-number:is([data-tone="warn"], [data-tone="bad"]) span { color: var(--w-ink); }
+.t-widget-gauge { --fill: var(--w-citron); position: relative; height: 42px; overflow: hidden; border-radius: 16px; background: linear-gradient(var(--fill) 0 0) 0 0 / var(--done) 100% no-repeat var(--w-tile); }
+.t-widget-gauge:is([data-tone="warn"], [data-tone="bad"]) { --fill: var(--tone); }
+.t-widget-gauge > svg { position: absolute; top: 0; left: calc(var(--done) - 1px); color: var(--fill); }
+.t-widget-words { position: absolute; inset: 0; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 13px; font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; clip-path: inset(0 0 0 var(--done)); }
+.t-widget-words[aria-hidden] { color: var(--w-ink); clip-path: inset(0 calc(100% - var(--done)) 0 0); }
+.t-widget-words > span { flex: none; white-space: nowrap; }
+.t-widget-words > span:first-child { flex: 0 1 auto; overflow: hidden; font-size: 14px; text-overflow: ellipsis; }
 .t-widget-list { margin: 0; padding: 0; list-style: none; }
-.t-widget-entry, .t-widget-button { display: flex; align-items: center; gap: 10px; min-width: 0; height: 42px; border-top: 1px solid var(--border); color: var(--text-strong); font-size: 14px; line-height: 19px; text-decoration: none; }
+.t-widget-entry, .t-widget-button { display: flex; align-items: center; gap: 10px; min-width: 0; color: var(--w-text); font-size: 14px; font-weight: 500; line-height: 19px; text-decoration: none; }
+.t-widget-entry { height: 40px; padding: 0 11px; border-radius: 12px; }
+.t-widget-button { height: 40px; padding: 0 13px; border-radius: 16px; background: var(--w-tile); font-weight: 600; }
 .t-widget-entry > span:not([data-icon]), .t-widget-button > span:not([data-icon]) { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.t-widget-entry small { flex: none; max-width: 45%; overflow: hidden; color: var(--text-muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
-/* Only what needs a person stands out, and only once: the detail, or the text without one. */
-.t-widget-entry:is([data-tone="warn"], [data-tone="bad"]) small, .t-widget-entry:is([data-tone="warn"], [data-tone="bad"]):not([data-done]) > span:only-child { color: var(--tone); }
-.t-widget-entry[data-done] { color: var(--text-muted); text-decoration: line-through; }
-.t-widget-entry[data-done] small { text-decoration: none; }
-.t-widget-box { flex: none; width: 15px; height: 15px; border: 1px solid var(--text-muted); border-radius: 50%; }
-.t-widget-button { color: var(--text-muted); font-size: 13px; font-weight: 500; }
-/* The arrow ends where the text above it ends. */
-.t-widget-button > [data-icon] { margin-right: -4px; }
-a.t-widget-button:hover, a.t-widget-entry:hover { opacity: 0.8; }
+.t-widget-entry small { flex: none; max-width: 45%; overflow: hidden; color: var(--tone, var(--w-quiet)); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+/* The tone is said once: by the detail, or by the text without one. */
+.t-widget-entry:not([data-done]) > span:only-child { color: var(--tone, var(--w-text)); }
+.t-widget-entry[data-done] { color: var(--w-quiet); }
+.t-widget-box { flex: none; display: grid; place-items: center; width: 15px; height: 15px; border-radius: 2px; background: color-mix(in srgb, var(--w-text) 25%, transparent); color: var(--w-ink); }
+[data-done] > .t-widget-box { background: var(--w-citron); }
+a.t-widget-entry:hover { background: var(--w-tile); }
+a.t-widget-button:hover { background: color-mix(in srgb, var(--w-text) 8%, var(--w-tile)); }

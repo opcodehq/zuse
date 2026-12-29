@@ -3,6 +3,7 @@ import SwiftUI
 import WidgetKit
 import ZuseAgentWidgets
 import ZuseProgress
+import ZuseWidgetLook
 
 /// A widget an agent made, on the Home Screen. The person picks which one.
 struct AgentWidgets: Widget {
@@ -10,11 +11,14 @@ struct AgentWidgets: Widget {
     AppIntentConfiguration(
       kind: "agent", intent: ChooseAgentWidget.self, provider: AgentWidgetProvider()
     ) { entry in
-      AgentWidgetEntryView(entry: entry).containerBackground(.background, for: .widget)
+      AgentWidgetEntryView(entry: entry).followsTint()
+        .containerBackground(Look.card, for: .widget)
     }
     .configurationDisplayName("Made by your agents")
     .description("Ask an agent for a widget, then pick it here.")
     .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
+    // A small one fills up to its edges.
+    .contentMarginsDisabled()
   }
 }
 
@@ -84,6 +88,7 @@ struct AgentWidgetEntryView: View {
       AgentWidgetView(widget, saved: small ? nil : saved(widget), size: small ? .small : .regular) {
         link in link.map { AgentWidgetLink.url($0, on: widget) } ?? chat
       }
+      .padding(small ? 0 : 9)
       .privacySensitive()
       .widgetURL(chat)
     } else {
@@ -91,8 +96,9 @@ struct AgentWidgetEntryView: View {
         Image("brand-mark").resizable().scaledToFit().frame(width: 24, height: 24)
           .accessibilityHidden(true)
         Text("Touch and hold to choose a widget your agents made.")
-          .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+          .font(.footnote).foregroundStyle(Look.quiet).multilineTextAlignment(.center)
       }
+      .foregroundStyle(Look.text).padding(16)
     }
   }
   private func saved(_ widget: AgentWidget) -> Text {

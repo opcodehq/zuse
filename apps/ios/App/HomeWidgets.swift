@@ -1,6 +1,7 @@
 import SwiftUI
 import ZuseAgentWidgets
 import ZuseCore
+import ZuseWidgetLook
 
 /// A widget an agent made, in the chat it was made in. Links open in the browser; a button without
 /// one opens this chat on the Home Screen, so here it does nothing.
@@ -39,8 +40,8 @@ struct AgentWidgetCard: View {
   }
 }
 
-/// A widget as it looks on the Home Screen, at its full height, over a strip with what a person can
-/// do with the widget itself.
+/// A widget as it looks on the Home Screen, at its full height, over what a person can do with the
+/// widget itself.
 struct AgentWidgetTile<Actions: View>: View {
   let widget: AgentWidget
   var saved: Text?
@@ -49,22 +50,22 @@ struct AgentWidgetTile<Actions: View>: View {
     VStack(alignment: .leading, spacing: 0) {
       AgentWidgetView(widget, saved: saved, size: .card) { $0 }
         .fixedSize(horizontal: false, vertical: true)
-        .padding([.horizontal, .top], 18).padding(.bottom, endsInLine ? 2 : 18)
+        .padding(9).padding(.bottom, endsInLine ? -2 : 0)
+        .background(Look.card, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .overlay {
+          RoundedRectangle(cornerRadius: 24, style: .continuous)
+            .strokeBorder(Look.text.opacity(0.1))
+        }
       if Actions.self != EmptyView.self {
-        Divider()
-        HStack(spacing: 0) { actions }.padding(.horizontal, 18)
+        HStack(spacing: 0) { actions }.padding(.horizontal, 6)
       }
     }
-    .background(AppTheme.card, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("agent-widget")
   }
-  /// A list or a button has its own room below it.
+  /// The last line of a list has its own room below it.
   private var endsInLine: Bool {
-    switch widget.items.last {
-    case .list, .button: true
-    default: false
-    }
+    if case .list = widget.items.last { true } else { false }
   }
 }
 

@@ -6,7 +6,7 @@ import Foundation
   import Crypto
 #endif
 
-/// Opens the titles your computers close for this phone. Zuse's server passes them on without
+/// Opens the words your computers close for this phone. Zuse's server passes them on without
 /// being able to read them.
 public struct ProgressKey: Sendable {
   let key: SymmetricKey
@@ -20,12 +20,12 @@ public struct ProgressKey: Sendable {
   public var encoded: String { data.base64EncodedString() }
   private var data: Data { key.withUnsafeBytes { Data($0) } }
 
-  public func title(of chat: ProgressChat) -> String? {
-    guard let sealed = chat.sealed.flatMap({ Data(base64Encoded: $0) }),
+  func open(_ sealed: String, of chat: String) -> String? {
+    guard let sealed = Data(base64Encoded: sealed),
       let box = try? AES.GCM.SealedBox(combined: sealed),
-      let title = try? AES.GCM.open(box, using: key, authenticating: Data(chat.id.utf8))
+      let text = try? AES.GCM.open(box, using: key, authenticating: Data(chat.utf8))
     else { return nil }
-    return String(data: title, encoding: .utf8)
+    return String(data: text, encoding: .utf8)
   }
 }
 
