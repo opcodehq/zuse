@@ -12,8 +12,8 @@ fn main() {
         Ok("aarch64") => "arm64",
         _ => "x86_64",
     };
-    // Concurrency is part of the system from 12.0, the oldest macOS supported.
-    let oldest = env::var("MACOSX_DEPLOYMENT_TARGET").unwrap_or_else(|_| "12.0".into());
+    // Concurrency is part of the system from 12.0 on.
+    let oldest = env::var("MACOSX_DEPLOYMENT_TARGET").expect(".cargo/config.toml sets it");
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo sets OUT_DIR"));
     let status = Command::new("xcrun")
         .args(["--sdk", "macosx", "swiftc", "-O", "-parse-as-library"])

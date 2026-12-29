@@ -4,3 +4,6 @@ RUST_MIN_STACK = "16777216"
 # The speech engine is built for processors from 2013 on, never for the machine
 # that happens to compile it. zuse-speech checks the processor before using it.
 TRANSCRIBE_CMAKE_ARGS = "-DGGML_NATIVE=OFF -DGGML_SSE42=ON -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_BMI2=ON"
+# The oldest macOS supported, as in the release build. Built for an older one,
+# a program looks for Swift's libraries beside itself and doesn't start.
+MACOSX_DEPLOYMENT_TARGET = "12.0"
