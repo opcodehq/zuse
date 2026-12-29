@@ -152,7 +152,7 @@ fn empty_rows_are_filled_in_and_hidden_ones_left_out() {
         .iter()
         .map(|column| (column.name.as_str(), column.width))
         .collect();
-    assert_eq!(columns, [("A", 12.0), ("B", 20.0), ("D", 24.0)]);
+    assert_eq!(columns, [("A", 8.43), ("B", 20.0), ("D", 24.0)]);
     assert!(!sheet.truncated);
 }
 
@@ -164,6 +164,49 @@ fn a_column_is_never_too_narrow_for_its_numbers() {
     );
     let widths: Vec<f32> = sheet.columns.iter().map(|column| column.width).collect();
     assert_eq!(widths, ["$1,234,567.50".len() as f32, 4.0]);
+}
+
+#[test]
+fn titles_run_on_instead_of_widening_their_column() {
+    let text = |text: &str| format!(r#"<c t="str"><v>{text}</v></c>"#);
+    let row = |cells: &[&str]| {
+        let cells = cells.iter().map(|cell| text(cell));
+        format!("<row>{}</row>", cells.collect::<String>())
+    };
+    let sheet = sheet(&format!(
+        r#"<cols><col min="3" max="3" hidden="1"/></cols><sheetData>
+        <row><c s="3" t="str"><v>A title in the middle of the table</v></c></row>{}{}{}</sheetData>
+        <mergeCells><mergeCell ref="A1:E1"/><mergeCell ref="B2:C2"/><mergeCell ref="D3:XFD3"/>
+        <mergeCell ref="E3:A3"/><mergeCell ref="A9:B9"/><mergeCell ref="A3"/><mergeCell ref=":"/></mergeCells>"#,
+        row(&["Item", "Cost", "hidden", "Due", "Note"]),
+        row(&["Dredging", "12", "hidden", "May", "Done"]),
+        row(&["A remark that stands below the table and is long"]),
+    ));
+    let spans = |row: usize| -> Vec<usize> {
+        let cells = sheet.rows[row].cells.iter();
+        cells.map(|cell| cell.span).collect()
+    };
+    assert_eq!(spans(0), [4]);
+    assert_eq!(spans(1), [1, 1, 1, 1]);
+    assert_eq!(spans(2), [1, 1, 2, 1]);
+    // The remark counts as 40 characters, and three usual columns follow.
+    let widths: Vec<f32> = sheet.columns.iter().map(|column| column.width).collect();
+    assert!((widths[0] - (40.0 - 3.0 * 8.43)).abs() < 0.01, "{widths:?}");
+    assert_eq!(widths[1..], [8.43; 3]);
+}
+
+#[test]
+fn a_header_over_merged_columns_fits_them() {
+    let sheet = sheet(
+        r#"<cols><col min="4" max="4" width="5"/></cols><sheetData>
+        <row><c t="str"><v>Paid in the second half</v></c><c r="C1" t="str"><v>Left</v></c>
+            <c r="D1" t="str"><v>Checked and signed by</v></c></row></sheetData>
+        <mergeCells><mergeCell ref="A1:B1"/><mergeCell ref="D1:E1"/></mergeCells>"#,
+    );
+    let widths: Vec<f32> = sheet.columns.iter().map(|column| column.width).collect();
+    let header = "Paid in the second half".len() as f32;
+    // The last one has a width, which stays as it is.
+    assert_eq!(widths, [header - 8.43, 8.43, 8.43, 5.0]);
 }
 
 #[test]

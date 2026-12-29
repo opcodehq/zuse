@@ -250,7 +250,7 @@ async fn watch(sessions: crate::SessionsEngine, docs: crate::DocHost) {
         let Ok(measured) = tokio::task::spawn_blocking(move || {
             agents
                 .into_iter()
-                .map(|(chat, pid)| ((chat, pid), agent_bytes(pid)))
+                .map(|agent| ((agent.chat, agent.pid), agent_bytes(agent.pid)))
                 .collect::<Vec<_>>()
         })
         .await

@@ -32,6 +32,7 @@ pub mod creation_source;
 pub mod custom_acp;
 pub mod device_paths;
 pub mod discord;
+pub mod doctor;
 pub mod entities;
 pub mod external_chat;
 pub mod failure_class;
@@ -142,7 +143,9 @@ pub mod cloud_assets;
 pub mod drive;
 
 pub mod keep_awake;
+pub mod running;
 pub mod storage;
+pub mod telemetry;
 pub mod usage;
 pub mod usage_format;
 pub mod wrapped;

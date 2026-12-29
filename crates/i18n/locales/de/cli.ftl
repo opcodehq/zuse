@@ -206,3 +206,7 @@ cli-usage_left = Übrig
 cli-usage_resets = Zurücksetzung
 cli-usage_checked = Geprüft
 cli-usage_no_limits = Keine Tariflimits bekannt. Öffnen Sie in Zuse die Nutzung, um sie von Ihren Agenten abzurufen.
+
+cli-doctor = Diese Installation prüfen und sagen, wie sich Fehler beheben lassen
+
+cli-doctor_json = Den Bericht als JSON für Skripte ausgeben

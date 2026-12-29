@@ -209,3 +209,7 @@ cli-usage_left = Left
 cli-usage_resets = Resets
 cli-usage_checked = Checked
 cli-usage_no_limits = No plan limits are known. Open Usage in Zuse to read them from your agents.
+
+cli-doctor = Check this installation and say how to fix what is wrong
+
+cli-doctor_json = Print the report as JSON, for scripts

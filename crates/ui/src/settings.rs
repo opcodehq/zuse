@@ -30,6 +30,7 @@ mod command_labels;
 pub mod composer;
 pub mod defaults;
 pub mod devices;
+pub mod diagnostics;
 pub mod files;
 pub mod harnesses;
 pub(crate) mod keep_awake;

@@ -20,6 +20,7 @@ anyhow.workspace = true
 base64 = "0.22"
 chrono.workspace = true
 clap = { workspace = true, features = ["env"] }
+futures.workspace = true
 gethostname.workspace = true
 iana-time-zone = "0.1"
 libc.workspace = true
@@ -30,9 +31,10 @@ tokio.workspace = true
 tokio-util = { workspace = true, features = ["rt"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
+unicode-width.workspace = true
 uuid.workspace = true
 tempfile.workspace = true
-unicode-width.workspace = true
+terminal_size = "0.4"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 zuse-providers.workspace = true
@@ -40,4 +42,3 @@ zuse-wsl.workspace = true
 
 [dev-dependencies]
 async-trait.workspace = true
-futures.workspace = true

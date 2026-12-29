@@ -4,6 +4,7 @@ import { omit } from "solid-js";
 import { writeClipboard } from "@/ui/clipboard";
 import { Icon } from "@/ui/Icon";
 import { GlyphSpinner } from "@/ui/loaders";
+import { startFocus } from "@/ui/primitives";
 import { Dialog as KDialog } from "@kobalte/core/dialog";
 import { Select as KSelect } from "@kobalte/core/select";
 import { type JSX } from "@solidjs/web";
@@ -297,6 +298,7 @@ export function SettingsDialog(props: {
             event.preventDefault();
             props.onClose();
           }}
+          onOpenAutoFocus={startFocus}
           onCloseAutoFocus={(event: Event) => {
             const next = props.returnFocus?.();
             if (!next) return;

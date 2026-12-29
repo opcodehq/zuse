@@ -206,3 +206,7 @@ cli-usage_left = 剩餘
 cli-usage_resets = 重設
 cli-usage_checked = 檢查時間
 cli-usage_no_limits = 尚無方案額度資訊。在 Zuse 中開啟用量，即可從代理程式讀取。
+
+cli-doctor = 檢查此安裝，並說明如何修正問題
+
+cli-doctor_json = 以 JSON 輸出報告，供指令碼使用

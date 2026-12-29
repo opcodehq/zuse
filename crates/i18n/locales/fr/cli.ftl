@@ -206,3 +206,7 @@ cli-usage_left = Restant
 cli-usage_resets = Réinitialisation
 cli-usage_checked = Vérifié
 cli-usage_no_limits = Aucune limite de forfait connue. Ouvrez Utilisation dans Zuse pour les lire auprès de vos agents.
+
+cli-doctor = Vérifier cette installation et indiquer comment corriger les problèmes
+
+cli-doctor_json = Afficher le rapport en JSON, pour les scripts

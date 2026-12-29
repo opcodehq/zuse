@@ -125,19 +125,14 @@ impl InstanceLock {
     /// cannot test a lock without taking it). Used by `zuse status` and the
     /// login/logout guards; a single non-blocking try — no retry budget — so a
     /// starting engine's transient fork-window artifacts read as "running", which
-    /// is the safe direction for those callers.
+    /// is the safe direction for those callers. A folder no engine ever opened
+    /// stays as it is.
     pub fn holder(data_dir: &Path) -> Option<String> {
         let path = data_dir.join("engine.lock");
         #[cfg(unix)]
         {
             use std::os::unix::io::AsRawFd;
-            let file = OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create(true)
-                .truncate(false)
-                .open(&path)
-                .ok()?;
+            let file = OpenOptions::new().read(true).write(true).open(&path).ok()?;
             let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
             if rc == 0 {
                 // We took it: nothing is running. Closing the fd releases it, but
@@ -155,13 +150,7 @@ impl InstanceLock {
         }
         #[cfg(windows)]
         {
-            let file = OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create(true)
-                .truncate(false)
-                .open(&path)
-                .ok()?;
+            let file = OpenOptions::new().read(true).write(true).open(&path).ok()?;
             match file.try_lock() {
                 Ok(()) => {
                     let _ = file.unlock();

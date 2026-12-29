@@ -35,10 +35,6 @@ fn compact(value: u64) -> String {
     .replace(".0", "")
 }
 
-fn tabular() -> gpui::FontFeatures {
-    gpui::FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)]))
-}
-
 /// Whether two reports' params ask about the same chat (or Intern). The
 /// rest of the params only says when to ask again.
 fn same_subject(a: &Value, b: &Value) -> bool {
@@ -258,7 +254,7 @@ impl Shell {
             .items_center()
             .rounded(px(6.))
             .text_size(px(12.))
-            .font_features(tabular())
+            .font_features(crate::typography::tabular())
             .text_color(if display.is_some() {
                 theme.text
             } else {
@@ -543,7 +539,7 @@ impl Shell {
                         .text_size(px(24.))
                         .line_height(px(28.))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .font_features(tabular())
+                        .font_features(crate::typography::tabular())
                         .text_color(theme.text_strong)
                         .child(SensitiveText::new(amount(Some(cost)))),
                 )
@@ -690,7 +686,7 @@ impl Shell {
                             .w(px(56.))
                             .text_right()
                             .text_size(px(12.5))
-                            .font_features(tabular())
+                            .font_features(crate::typography::tabular())
                             .text_color(theme.text)
                             .child(SensitiveText::new(amount(line.cost))),
                     ),

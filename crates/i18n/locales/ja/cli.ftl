@@ -206,3 +206,7 @@ cli-usage_left = 残り
 cli-usage_resets = リセット
 cli-usage_checked = 確認日時
 cli-usage_no_limits = プランの上限はまだわかりません。Zuse の使用量を開くと、エージェントから読み込みます。
+
+cli-doctor = このインストールを確認し、問題の直し方を表示する
+
+cli-doctor_json = スクリプト向けにレポートを JSON で出力する

@@ -37,6 +37,8 @@ as `iv.` or `2.1`. The Markdown parser produces neither.
 `files/sheet_grid.rs` draws a sheet. It lays out only the rows and columns in
 view. Text runs on over empty cells as in a spreadsheet. A number never does:
 its column is made wide enough, because part of a number reads as another one.
+A title, which stands alone in its row or in merged cells, widens its column
+only by what doesn't fit over the columns it can run on over.
 
 `files/document_preview.rs` holds the open file, the chapter or sheet on show
 and the place in it. The place survives a file that changes on disk and a pane
@@ -67,9 +69,10 @@ and character of a small file of each kind and checks that nothing panics.
 
 - Headers, footers, notes, comments, equations and drawn shapes in Word files,
   and drawings inside the pages of books. Tracked changes read as accepted.
-- Charts, pictures, colors and merged cells in spreadsheets. A negative number
-  that only its color tells apart gets a minus. Formulas show the result saved
-  with them. One that was never calculated shows the formula.
+- Charts, pictures and colors in spreadsheets. A negative number that only its
+  color tells apart gets a minus. Cells merged over several rows show their text
+  in the first one. Formulas show the result saved with them. One that was never
+  calculated shows the formula.
 - Fonts, scripts, audio and video in books. Books with copy protection say so.
 - `.xls` and `.ods`. The usual reader for them is calamine. None of its releases
   from 0.33 to 0.41 matches both `zip` 7.2 and `quick-xml` 0.41, so it would add

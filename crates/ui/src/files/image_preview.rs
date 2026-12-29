@@ -417,22 +417,7 @@ impl Render for ImagePreview {
                 theme,
             ));
         }
-        let entity = cx.weak_entity();
-        root = root.child(
-            gpui::canvas(
-                move |bounds, _, cx| {
-                    let _ = entity.update(cx, |view, cx| {
-                        if view.bounds != bounds {
-                            view.bounds = bounds;
-                            cx.notify();
-                        }
-                    });
-                },
-                |_, _, _, _| {},
-            )
-            .absolute()
-            .inset_0(),
-        );
+        root = root.child(super::chrome::measure(cx, |view| &mut view.bounds));
         let hover = SharedString::from(format!("media-preview-{}", cx.entity_id()));
         let shown = crate::motion::hover_t(&hover);
         div()

@@ -206,3 +206,7 @@ cli-usage_left = 남음
 cli-usage_resets = 재설정
 cli-usage_checked = 확인
 cli-usage_no_limits = 알려진 요금제 한도가 없습니다. Zuse에서 사용량을 열면 에이전트에서 읽어 옵니다.
+
+cli-doctor = 이 설치를 점검하고 문제 해결 방법을 알려 줍니다
+
+cli-doctor_json = 스크립트용으로 보고서를 JSON으로 출력합니다

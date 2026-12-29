@@ -206,3 +206,7 @@ cli-usage_left = 剩余
 cli-usage_resets = 重置
 cli-usage_checked = 检查时间
 cli-usage_no_limits = 尚无套餐额度信息。在 Zuse 中打开用量，即可从智能体读取。
+
+cli-doctor = 检查此安装，并说明如何修复问题
+
+cli-doctor_json = 以 JSON 输出报告，供脚本使用
