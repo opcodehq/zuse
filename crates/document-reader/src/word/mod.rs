@@ -155,7 +155,7 @@ impl Body {
                     };
                     let mut content = Flow::default();
                     content.paragraph(runs, false);
-                    flow.item(level, label, content);
+                    flow.item(level.max(style.list.depth.unwrap_or(0)), label, content);
                 }
                 (None, None) => flow.paragraph(runs, centered),
             }

@@ -73,9 +73,20 @@ try {
   await press("Cancel");
 
   await page.eval(`[...document.querySelectorAll('#root button')].filter(b => b.textContent.trim() === 'Add').at(-1).click()`);
-  await press("Custom command…");
   const field = label => `(() => { const l = [...document.querySelectorAll('.st-form label')].find(l => l.querySelector('.st-label')?.textContent === '${label}'); l.querySelector('input').focus(); })()`;
-  await page.waitFor("document.querySelector('.st-form')");
+  // Someone is in a field before the dialog chooses one, two frames after it opens.
+  await page.waitFor(`!!${button("Custom command…")}`);
+  const kept = await page.eval(`(async () => {
+    const frame = () => new Promise(requestAnimationFrame);
+    ${button("Custom command…")}.click();
+    while (!document.querySelector('.st-form')) await frame();
+    ${field("Executable")};
+    const chosen = document.activeElement;
+    for (let i = 0; i < 5; i++) await frame();
+    return chosen.matches('.st-form input') && document.activeElement === chosen;
+  })()`);
+  assert.equal(kept, true, "a form that opens leaves the cursor in the field someone chose");
+  console.log("ok  a form that opens leaves the cursor where someone put it");
   for (const [label, text] of [["Name", "Example agent"], ["Executable", "example-agent"], ["Environment", `EXAMPLE_API_KEY='${REFERENCE}' MODE=fast`]]) {
     await page.eval(field(label));
     await page.type(text);

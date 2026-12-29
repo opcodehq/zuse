@@ -76,6 +76,7 @@ pub mod desktop_shutdown;
 pub mod diff_sync;
 pub mod direct_access;
 pub mod doc_host;
+pub mod doctor;
 pub mod execution;
 pub mod execution_progress;
 pub mod local_mcp;
@@ -134,6 +135,7 @@ pub mod registry;
 pub mod repos;
 pub mod rpc;
 pub mod run_journal;
+mod running;
 mod secret_broker;
 pub mod sessions;
 pub mod shutdown;
@@ -145,6 +147,7 @@ mod source_control_refresh;
 pub mod spaces;
 mod submit;
 pub mod t3_import;
+pub mod telemetry;
 pub mod terminals;
 pub mod titles;
 mod transcript_history;
@@ -244,10 +247,15 @@ pub struct EngineConfig {
     pub workos_client_id: Option<String>,
 }
 
+/// How long quitting waits for the user's own collector.
+const TELEMETRY_PATIENCE: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// The assembled engine core — also constructible without the IPC server for tests
 /// and the in-process (headed) mode.
 pub struct EngineCore {
     pub analytics: zuse_analytics::Analytics,
+    telemetry: telemetry::Telemetry,
+    _telemetry_usage: tokio_util::task::AbortOnDropHandle<()>,
     pub pairings: zuse_remote::authority::Authority,
     pub browser_access: browser_access::Owner,
     pub relay_access: relay_access::Owner,
@@ -877,6 +885,13 @@ impl EngineCore {
         boot.mark("analytics");
         let keep_awake = (!profile.durable_command_commits())
             .then(|| keep_awake::KeepAwake::start(data_dir, sessions.watch_chats_at_work()));
+        let telemetry = telemetry::Telemetry::open(data_dir);
+        sessions.set_telemetry(telemetry.clone());
+        let telemetry_usage = tokio_util::task::AbortOnDropHandle::new(telemetry.watch_usage(
+            usage.clone(),
+            workspace.clone(),
+            device_id.clone(),
+        ));
         let memory_watchdog =
             memory_watchdog::MemoryWatchdog::start(sessions.clone(), doc_host.clone());
         let intern_supervisor = interns::InternSupervisor::start(
@@ -911,6 +926,8 @@ impl EngineCore {
                 interns.clone(),
             ),
             analytics,
+            telemetry,
+            _telemetry_usage: telemetry_usage,
             pr_watches,
             pull_request_work,
             usage,
@@ -1153,6 +1170,7 @@ impl EngineCore {
         .with_archives(self.archives.clone())
         .with_pasted_keys(self.pasted_keys.clone())
         .with_analytics(self.analytics.clone())
+        .with_telemetry(self.telemetry.exporter.clone())
         .with_pr_watches(self.pr_watches.clone())
         .with_pull_request_work(self.pull_request_work.clone())
         .with_automations(self.automations.clone())
@@ -1297,7 +1315,10 @@ impl EngineCore {
             let _ = tokio::task::spawn_blocking(move || search.shutdown()).await;
         }
         self.analytics.capture("app closed", serde_json::json!({}));
-        self.analytics.shutdown().await;
+        tokio::join!(
+            self.analytics.shutdown(),
+            self.telemetry.exporter.close(TELEMETRY_PATIENCE),
+        );
     }
 }
 

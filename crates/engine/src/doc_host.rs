@@ -4722,11 +4722,19 @@ impl DocHost {
         chat_id: &str,
         notice: &str,
     ) -> Result<bool, EngineError> {
+        if let Some(sessions) = self.sessions() {
+            sessions.notice(chat_id, notice);
+        }
+        self.stop_agent(chat_id).await
+    }
+
+    /// End a chat's agent and everything it started, whether it works or
+    /// waits for the next message. Queued messages stay, paused.
+    pub(crate) async fn stop_agent(&self, chat_id: &str) -> Result<bool, EngineError> {
         let Some(sessions) = self.sessions() else {
             return Ok(false);
         };
         let handle = self.open_local(chat_id)?;
-        sessions.notice(chat_id, notice);
         let why = Ending::Close(None);
         if self.end_and_pause_queue(&sessions, &handle, why).await? {
             return Ok(true);

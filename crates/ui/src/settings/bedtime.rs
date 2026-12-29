@@ -391,7 +391,7 @@ impl BedtimePage {
                     .text_color(theme.text_muted)
                     .child(SharedString::from(label.to_owned())),
             )
-            .child(input_box(theme, input))
+            .child(widgets::input_box(theme, input))
     }
 
     /// The page before a schedule exists: a compact intro with the setup
@@ -856,7 +856,7 @@ impl BedtimePage {
                         )
                         .child(widgets::row_copy(theme, title, copy)),
                 )
-                .child(input_box(theme, input).max_w(px(320.)))
+                .child(widgets::input_box(theme, input).max_w(px(320.)))
                 .when_some(self.error.clone(), |el, error| {
                     el.child(widgets::inline_error(theme, error))
                 })
@@ -960,19 +960,6 @@ fn timeline(theme: &Theme, lock_at: TimeOfDay, unlock_at: TimeOfDay) -> gpui::Di
                 .text_color(theme.text_muted.opacity(0.8))
                 .children(["Noon", "6 PM", "Midnight", "6 AM", "Noon"]),
         )
-}
-
-/// A passcode field's frame, matching the settings select controls.
-fn input_box(theme: &Theme, input: Entity<TextInput>) -> gpui::Div {
-    div()
-        .w_full()
-        .px(px(6.))
-        .py(px(3.))
-        .rounded(px(7.))
-        .bg(theme.input_glass_bg())
-        .border_1()
-        .border_color(theme.border_strong)
-        .child(input)
 }
 
 /// The moon on a small night-sky tile, shared by the page's cards.

@@ -16,6 +16,20 @@ lastVerified: "2026-11-27"
 
 When a chat, a connection, or the interface stops behaving predictably, first find the layer that is failing.
 
+## Check the installation
+
+Run `zuse doctor` in a terminal. It checks Zuse, your agents and their sign-ins, Git, disk space and remote access, and says how to fix each problem. See [zuse doctor](/serve/command-reference/#zuse-doctor).
+
+## See what is running
+
+Open **Settings → Diagnostics** in the desktop app. It shows what Zuse is running on the selected computer right now: agents and the commands they run, MCP servers, terminals and dev servers. An agent's processor and memory use include everything it runs, which is listed under it. The charts at the top show the last five minutes, with one colour for each agent. Point at a row to see its own. Processor use is a share of the whole computer. Zuse measures only while the page is open.
+
+Select the stop button at the end of a row to end it. Zuse asks first when that would end an agent's run or a program in a terminal.
+
+Below that are the runs that failed in the last 24 hours and the same checks as `zuse doctor`, with a button that copies the report. To see a connected computer, pick it at the top of the page. It needs a Zuse version that has this page.
+
+A program that detached itself from its agent or terminal is not listed. On Windows, a dev server is listed under the terminal or agent that started it.
+
 ## Start with the boundary
 
 1. **Agent**: installation, sign-in, version, rate limit, or the agent process.
@@ -54,4 +68,4 @@ On Linux, each agent runs in its own systemd scope. If the system runs low on me
 
 ## Reporting a problem
 
-Reproduce the issue once and note the approximate time, the Zuse version, and the agent you used. For repository-specific failures, include the failing command and its output with any secrets removed.
+Include the output of `zuse doctor`. It has no names, paths or keys in it. Reproduce the issue once and note the approximate time, the Zuse version, and the agent you used. For repository-specific failures, include the failing command and its output with any secrets removed.
