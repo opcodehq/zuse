@@ -1826,6 +1826,13 @@ impl Composer {
         {
             return true;
         }
+        let typed = self.input.read(cx).text().to_owned();
+        let storing = self.store_pasted_keys(&typed, cx, |this, _, cx| {
+            this.commit_queue_edit(cx);
+        });
+        if storing.is_some() {
+            return true;
+        }
         let text = self.queue_edit_text(cx);
         if !self.check_reference_delivery(&text, cx) {
             return true;

@@ -14,6 +14,7 @@ use zuse_protocol::skill_catalog::{
     self, CatalogAction, CatalogEntry, CatalogRequest, CatalogState, Installation, SkillFile,
 };
 use zuse_rpc::{RpcError, methods};
+use zuse_viewport::privacy::SensitiveText;
 
 gpui::actions!(zuse_skills, [OpenSkillsPage]);
 
@@ -989,11 +990,11 @@ impl SkillsPage {
                             .text_size(px(12.))
                             .line_height(px(18.))
                             .font_family(theme.font_mono.clone())
-                            .children(
-                                contents
-                                    .lines()
-                                    .map(|line| div().min_h(px(18.)).child(line.to_owned())),
-                            )
+                            .children(contents.lines().map(|line| {
+                                div()
+                                    .min_h(px(18.))
+                                    .child(SensitiveText::new(line.to_owned()))
+                            }))
                     }))
             })
             .collect::<Vec<_>>();

@@ -353,7 +353,7 @@ impl PullRequestDetailPage {
                             .min_w_0()
                             .truncate()
                             .text_color(theme.text_muted.opacity(0.7))
-                            .child(excerpt),
+                            .child(SensitiveText::new(excerpt)),
                     ),
             );
         }
@@ -406,7 +406,7 @@ impl PullRequestDetailPage {
                             .min_w_0()
                             .truncate()
                             .text_color(popup_theme.text_muted)
-                            .child(name)
+                            .child(SensitiveText::new(name))
                     }))
                     .child(div().flex_1())
                     .children(choice.role.map(|role| {
@@ -463,7 +463,7 @@ impl PullRequestDetailPage {
                     .pt(px(12.0))
                     .text_size(crate::typography::text_xs())
                     .text_color(theme.danger)
-                    .child(error.clone()),
+                    .child(SensitiveText::new(error.clone())),
             );
         }
         surface = surface.child(

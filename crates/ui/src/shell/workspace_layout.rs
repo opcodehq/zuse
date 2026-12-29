@@ -4,6 +4,10 @@ use crate::localization::message as tr;
 use zuse_i18n::messages as msg;
 use zuse_viewport::workspace_style as layout;
 
+/// Room for [`Shell::sensitive_text_indicator`]: its button and the gap that
+/// sets it apart from the titlebar's own.
+pub(super) const SENSITIVE_TEXT_INDICATOR_SLOT: f32 = 24.0 + TITLEBAR_CONTROL_GAP;
+
 impl Shell {
     pub(super) fn workspace_gutter(&self) -> f32 {
         if matches!(
@@ -57,6 +61,55 @@ impl Shell {
         card.rounded(px(layout::RADIUS))
             .border_1()
             .border_color(crate::theme::hairline(0.05))
+    }
+
+    /// While sensitive text is hidden, the button that shows it again. It
+    /// shares the top right corner with the platform's caption controls, which
+    /// every screen leaves clear.
+    pub(super) fn sensitive_text_indicator(&self, cx: &App) -> Option<AnyElement> {
+        if !zuse_viewport::privacy::is_hidden(cx) {
+            return None;
+        }
+        let theme = Theme::of(cx);
+        let accent = theme.accent;
+        // Signing in and bedtime have a picture in this corner, so the button
+        // brings its own surface.
+        let wash = |strength| crate::theme::flatten(accent.opacity(strength), theme.bg);
+        let (fill, hover) = (wash(0.12), wash(0.2));
+        let label = tr(cx, msg::native::show_sensitive_text);
+        let shortcut = ShortcutId::Desktop(settings::keybindings::Command::ToggleSensitiveText);
+        let shortcut = settings::badge_combo(self.settings.keymap.get(shortcut));
+        let button = header_icon_button_base(
+            "sensitive-text-hidden",
+            icon(icons::EYE_CLOSED).size(px(14.)).text_color(accent),
+            |_, _, cx| crate::sensitive_text::toggle(cx),
+        )
+        .role(gpui::Role::Button)
+        .aria_label(label.clone())
+        .bg(fill)
+        .hover(move |button| button.bg(hover))
+        .tip(format!("{label} {shortcut}").trim_end().to_owned());
+        // In line with the tabs where a page has them.
+        let (height, top_pad) = if matches!(self.route, Route::Chat | Route::PullRequests) {
+            (
+                Theme::SESSION_TITLEBAR_HEIGHT,
+                Theme::SESSION_TITLEBAR_TOP_PAD,
+            )
+        } else {
+            (Theme::TITLEBAR_HEIGHT, Theme::TITLEBAR_TOP_PAD)
+        };
+        Some(
+            div()
+                .absolute()
+                .top_0()
+                .right(px(self.captions_right_pad(TITLEBAR_ACTION_EDGE_INSET)))
+                .h(px(height))
+                .pt(px(top_pad))
+                .flex()
+                .items_center()
+                .child(button)
+                .into_any_element(),
+        )
     }
 
     /// The gutter around a right-hand inset card: above, below and on the
@@ -170,5 +223,54 @@ impl Shell {
             cx,
         )
         .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[gpui::test]
+    fn the_sensitive_text_indicator_has_room_and_ends_hiding(cx: &mut gpui::TestAppContext) {
+        const INDICATOR: &str = "sensitive-text-hidden";
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            gpui_base::init(cx);
+            cx.set_global(Theme::default());
+            crate::app_menus::init(cx);
+            settings::init(Default::default(), dir.path(), cx);
+        });
+        let boot = EngineBootConfig {
+            target: None,
+            data_dir: dir.path().into(),
+            ipc_port: 0,
+            edge_url: "http://127.0.0.1:1".into(),
+            edge_token: None,
+            org_id: None,
+            workos_client_id: None,
+            default_harness: zuse_protocol::HarnessId::Mock,
+        };
+        let (shell, cx) = cx.add_window_view(|_, cx| {
+            let state = cx.new(|_| AppState::new());
+            Shell::new(state, boot, cx)
+        });
+        let saved = || settings::UiSettings::load(dir.path()).hide_sensitive_text;
+        let right_pad = |cx: &mut gpui::VisualTestContext| {
+            shell.read_with(cx, |shell, cx| shell.titlebar_right_pad(0., cx))
+        };
+        let before = right_pad(cx);
+        assert!(cx.debug_bounds(INDICATOR).is_none());
+
+        cx.update(|_, cx| crate::sensitive_text::toggle(cx));
+        cx.run_until_parked();
+        assert!(saved());
+        let button = cx.debug_bounds(INDICATOR).expect("the indicator");
+        assert!(px(right_pad(cx) - before) >= button.size.width);
+
+        cx.simulate_click(button.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(!saved());
+        assert!(cx.debug_bounds(INDICATOR).is_none());
+        assert_eq!(right_pad(cx), before);
     }
 }

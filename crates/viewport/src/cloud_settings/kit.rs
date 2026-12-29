@@ -8,7 +8,9 @@
 use crate::tooltip::TooltipExt as _;
 use crate::{
     assets::icon,
-    palette, settings_style as s,
+    palette,
+    privacy::SensitiveText,
+    settings_style as s,
     shell::{BORDER, MUTED, TEXT},
 };
 use gpui::{prelude::*, *};
@@ -176,7 +178,7 @@ pub fn quantity(
                         .line_height(px(16.))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(palette::rgb(TEXT))
-                        .child(value.into()),
+                        .child(SensitiveText::new(value)),
                 ),
         )
         .child(meter(fraction, 8.))
@@ -354,7 +356,13 @@ pub fn select_trigger(
         .text_size(px(12.))
         .text_color(palette::rgb(TEXT))
         .hover(|v| v.bg(s::frame_bg()))
-        .child(div().flex_1().min_w_0().truncate().child(label))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .child(SensitiveText::new(label)),
+        )
         .child(
             icon("alt-arrow-down")
                 .size(px(12.))
@@ -400,7 +408,7 @@ pub fn select_option(
                         .line_height(px(16.))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(palette::rgb(TEXT))
-                        .child(title),
+                        .child(SensitiveText::new(title)),
                 )
                 .when(!description.is_empty(), |v| {
                     v.child(s::description_text(description))
@@ -526,7 +534,7 @@ pub fn changes_bar(
                             } else {
                                 palette::rgb(MUTED).into()
                             })
-                            .child(detail),
+                            .child(SensitiveText::new(detail)),
                     )
                 }),
         )

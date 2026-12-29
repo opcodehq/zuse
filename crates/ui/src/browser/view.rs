@@ -7,6 +7,7 @@ use gpui::{
     prelude::*, px,
 };
 use zuse_i18n::messages as msg;
+use zuse_viewport::privacy::SensitiveText;
 
 const PORT_ROW_HEIGHT: f32 = 52.0;
 
@@ -515,7 +516,7 @@ impl BrowserSurface {
                     .text_size(crate::typography::text_xs())
                     .line_height(px(17.0))
                     .text_color(theme.text_muted)
-                    .child(error.clone()),
+                    .child(SensitiveText::new(error.clone())),
             );
         }
         let visits = self.context.recent.borrow().visits.clone();
@@ -620,14 +621,14 @@ impl BrowserSurface {
                                         .text_size(crate::typography::text_sm())
                                         .font_weight(gpui::FontWeight::MEDIUM)
                                         .text_color(theme.text_strong)
-                                        .child(title),
+                                        .child(SensitiveText::new(title)),
                                 )
                                 .child(
                                     div()
                                         .truncate()
                                         .text_size(crate::typography::text_xs())
                                         .text_color(theme.text_muted)
-                                        .child(host),
+                                        .child(SensitiveText::new(host)),
                                 ),
                         )
                         .child(
@@ -949,7 +950,7 @@ impl BrowserSurface {
                 .pb(px(10.0))
                 .text_size(crate::typography::text_xs())
                 .text_color(theme.danger)
-                .child(error)
+                .child(SensitiveText::new(error))
                 .into_any_element()
         })
     }
@@ -1051,7 +1052,7 @@ impl BrowserSurface {
                             .text_size(crate::typography::text_xs())
                             .line_height(px(19.0))
                             .text_color(theme.text_muted)
-                            .child(description),
+                            .child(SensitiveText::new(description)),
                     )
                     .child(
                         div()
@@ -1871,7 +1872,7 @@ impl Render for BrowserSurface {
             .when(!self.hide_toolbar, |pane| pane.child(toolbar))
             .when_some(persistence_notice, |el, message| el.child(div().px(px(12.0)).py(px(8.0))
                 .text_size(crate::typography::text_xs()).text_color(theme.text_muted).child(message.to_owned())))
-            .when_some(self.validation.clone(), |el, message| el.child(div().px(px(12.0)).py(px(8.0)).text_size(crate::typography::text_xs()).text_color(theme.danger).child(message)))
+            .when_some(self.validation.clone(), |el, message| el.child(div().px(px(12.0)).py(px(8.0)).text_size(crate::typography::text_xs()).text_color(theme.danger).child(SensitiveText::new(message))))
             .when(remote_loopback, |el| el.child(div().px(px(12.0)).py(px(8.0)).border_b_1().border_color(theme.border)
                 .text_size(crate::typography::text_xs()).text_color(theme.text_muted)
                 .child(tr(cx, msg::native::localhost_opens_on_this_device_open_a_detected_preview_from_a_new_tab_to_reach_y_6c40a9dc))))

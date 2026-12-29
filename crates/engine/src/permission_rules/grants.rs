@@ -411,7 +411,11 @@ fn names_secret(value: &Value) -> bool {
 
 fn secret_path(path: &str) -> bool {
     let path = Path::new(path.trim());
-    sensitive(path) || path.components().any(|part| part.as_os_str() == ".gnupg")
+    sensitive(path)
+        || path.components().any(|part| {
+            part.as_os_str() == ".gnupg"
+                || part.as_os_str() == zuse_protocol::pasted_keys::STORE_FOLDER
+        })
 }
 
 fn command_touches_credentials(command: &str) -> bool {

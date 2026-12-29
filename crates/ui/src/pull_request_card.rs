@@ -23,6 +23,7 @@ use zuse_protocol::{
     SessionStatus, ToolCall,
 };
 use zuse_rpc::methods;
+use zuse_viewport::privacy::SensitiveText;
 
 use crate::change_requests::ChangeRequestBadgeTone;
 use crate::icons::{self, icon};
@@ -999,7 +1000,7 @@ impl PullRequestCard {
                             .text_size(crate::typography::text_sm())
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(theme.text_strong)
-                            .child(title),
+                            .child(SensitiveText::new(title)),
                     )
                     .when_some(detail.map(|detail| detail.number), |el, number| {
                         el.child(
@@ -1291,7 +1292,7 @@ impl PullRequestCard {
                                     } else {
                                         theme.text_muted
                                     })
-                                    .child(SharedString::from(commit.subject.clone())),
+                                    .child(SensitiveText::new(commit.subject.clone())),
                             )
                             .when_some(label, |el, label| {
                                 el.child(chip(label.into(), color, theme))
@@ -1310,7 +1311,7 @@ impl PullRequestCard {
                             .child(div().font_family(theme.font_mono.clone()).child(
                                 SharedString::from(commit.sha.chars().take(7).collect::<String>()),
                             ))
-                            .child(SharedString::from(if is_fork || age.is_empty() {
+                            .child(SensitiveText::new(if is_fork || age.is_empty() {
                                 author.to_string()
                             } else {
                                 format!("{author} · {age}")
@@ -1425,7 +1426,7 @@ impl PullRequestCard {
                         div()
                             .text_color(theme.text_strong)
                             .font_weight(gpui::FontWeight::MEDIUM)
-                            .child(SharedString::from(conflict.path.clone())),
+                            .child(SensitiveText::new(conflict.path.clone())),
                     )
                     .when_some(conflict.hunks.first(), |el, hunk| {
                         el.child(
@@ -1440,7 +1441,7 @@ impl PullRequestCard {
                     div()
                         .text_size(px(11.5))
                         .text_color(theme.text_muted)
-                        .child(SharedString::from(note.clone())),
+                        .child(SensitiveText::new(note.clone())),
                 );
             }
             for hunk in conflict.hunks.iter().take(2) {
@@ -1466,7 +1467,7 @@ impl PullRequestCard {
                                 .min_w_0()
                                 .truncate()
                                 .text_color(theme.text)
-                                .child(SharedString::from(text.to_owned())),
+                                .child(SensitiveText::new(text.to_owned())),
                         )
                 };
                 file = file.child(
@@ -1939,7 +1940,7 @@ impl gpui::Render for PullRequestCard {
                                 .pt(px(6.0))
                                 .text_size(px(11.5))
                                 .text_color(theme.danger)
-                                .child(notice),
+                                .child(SensitiveText::new(notice)),
                         )
                     },
                 )

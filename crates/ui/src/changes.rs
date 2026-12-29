@@ -36,6 +36,7 @@ use crate::localization::message as tr;
 use crate::tooltip::TooltipExt as _;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
+use std::ops::Range;
 use std::sync::Arc;
 use std::time::Duration;
 use zuse_i18n::messages as msg;
@@ -61,6 +62,7 @@ use crate::popover::{self, Popup};
 use crate::state::{AppState, EngineHandle};
 use crate::theme::Theme;
 use zuse_syntax::LanguageId as Lang;
+use zuse_viewport::privacy::{self, SensitiveText};
 
 // ---------------------------------------------------------------------------
 // Layout numbers (analytic — they drive the fold tween)
@@ -168,6 +170,8 @@ pub struct DiffLine {
     pub old_no: Option<u32>,
     pub new_no: Option<u32>,
     pub text: String,
+    /// The parts of `text` to hide, found while the lines above were at hand.
+    pub sensitive: Vec<Range<usize>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -476,6 +480,7 @@ fn parse_hunk_header(line: &str) -> Option<(u32, u32)> {
 pub fn parse_patch(patch: &str) -> Vec<FileDiff> {
     let mut files: Vec<FileDiff> = Vec::new();
     let mut in_hunk = false;
+    let mut hunk_lines = privacy::Lines::default();
     let mut old_no: u32 = 0;
     let mut new_no: u32 = 0;
 
@@ -499,6 +504,7 @@ pub fn parse_patch(patch: &str) -> Vec<FileDiff> {
                     header: raw.to_string(),
                     lines: Vec::new(),
                 });
+                hunk_lines = privacy::Lines::default();
                 in_hunk = true;
             }
             continue;
@@ -508,6 +514,7 @@ pub fn parse_patch(patch: &str) -> Vec<FileDiff> {
             let mut chars = raw.chars();
             let marker = chars.next();
             let body: String = chars.collect();
+            let sensitive = privacy::ranges(hunk_lines.read(&body));
             let line = match marker {
                 Some('+') => {
                     file.additions += 1;
@@ -516,6 +523,7 @@ pub fn parse_patch(patch: &str) -> Vec<FileDiff> {
                         old_no: None,
                         new_no: Some(new_no),
                         text: body,
+                        sensitive,
                     };
                     new_no += 1;
                     Some(l)
@@ -527,6 +535,7 @@ pub fn parse_patch(patch: &str) -> Vec<FileDiff> {
                         old_no: Some(old_no),
                         new_no: None,
                         text: body,
+                        sensitive,
                     };
                     old_no += 1;
                     Some(l)
@@ -537,6 +546,7 @@ pub fn parse_patch(patch: &str) -> Vec<FileDiff> {
                         old_no: Some(old_no),
                         new_no: Some(new_no),
                         text: body,
+                        sensitive,
                     };
                     old_no += 1;
                     new_no += 1;
@@ -547,6 +557,7 @@ pub fn parse_patch(patch: &str) -> Vec<FileDiff> {
                     old_no: None,
                     new_no: None,
                     text: raw.trim_start_matches('\\').trim().to_string(),
+                    sensitive: Vec::new(),
                 }),
                 _ => {
                     // A non-hunk line ends the hunk; reprocess as a header.
@@ -3924,7 +3935,7 @@ impl Changes {
                     } else {
                         theme.text_dim
                     })
-                    .child(SharedString::from(file.path.clone()))
+                    .child(SensitiveText::new(file.path.clone()))
                     .into_any_element()
             } else {
                 let (dir, name) = match file.path.rsplit_once('/') {
@@ -3945,7 +3956,7 @@ impl Changes {
                             .whitespace_nowrap()
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(theme.text_strong)
-                            .child(SharedString::from(name)),
+                            .child(SensitiveText::new(name)),
                     )
                     .when(!dir.is_empty(), |el| {
                         el.child(
@@ -3954,7 +3965,7 @@ impl Changes {
                                 .ml(px(6.0))
                                 .truncate()
                                 .text_color(theme.text_faint)
-                                .child(SharedString::from(dir)),
+                                .child(SensitiveText::new(dir)),
                         )
                     })
                     .into_any_element()
@@ -4223,7 +4234,7 @@ impl Changes {
                         .truncate()
                         .text_size(px(12.0))
                         .text_color(theme.text)
-                        .child(SharedString::from(commit.subject.clone())),
+                        .child(SensitiveText::new(commit.subject.clone())),
                 )
                 .child(
                     crate::surface_chrome::control_group(&theme)
@@ -4883,7 +4894,7 @@ pub(crate) fn notice_row(notice: String, theme: &Theme) -> AnyElement {
         .px(px(Theme::SPACE_LG))
         .text_size(px(11.0))
         .text_color(theme.text_faint)
-        .child(SharedString::from(notice))
+        .child(SensitiveText::new(notice))
         .into_any_element()
 }
 
@@ -4917,7 +4928,7 @@ pub(crate) fn hunk_header_row(header: &str, theme: &Theme) -> AnyElement {
                     .min_w_0()
                     .truncate()
                     .text_color(theme.text_muted)
-                    .child(SharedString::from(context.to_string())),
+                    .child(SensitiveText::new(context.to_string())),
             )
         })
         .into_any_element()
@@ -4942,7 +4953,7 @@ fn split_hunk_header(header: &str) -> (&str, &str) {
 /// element keeps row chrome fixed; the inner element owns the intrinsic code
 /// width and is the only plane moved by the file's horizontal scroll handle.
 fn code_text_viewport(
-    text: String,
+    line: &DiffLine,
     runs: Vec<gpui::TextRun>,
     theme: &Theme,
     padding_left: f32,
@@ -4969,7 +4980,11 @@ fn code_text_viewport(
                 el.whitespace_nowrap()
             }
         })
-        .child(gpui::StyledText::new(text).with_runs(runs));
+        .child(
+            SensitiveText::new(line.text.clone())
+                .with_runs(runs)
+                .hiding(line.sensitive.clone()),
+        );
     let viewport = div()
         .flex_1()
         .min_w_0()
@@ -5208,7 +5223,7 @@ fn diff_line_row(
                 .child(SharedString::from(marker)),
         )
         .child(code_text_viewport(
-            line.text.clone(),
+            line,
             runs,
             theme,
             UNIFIED_CODE_PADDING_LEFT,
@@ -5404,7 +5419,7 @@ fn line_cell(
         })
         .when(!marker_column, |el| el.child(div().w(px(8.0)).flex_none()))
         .child(code_text_viewport(
-            line.text.clone(),
+            line,
             runs,
             theme,
             SPLIT_CODE_PADDING_LEFT,
@@ -5722,7 +5737,7 @@ impl Render for Changes {
                 } else {
                     theme.text_faint
                 })
-                .child(message)
+                .child(SensitiveText::new(message))
                 .into_any_element()
         } else {
             match phase {
@@ -5823,7 +5838,7 @@ impl Render for Changes {
                         .border_color(theme.border)
                         .text_size(px(11.0))
                         .text_color(theme.warning)
-                        .child(message),
+                        .child(SensitiveText::new(message)),
                 )
             })
             .when(
@@ -5896,6 +5911,26 @@ mod tests {
         assert_eq!(files.len(), 1);
         assert_eq!(files[0].hunks[0].lines.len(), 2);
         assert_eq!(files[0].additions, 1);
+    }
+
+    #[test]
+    fn a_line_of_a_private_key_is_sensitive_below_its_marker_only() {
+        let key = "MIIEvQIBADANBgkqhkiG";
+        let files = parse_patch(&format!(
+            "diff --git a/key b/key\n\
+             @@ -0,0 +1,3 @@\n\
+             +-----BEGIN PRIVATE KEY-----\n\
+             +{key}\n\
+             +-----END PRIVATE KEY-----\n\
+             @@ -9 +12 @@\n\
+             +{key}"
+        ));
+        let sensitive = |hunk: usize| {
+            let lines = files[0].hunks[hunk].lines.iter();
+            lines.map(|line| line.sensitive.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(sensitive(0), [vec![], vec![0..key.len()], vec![]]);
+        assert!(sensitive(1).concat().is_empty());
     }
 
     #[gpui::test]

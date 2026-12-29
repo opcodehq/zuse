@@ -503,6 +503,7 @@ fn only_real_credentials_force_a_prompt() {
         "gh auth login",
         "docker login",
         "ls ~/.gnupg",
+        "cat /home/me/.zuse/pasted-keys/3f2a",
     ] {
         assert!(forced(&bash(cwd, command)), "{command}");
     }

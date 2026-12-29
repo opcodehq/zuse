@@ -143,7 +143,7 @@ impl Composer {
                     .text_size(px(12.))
                     .text_color(theme.danger)
                     .mb(px(10.))
-                    .child(error.clone()),
+                    .child(SensitiveText::new(error.clone())),
             );
         }
         if let Some(snapshot) = &inspector.snapshot {
@@ -293,7 +293,7 @@ impl Composer {
                                     .truncate()
                                     .text_size(px(12.))
                                     .text_color(theme.text)
-                                    .child(action.detail().to_owned()),
+                                    .child(SensitiveText::new(action.detail().to_owned())),
                             )
                             .child(
                                 div()
@@ -446,7 +446,7 @@ impl Composer {
                     .text_size(px(12.))
                     .text_color(theme.text)
                     .tip(action.detail().to_owned())
-                    .child(action.detail().to_owned()),
+                    .child(SensitiveText::new(action.detail().to_owned())),
             )
             .child(
                 div()

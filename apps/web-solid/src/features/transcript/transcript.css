@@ -334,6 +334,14 @@ button.t-report:hover { color: var(--text); }
   content: ""; display: inline-block; width: 0.93em; height: 0.93em; margin-inline-end: 0.25em; vertical-align: -0.12em; background: currentColor;
   mask: url("@repo/crates/icons/assets/zuse/globe.svg") center / contain no-repeat;
 }
+.t-root .md a[data-key] {
+  display: inline-block; padding: 0 6px; border-radius: 5px; background: color-mix(in srgb, var(--text) 8%, transparent);
+  color: var(--text); text-decoration: none; cursor: default;
+}
+.t-root .md a[data-key]::before {
+  content: ""; display: inline-block; width: 12px; height: 12px; margin-right: 4px; vertical-align: -1px; background: currentColor;
+  mask: url("@repo/crates/icons/assets/zuse/key-minimalistic.svg") center / contain no-repeat;
+}
 .t-root .md a[data-local] { text-decoration-style: dotted; cursor: default; }
 .t-root .md strong { font-weight: 600; color: var(--text-strong); }
 .t-root .md code {

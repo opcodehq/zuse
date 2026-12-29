@@ -268,7 +268,7 @@ fn render_chat_peek(peek: &ChatPeek, theme: &Theme) -> AnyElement {
             .text_size(px(13.0))
             .font_weight(gpui::FontWeight::MEDIUM)
             .text_color(theme.text_strong)
-            .child(peek.title.clone()),
+            .child(SensitiveText::new(peek.title.clone())),
     );
     for line in peek.lines() {
         card = card.child(match line {
@@ -336,7 +336,7 @@ fn render_chat_peek(peek: &ChatPeek, theme: &Theme) -> AnyElement {
                     crate::change_requests::branch_state_glyph(Some(&summary), theme);
                 crate::tooltip::card_line(
                     glyph(path, tone),
-                    format!("#{} {}", summary.number, summary.title),
+                    SensitiveText::new(format!("#{} {}", summary.number, summary.title)),
                     theme,
                 )
             }

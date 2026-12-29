@@ -1,4 +1,5 @@
 use super::*;
+use crate::privacy::SensitiveText;
 
 fn access_label(permission: &str) -> &'static str {
     if permission == "edit" {
@@ -341,7 +342,7 @@ impl ChatSharing {
                             .text_size(px(12.))
                             .line_height(px(17.))
                             .text_color(s::destructive_text())
-                            .child(error.clone()),
+                            .child(SensitiveText::new(error.clone())),
                     )
                     .child(
                         kit::quiet_button("chat-share-retry", "Retry")
@@ -535,7 +536,7 @@ impl ChatSharing {
                     } else {
                         rgb(MUTED).into()
                     })
-                    .child(text),
+                    .child(SensitiveText::new(text)),
             );
         }
         let copied = self.copied.is_some();

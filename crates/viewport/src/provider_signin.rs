@@ -1,6 +1,9 @@
 //! The inline provider sign-in states shared by desktop and browser settings.
 use crate::localization::message as tr;
-use crate::{acp_catalog::spinner, assets::icon, palette::rgb, settings_style as s, shell::MUTED};
+use crate::{
+    acp_catalog::spinner, assets::icon, palette::rgb, privacy::SensitiveText, settings_style as s,
+    shell::MUTED,
+};
 use gpui::{prelude::*, *};
 use zuse_i18n::messages as msg;
 use zuse_protocol::HarnessId;
@@ -277,7 +280,7 @@ pub fn render<C: 'static>(
                         .text_size(px(11.))
                         .text_color(rgb(MUTED))
                         .child(spinner("provider-signin-spinner", 14.))
-                        .child(div().truncate().child(text)),
+                        .child(div().truncate().child(SensitiveText::new(text))),
                 )
                 .when(data.url.is_some(), |v| {
                     v.child(
@@ -342,7 +345,7 @@ pub fn render<C: 'static>(
                             hsla(0., 0.7, 0.15, 0.6),
                             hsla(0., 0.8, 0.95, 1.),
                         ))
-                        .child(message.clone()),
+                        .child(SensitiveText::new(message.clone())),
                 )
                 .child(
                     div().flex().child(

@@ -412,7 +412,7 @@ impl ChatSurface {
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .child(SharedString::from(pr.title.clone())),
+                        .child(SensitiveText::new(pr.title.clone())),
                 )
                 .child(
                     super::session_info::row_meta(theme)
@@ -500,7 +500,7 @@ impl ChatSurface {
                             .truncate()
                             .text_size(px(13.0))
                             .text_color(theme.text)
-                            .child(SharedString::from(row.title)),
+                            .child(SensitiveText::new(row.title)),
                     )
                     .children(counts.map(|(additions, deletions)| {
                         div()

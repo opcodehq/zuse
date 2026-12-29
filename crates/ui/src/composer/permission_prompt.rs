@@ -5,6 +5,7 @@ use crate::{icons, popover};
 use zuse_i18n::messages as msg;
 use zuse_protocol::UserInputQuestion;
 use zuse_protocol::permission::GrantChoice;
+use zuse_viewport::privacy::with_dots;
 
 /// What a lasting answer to `question` can cover, the suggested one first.
 fn lasting_choices(question: &UserInputQuestion) -> Vec<GrantChoice> {
@@ -139,7 +140,7 @@ impl Composer {
                             .line_height(px(20.))
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(theme.text_strong)
-                            .child(headline),
+                            .child(SensitiveText::new(headline)),
                     )
                     .when(queue > 1, |row| {
                         row.child(
@@ -168,7 +169,7 @@ impl Composer {
                             .line_height(px(17.))
                             .text_color(theme.text_muted)
                             .line_clamp(2)
-                            .child(detail.clone()),
+                            .child(SensitiveText::new(detail.clone())),
                     )
                     .child(
                         div()
@@ -182,6 +183,8 @@ impl Composer {
                             .hover(|s| s.underline())
                             .child("View full request")
                             .on_click(move |_, window, cx| {
+                                let shown = |text| with_dots(text, cx);
+                                let (title, detail) = (shown(&title), shown(&detail));
                                 let _ = window.prompt(
                                     gpui::PromptLevel::Info,
                                     &title,
@@ -203,7 +206,7 @@ impl Composer {
                     .text_size(px(12.))
                     .line_height(px(18.))
                     .text_color(theme.text_muted)
-                    .child(detail),
+                    .child(SensitiveText::new(detail)),
             );
         }
         let answers = {
@@ -245,8 +248,8 @@ impl Composer {
                 .children(chat.map(|choice| {
                     let answer = choice.chat_label.clone();
                     segment("permission-allow-chat", "This chat", project.is_none())
-                        .aria_label(answer.clone())
-                        .tip(answer.clone())
+                        .aria_label(with_dots(&answer, cx))
+                        .tip(with_dots(&answer, cx))
                         .on_click(
                             cx.listener(move |this, _, _, cx| this.answer_permission(&answer, cx)),
                         )
@@ -254,8 +257,8 @@ impl Composer {
                 .children(project.map(|choice| {
                     let answer = choice.project_label.clone();
                     segment("permission-allow-project", "Always", true)
-                        .aria_label(answer.clone())
-                        .tip(answer.clone())
+                        .aria_label(with_dots(&answer, cx))
+                        .tip(with_dots(&answer, cx))
                         .on_click(
                             cx.listener(move |this, _, _, cx| this.answer_permission(&answer, cx)),
                         )
@@ -344,11 +347,12 @@ impl Composer {
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let open = self.permission_menu.is_open();
+        let label = with_dots(&choices[picked].label, cx);
         let trigger = div()
             .id("permission-scope")
             .debug_selector(|| "permission-scope".into())
             .role(Role::ComboBox)
-            .aria_label(choices[picked].label.clone())
+            .aria_label(label.clone())
             .aria_expanded(open)
             .tab_index(0)
             .flex()
@@ -367,12 +371,7 @@ impl Composer {
             .when(!open, |view| {
                 view.tip("What “This chat” and “Always” allow".to_owned())
             })
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .child(choices[picked].label.clone()),
-            )
+            .child(div().min_w_0().truncate().child(label))
             .child(
                 icons::icon(icons::ALT_ARROW_DOWN)
                     .flex_none()
@@ -412,6 +411,7 @@ impl Composer {
                     .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_permission_menu(cx)))
                     .children(choices.iter().enumerate().map(|(index, choice)| {
                         let question = question.to_owned();
+                        let label = with_dots(&choice.label, cx);
                         popover::menu_row_nav(
                             &theme,
                             false,
@@ -421,7 +421,7 @@ impl Composer {
                         .id(("permission-menu-row", index))
                         .debug_selector(move || format!("permission-menu-{index}"))
                         .role(Role::ListBoxOption)
-                        .aria_label(choice.label.clone())
+                        .aria_label(label.clone())
                         .aria_selected(index == picked)
                         .text_size(px(12.))
                         .child(
@@ -436,7 +436,7 @@ impl Composer {
                                     )
                                 }),
                         )
-                        .child(div().min_w_0().truncate().child(choice.label.clone()))
+                        .child(div().min_w_0().truncate().child(label))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.permission_choice = Some((question.clone(), index));
                             this.close_permission_menu(cx);

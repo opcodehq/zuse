@@ -385,7 +385,7 @@ impl TeamCard {
                         div()
                             .text_size(px(13.))
                             .text_color(color)
-                            .child(chip.clone()),
+                            .child(SensitiveText::new(chip.clone())),
                     )
                     .child(
                         div()

@@ -348,7 +348,7 @@ fn centered(
                     .text_center()
                     .text_size(px(12.))
                     .text_color(theme.text_muted)
-                    .child(body.to_owned()),
+                    .child(SensitiveText::new(body.to_owned())),
             )
         })
 }

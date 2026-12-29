@@ -9,6 +9,7 @@ use crate::{
 use gpui::{prelude::*, *};
 use serde_json::{Value, json};
 use zuse_rpc::methods;
+use zuse_viewport::privacy::{self, SensitiveText};
 
 pub struct PairingCard {
     state: Entity<AppState>,
@@ -127,7 +128,8 @@ impl PairingCard {
         let origin = cx.new(|cx| ComposerInput::new("https://your-computer.example:27656", cx));
         let certificate = cx.new(|cx| ComposerInput::new("Certificate file path", cx));
         let key = cx.new(|cx| ComposerInput::new("Private key file path", cx));
-        let destination = cx.new(|cx| ComposerInput::new("Paste a private pairing link", cx));
+        let destination = cx
+            .new(|cx| ComposerInput::new("Paste a private pairing link", cx).with_sensitive_text());
         let relay_origin = cx.new(|cx| ComposerInput::new("https://relay.example.com", cx));
         let relay_credential =
             cx.new(|cx| ComposerInput::new("Private host credential file on this computer", cx));
@@ -1703,6 +1705,7 @@ impl PairingCard {
             .code_created
             .map(|at| 600u64.saturating_sub(at.elapsed().as_secs()));
         let expired = remaining == Some(0);
+        let code_hidden = privacy::is_hidden(cx);
         let tab = self.pair_tab;
         let muted = theme.text_muted;
         let tailnet_ready = self.direct_status["running"] == true
@@ -1833,8 +1836,8 @@ impl PairingCard {
                 .flex_col()
                 .items_center()
                 .gap(px(16.))
-                .child(match (&link, expired) {
-                    (Some(link), false) => qr_code(link, 232.),
+                .child(match &link {
+                    Some(link) if !expired && !code_hidden => qr_code(link, 232.),
                     _ => div()
                         .size(px(232.))
                         .rounded(px(20.))
@@ -1848,6 +1851,8 @@ impl PairingCard {
                         .text_color(muted)
                         .child(if self.busy {
                             "Creating a code…"
+                        } else if code_hidden && link.is_some() && !expired {
+                            "Show sensitive text to scan the code"
                         } else {
                             "Press New code"
                         })
@@ -1889,11 +1894,12 @@ impl PairingCard {
                         .text_size(px(12.))
                         .font_family("monospace")
                         .text_color(muted)
-                        .child(SharedString::from(
-                            link.as_deref()
-                                .map(|l| l.split('#').next().unwrap_or(l).to_owned() + "#pair=•••••")
-                                .unwrap_or_else(|| "Creating a link…".into()),
-                        )),
+                        .child(match link.as_deref() {
+                            Some(l) => SensitiveText::value(
+                                l.split('#').next().unwrap_or(l).to_owned() + "#pair=•••••",
+                            ),
+                            None => SensitiveText::new("Creating a link…"),
+                        }),
                 )
                 .child(footer_row)
                 .into_any_element()
@@ -2033,7 +2039,7 @@ impl PairingCard {
                     .text_size(px(12.5))
                     .font_family("monospace")
                     .text_color(if mcp_url.is_some() { theme.text } else { muted })
-                    .child(SharedString::from(mcp_url.clone().unwrap_or_else(|| {
+                    .child(SensitiveText::new(mcp_url.clone().unwrap_or_else(|| {
                         if busy {
                             "Starting local MCP server…".into()
                         } else {

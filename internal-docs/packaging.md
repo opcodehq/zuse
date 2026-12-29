@@ -296,13 +296,13 @@ installs each one on its own system, and publishes the ones that pass:
 | Package manager | Definition | Checks | Who updates Zuse |
 | --- | --- | --- | --- |
 | Homebrew | cask in `opcodehq/homebrew-tap` | `brew style`, `brew audit`, install on a Mac | Zuse (`auto_updates true`); `brew upgrade` compares versions, so it can go first |
-| winget | manifests for `OpcodeHQ.Zuse` in `microsoft/winget-pkgs` | `winget validate`, install on Windows | `winget upgrade OpcodeHQ.Zuse` |
+| winget | manifests for `OpcodeHQ.Zuse` in `microsoft/winget-pkgs` | `winget validate`, install on Windows | Zuse, like every copy that Setup installed; `winget upgrade` compares versions, so it can go first |
 | AUR | `PKGBUILD` for `zuse-bin`, which unpacks the `.deb` | `makepkg`, `namcap`, install on Arch | pacman, through an AUR helper |
 
-`zuse_update::PackageManager` tells the app which one installed it. It reads
-Homebrew's and pacman's own records. winget has none it can read, so the
-manifest runs Setup with `/PackageManager=winget`, which `zuse.iss` writes to
-the registry. Previews are never published to package managers.
+`zuse_update::PackageManager` tells the app whether Homebrew or pacman installed
+it, from their own records. winget runs Setup, and the app updates every Setup
+installation by running the next release's Setup without questions
+(`InstallKind::WindowsSetup`). Previews are never published to package managers.
 
 A pull request that touches these files runs the same checks against the latest
 release and publishes nothing. To write the files locally, run

@@ -10,6 +10,7 @@ use crate::{
 };
 use gpui::{AnyElement, Context, Entity, SharedString, div, prelude::*, px};
 use zuse_i18n::messages as msg;
+use zuse_viewport::privacy::SensitiveText;
 
 /// Align review controls with a centered document column while keeping the card full width.
 #[derive(Clone, Copy)]
@@ -108,7 +109,7 @@ pub(crate) fn render_comment_card<T: 'static>(
                                 .font_family(theme.font_mono.clone())
                                 .text_size(px(11.0))
                                 .text_color(theme.text_faint)
-                                .child(SharedString::from(comment.location())),
+                                .child(SensitiveText::new(comment.location())),
                         )
                         .child(render_comment_edit(comment, group.clone(), theme, cx, edit))
                         .child(
@@ -142,7 +143,7 @@ pub(crate) fn render_comment_card<T: 'static>(
                         .text_size(px(12.0))
                         .line_height(px(comments::CARD_LINE_HEIGHT))
                         .text_color(theme.text_dim)
-                        .child(SharedString::from(comment.body.clone())),
+                        .child(SensitiveText::new(comment.body.clone())),
                 ),
         )
         .into_any_element()
@@ -253,7 +254,7 @@ pub(crate) fn render_comment_draft<T: 'static>(
                                 .font_family(theme.font_mono.clone())
                                 .text_size(px(11.0))
                                 .text_color(theme.text_faint)
-                                .child(SharedString::from(format!("{path}:{line}"))),
+                                .child(SensitiveText::new(format!("{path}:{line}"))),
                         ),
                 )
                 .child(

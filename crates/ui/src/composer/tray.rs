@@ -23,6 +23,7 @@ use gpui::{
 use zuse_doc::{MessagePart, MessageRole, SessionMessageEntry};
 use zuse_protocol::{AgentLoginMode, AgentLoginPoll, AgentLoginStart, AgentLoginStatus, HarnessId};
 use zuse_rpc::methods;
+use zuse_viewport::privacy::SensitiveText;
 
 use super::{
     Composer, ComposerEvent, ComposerInput, ComposerInputEvent, WorkspaceCommand,
@@ -503,7 +504,7 @@ impl TrayPill {
             .when(!wrap, |el| el.truncate())
             .font_weight(FontWeight::MEDIUM)
             .text_color(tone.title(theme))
-            .child(self.title);
+            .child(SensitiveText::new(self.title));
         let subtitle = self.subtitle.or(self.detail.filter(|_| wrap));
         let subtitle = subtitle.map(|subtitle| {
             div()
@@ -515,7 +516,7 @@ impl TrayPill {
                 .min_w_0()
                 .when(!wrap, |el| el.truncate())
                 .text_color(theme.text_muted)
-                .child(subtitle)
+                .child(SensitiveText::new(subtitle))
         });
         let titles = match opening {
             None => div()
@@ -1936,7 +1937,7 @@ impl Composer {
                     .text_size(px(12.0))
                     .line_height(px(18.0))
                     .text_color(theme.text)
-                    .child(SharedString::from(comment.comment().to_owned()))
+                    .child(SensitiveText::new(comment.comment().to_owned()))
                     .into_any_element(),
             };
             div()
@@ -2841,7 +2842,7 @@ impl Composer {
                 .line_height(px(LINE_HEIGHT))
                 .text_color(theme.text_muted)
                 // The full provider text; Copy puts it on the clipboard.
-                .child(SharedString::from(message))
+                .child(SensitiveText::new(message))
                 .into_any_element()
         }))
     }
@@ -3101,7 +3102,9 @@ impl Composer {
                 login.login_id = Some(start.login_id.clone());
                 if start.mode == AgentLoginMode::PasteCode {
                     let input = cx.new(|cx| {
-                        ComposerInput::new("Paste the authorization code", cx).with_single_line()
+                        ComposerInput::new("Paste the authorization code", cx)
+                            .with_single_line()
+                            .with_sensitive_text()
                     });
                     login._code_events =
                         Some(cx.subscribe(&input, |this: &mut Self, _, event, cx| {
@@ -3398,7 +3401,7 @@ fn annotation_anchor(annotation: &StagedAnnotation, theme: &Theme) -> AnyElement
                     .truncate()
                     .text_size(px(11.0))
                     .text_color(theme.text_muted)
-                    .child(item.label.clone()),
+                    .child(SensitiveText::new(item.label.clone())),
             )
             .into_any_element(),
     }
@@ -3446,7 +3449,7 @@ fn annotation_file_chip(comment: &crate::comments::ReviewComment, theme: &Theme)
                 .truncate()
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.text_strong)
-                .child(SharedString::from(name)),
+                .child(SensitiveText::new(name)),
         )
         .child(
             div()

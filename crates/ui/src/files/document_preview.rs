@@ -20,6 +20,7 @@ use gpui::{
 };
 use std::{rc::Rc, sync::Arc};
 use zuse_document_reader::{Document, Error, Format, Section, Sheet, TextDocument, Workbook};
+use zuse_viewport::privacy::SensitiveText;
 
 /// A chapter or sheet, ready to be drawn.
 enum Page {
@@ -327,7 +328,7 @@ impl DocumentPreview {
                     view.focus.focus(window, cx);
                     view.turn_to(index, None, cx);
                 }))
-                .child(div().truncate().child(name.to_owned()))
+                .child(div().truncate().child(SensitiveText::new(name.to_owned())))
         });
         div()
             .id("document-sheets")

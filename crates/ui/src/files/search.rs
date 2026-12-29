@@ -12,6 +12,7 @@ use zuse_protocol::{
     ListWorkspaceDirectoryRequest, SearchWorkspaceFilesRequest, WorkspaceEntryKind,
     WorkspaceFileSearchMatch,
 };
+use zuse_viewport::privacy::SensitiveText;
 
 use super::{
     FilesSurface, WorkspacePathDrag, client::WorkspaceFilesClient, model::parent_path,
@@ -697,7 +698,7 @@ impl FilesSurface {
                     } else {
                         theme.text
                     })
-                    .child(row.name),
+                    .child(SensitiveText::new(row.name)),
             )
             .into_any_element();
         super::tree::with_indent_guides(content, row.depth, SEARCH_ROW_HEIGHT, &theme)
@@ -714,6 +715,6 @@ fn centered_search_message(message: SharedString, color: gpui::Hsla) -> AnyEleme
         .text_center()
         .text_size(px(11.5))
         .text_color(color)
-        .child(message)
+        .child(SensitiveText::new(message))
         .into_any_element()
 }
