@@ -346,7 +346,7 @@ impl BrowserSurface {
                 let rect = contain(bounds, size);
                 fit.set(rect);
                 let scale = size[0] / f32::from(rect.size.width).max(1.0);
-                let _ = window.paint_image(rect, Default::default(), image, 0, false);
+                let _ = zuse_viewport::assets::paint_image(window, rect, Default::default(), image);
                 for mark in &marks {
                     paint_mark(mark, rect, scale, window);
                 }

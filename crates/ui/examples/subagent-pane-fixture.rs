@@ -28,7 +28,7 @@ fn present(window: gpui::AnyWindowHandle, cx: &mut gpui::AsyncApp) {
     window
         .update(cx, |_, window, cx| {
             window.refresh();
-            window.draw(cx).clear();
+            window.draw(cx).clear(cx);
             window.present_if_needed();
         })
         .ok();
@@ -355,7 +355,7 @@ fn main() -> anyhow::Result<()> {
                             gpui::AnyWindowHandle::from(window)
                                 .update(cx, |_, window, cx| {
                                     window.dispatch_event(
-                                        gpui::PlatformInput::ScrollWheel(gpui::ScrollWheelEvent {
+                                        gpui::PlatformInput::Scroll(gpui::ScrollEvent {
                                             position: gpui::point(px(x), px(y)),
                                             delta: gpui::ScrollDelta::Pixels(gpui::point(
                                                 px(0.),

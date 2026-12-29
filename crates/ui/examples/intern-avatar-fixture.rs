@@ -17,7 +17,7 @@ async fn pause(cx: &mut AsyncApp, ms: u64) {
 async fn capture(window: AnyWindowHandle, cx: &mut AsyncApp, path: &Path) -> anyhow::Result<()> {
     window.update(cx, |_, w, cx| {
         w.refresh();
-        w.draw(cx).clear();
+        w.draw(cx).clear(cx);
         w.present_if_needed();
     })?;
     pause(cx, 450).await;

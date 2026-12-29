@@ -20,12 +20,12 @@ async fn capture(
 ) -> anyhow::Result<()> {
     window.update(cx, |_, w, cx| {
         w.refresh();
-        w.draw(cx).clear();
+        w.draw(cx).clear(cx);
     })?;
     pause(cx, 400).await;
     if cfg!(target_os = "macos") {
         return window.update(cx, |_, w, cx| {
-            w.draw(cx).clear();
+            w.draw(cx).clear(cx);
             w.render_to_image()?
                 .save(directory.join(format!("{name}.png")))?;
             Ok(())

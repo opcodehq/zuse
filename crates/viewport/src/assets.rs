@@ -2,6 +2,16 @@
 use gpui::{AssetSource, SharedString, Styled, Svg, svg};
 use std::borrow::Cow;
 
+/// Draw a raster without cropping.
+pub fn paint_image(
+    window: &mut gpui::Window,
+    bounds: gpui::Bounds<gpui::Pixels>,
+    corners: gpui::Corners<gpui::Pixels>,
+    image: std::sync::Arc<gpui::RenderImage>,
+) -> gpui::Result<()> {
+    window.paint_image(bounds, bounds, corners, image, 0, false)
+}
+
 pub struct Assets;
 macro_rules! assets {
     ($($name:literal),* $(,)?) => {

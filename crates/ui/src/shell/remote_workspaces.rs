@@ -1693,7 +1693,7 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, cx| {
             window.refresh();
-            window.draw(cx).clear();
+            crate::draw_test(window, cx);
         })
     }
 
@@ -1785,7 +1785,7 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, cx| {
             window.refresh();
-            window.draw(cx).clear();
+            crate::draw_test(window, cx);
         })
     }
 
@@ -6139,7 +6139,7 @@ mod tests {
         // GPUI's test window does not deliver display ticks during setup.
         cx.update(|window, cx| {
             window.simulate_next_frame(cx);
-            window.draw(cx).clear();
+            crate::draw_test(window, cx);
         });
         cx.run_until_parked();
         let row = cx
@@ -6151,7 +6151,7 @@ mod tests {
         for _ in 0..12 {
             requested_frames += cx.update(|window, cx| {
                 let requests = window.simulate_next_frame(cx);
-                window.draw(cx).clear();
+                crate::draw_test(window, cx);
                 requests
             });
             cx.run_until_parked();

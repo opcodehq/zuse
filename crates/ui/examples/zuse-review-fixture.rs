@@ -30,7 +30,7 @@ fn capture(
     // Present the current scene, then grab the window's area from the X display.
     let (bounds, scale) = window.update(cx, |_, w, cx| {
         w.refresh();
-        w.draw(cx).clear();
+        w.draw(cx).clear(cx);
         (w.bounds(), w.scale_factor())
     })?;
     std::thread::sleep(Duration::from_millis(250));

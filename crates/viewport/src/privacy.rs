@@ -189,13 +189,6 @@ impl SensitiveText {
     }
 }
 
-impl IntoElement for SensitiveText {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for SensitiveText {
     type RequestLayoutState = ();
     type PrepaintState = ();

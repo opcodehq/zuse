@@ -585,13 +585,6 @@ struct SubmenuLayer {
     on_placed: OnPlaced,
 }
 
-impl IntoElement for SubmenuLayer {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for SubmenuLayer {
     type RequestLayoutState = LayoutId;
     type PrepaintState = ();

@@ -13407,13 +13407,6 @@ struct ChipOverlays {
     well: gpui::Hsla,
 }
 
-impl IntoElement for ChipOverlays {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl gpui::Element for ChipOverlays {
     type RequestLayoutState = ();
     type PrepaintState = Vec<AnyElement>;

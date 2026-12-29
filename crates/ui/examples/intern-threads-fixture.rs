@@ -25,7 +25,7 @@ async fn capture(
 ) -> anyhow::Result<()> {
     window.update(cx, |_, w, cx| {
         w.refresh();
-        w.draw(cx).clear();
+        w.draw(cx).clear(cx);
         w.present_if_needed();
     })?;
     pause(cx, 400).await;

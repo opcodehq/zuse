@@ -67,7 +67,7 @@ fn paint_rounded(
         .round()
         .clamp(1.0, 8192.0) as u32;
     let image = cache.image(raster, (width, height), window, cx);
-    let _ = window.paint_image(bounds, Corners::all(radius), image, 0, false);
+    let _ = crate::assets::paint_image(window, bounds, Corners::all(radius), image);
 }
 
 /// Whether a chart's numbers are amounts. They mostly stand apart from the

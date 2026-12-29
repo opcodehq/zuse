@@ -31,7 +31,7 @@ fn configured<'a>(rules: &'a [Rule], command: Command) -> &'a str {
         .map(|rule| rule.key.as_str())
         .unwrap_or_else(|| command.default_combo())
 }
-fn validate(rules: &[Rule]) -> Result<(), String> {
+fn validate(rules: &[Rule], _cx: &gpui::App) -> Result<(), String> {
     let mut taken = std::collections::HashSet::new();
     for command in COMMANDS {
         let combo = configured(rules, command);
@@ -46,8 +46,8 @@ fn validate(rules: &[Rule]) -> Result<(), String> {
             return Err("Use Command, Control, or Alt with an application shortcut.".into());
         }
         for key in keys(combo) {
-            gpui::Keystroke::parse(&key)
-                .map_err(|_| "This key combination is not supported.".to_owned())?;
+            let parsed = gpui::Keystroke::parse_with_os(&key, _cx.platform_info().os);
+            parsed.map_err(|_| "This key combination is not supported.".to_owned())?;
             if !taken.insert(key) {
                 return Err("That combination is already assigned to another action.".into());
             }
@@ -57,7 +57,7 @@ fn validate(rules: &[Rule]) -> Result<(), String> {
 }
 impl WorkspaceView {
     pub(super) fn load_shortcut_preferences(&mut self, cx: &mut Context<Self>) {
-        if let Err(error) = validate(&self.preferences.keyboard_shortcuts) {
+        if let Err(error) = validate(&self.preferences.keyboard_shortcuts, cx) {
             self.shortcut_error = Some(error);
             return;
         }
@@ -80,7 +80,7 @@ impl WorkspaceView {
             key: key.trim().to_lowercase(),
             when: None,
         });
-        if let Err(error) = validate(&rules) {
+        if let Err(error) = validate(&rules, cx) {
             self.shortcut_error = Some(error);
             cx.notify();
             return;
@@ -111,13 +111,21 @@ impl WorkspaceView {
                     Some("Workspace"),
                 )]);
             }
+            let workspace_context = gpui::KeyBindingContextPredicate::parse("Workspace")
+                .ok()
+                .map(std::rc::Rc::new);
             let action = BrowserShortcut(Command::NewChat).name();
             for key in self.installed_shortcut_keys.drain(..) {
-                cx.bind_keys([KeyBinding::new(
+                if let Ok(binding) = KeyBinding::load(
                     &key,
-                    gpui::Unbind(action.into()),
-                    Some("Workspace"),
-                )]);
+                    Box::new(gpui::Unbind(action.into())),
+                    workspace_context.clone(),
+                    false,
+                    None,
+                    cx,
+                ) {
+                    cx.bind_keys([binding]);
+                }
             }
             for command in COMMANDS {
                 let combo = configured(&self.preferences.keyboard_shortcuts, command);
@@ -125,12 +133,17 @@ impl WorkspaceView {
                     continue;
                 }
                 for key in keys(combo) {
-                    cx.bind_keys([KeyBinding::new(
+                    if let Ok(binding) = KeyBinding::load(
                         &key,
-                        BrowserShortcut(command),
-                        Some("Workspace"),
-                    )]);
-                    self.installed_shortcut_keys.push(key);
+                        Box::new(BrowserShortcut(command)),
+                        workspace_context.clone(),
+                        false,
+                        None,
+                        cx,
+                    ) {
+                        cx.bind_keys([binding]);
+                        self.installed_shortcut_keys.push(key);
+                    }
                 }
             }
         }

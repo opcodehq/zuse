@@ -588,7 +588,7 @@ impl PullRequestDetailPage {
             Some(input) => div()
                 .on_key_down(cx.listener(move |page, event: &gpui::KeyDownEvent, _, cx| {
                     let key = &event.keystroke;
-                    if key.key == "enter" && key.modifiers.secondary() {
+                    if key.key == "enter" && key.modifiers.secondary(cx) {
                         page.desk.update(cx, |desk, cx| desk.done(&written, cx));
                         cx.stop_propagation();
                     }
