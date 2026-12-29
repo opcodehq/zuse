@@ -218,6 +218,17 @@ pub const GET_STORAGE_USAGE: &str = "GetStorageUsage";
 pub const SET_STORAGE_SETTINGS: &str = "SetStorageSettings";
 /// Permanently remove large files from one archive.
 pub const CLEAR_ARCHIVE_FILES: &str = "ClearArchiveFiles";
+/// What Zuse runs on the device and what it uses ([`crate::running`]).
+pub const RUNNING_NOW: &str = "RunningNow";
+pub const STOP_RUNNING: &str = "StopRunning";
+/// The runs that failed on the device lately.
+pub const RECENT_ERRORS: &str = "RecentErrors";
+/// The user's own collector for traces and metrics ([`crate::telemetry`]).
+pub const GET_TELEMETRY_SETTINGS: &str = "GetTelemetrySettings";
+pub const SET_TELEMETRY_SETTINGS: &str = "SetTelemetrySettings";
+pub const TEST_TELEMETRY: &str = "TestTelemetry";
+/// The checks of `zuse doctor` ([`crate::doctor`]), in the caller's `language`.
+pub const EXAMINE: &str = "Examine";
 /// The device's browse roots: home plus mounted drives/volumes.
 pub const LIST_DRIVES: &str = "ListDrives";
 /// Make one empty folder inside an existing one (new-project picker).
@@ -525,6 +536,10 @@ pub const CLOUD_CHAT_SHARING: &str = "CloudChatSharing";
 pub const CLOUD_CHAT_SHARING_UPDATE: &str = "CloudChatSharingUpdate";
 pub const CLOUD_BILLING_SUMMARY: &str = "CloudBillingSummary";
 pub const USAGE_SUMMARY: &str = "UsageSummary";
+/// What agents did on one computer in a year, for Wrapped.
+pub const WRAPPED_YEAR: &str = "WrappedYear";
+/// Several computers' years told as one story.
+pub const WRAPPED_STORY: &str = "WrappedStory";
 pub const SET_INTERN_REACTION: &str = "SetInternReaction";
 pub const INTERN_USAGE_SUMMARY: &str = "InternUsageSummary";
 pub const CLOUD_AGENT_USAGE: &str = "CloudAgentUsage";

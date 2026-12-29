@@ -43,6 +43,7 @@ const server = { commands: { pending: [] as Row[], results: [] as { id: string; 
 if (chatgpt) Object.assign(server.settings, { account: "connection_a", settings: { ...server.settings.settings, harness: "zuse", model: "chatgpt/gpt-6-luna" } });
 const bound = (extra: Row) => ({ accountId: ACCOUNT, organizationId: "org_acme", ...extra });
 /** Writes a record the way the server does: every change gets the next revision. */
+const stored = new Map<string, string>();
 const pieces = new Map<string, Row[]>();
 function put(messageId: unknown, change: Row) {
   const old = server.messages.find(item => item.messageId === messageId);
@@ -109,8 +110,13 @@ world.extra = {
   // The computer's own methods, as the chat's page asks for them.
   [M.QUEUE_COMMAND]: () => ({ commandId: "c", revision: 1, durablyAdmitted: true }),
   [M.QUEUE_MESSAGE]: () => ({ commandId: "c", revision: 1, durablyAdmitted: true }),
-  [M.UPLOAD_CHUNK]: () => ({}),
-  [M.UPLOAD_COMMIT]: (params: Row) => ({ path: `/data/uploads/${String(params.uploadId)}-${String(params.fileName)}` }),
+  [M.UPLOAD_CHUNK]: (params: Row) => { stored.set(String(params.uploadId).slice(0, 8), String(params.data)); return {}; },
+  [M.UPLOAD_COMMIT]: (params: Row) => ({ path: `/data/uploads/${String(params.uploadId).slice(0, 8)}-${String(params.fileName)}` }),
+  // Every file of these tests is one chunk.
+  [M.READ_ATTACHMENT_CHUNK]: (params: Row) => {
+    const data = stored.get(String(params.path).split("/").pop()!.split("-")[0]!) ?? "";
+    return { data, nextOffset: atob(data).length, done: true };
+  },
   [M.REMOVE_QUEUED_MESSAGE]: () => ({}), [M.MOVE_QUEUED_MESSAGE]: () => ({}), [M.STEER_QUEUED_MESSAGE_NOW]: () => ({ sent: true }), [M.SEND_QUEUED_MESSAGE_NOW]: () => ({ sent: true }),
   [M.FINISH_QUEUED_MESSAGE_EDIT]: () => ({ outcome: "committed" }),
 };
@@ -122,7 +128,8 @@ const watches = new Map<string, (value: unknown) => void>();
 const subscribe = (method: string, _: unknown, onItem: (value: unknown) => void) => { watches.set(method, onItem); queueMicrotask(() => { if (method === M.WATCH_QUEUE) publishQueue(); if (method === M.WATCH_DOC_MESSAGES) publishTranscript(); }); return { cancel: () => {} }; };
 Object.assign(rpc, { call, subscribe });
 function publishQueue() { watches.get(M.WATCH_QUEUE)?.(structuredClone(server.queue)); flush(); }
-let transcript: Row = {};
+// A test that reloads the page leaves the chat it had here.
+let transcript: Row = JSON.parse(sessionStorage.getItem("transcript") ?? "{}");
 function publishTranscript(change: Row = {}) {
   const text = (id: string, role: string, value: string) => ({ id, role, parts: [{ kind: "text", id: "t", text: value }], createdAt: Date.now(), deviceId: "box", status: "complete" });
   transcript = { reset: [text("m1", "user", "Fix the cart total"), text("m2", "assistant", "The total ignored discounts. I fixed the sum and added a test.")], contextUsage: null, ...transcript, ...change };

@@ -123,7 +123,12 @@ public struct CloudAgentCatalog: Codable, Equatable, Sendable {
 /// `Offers::picker_catalog` in crates/protocol/src/cloud_launch.rs, and the cases both are held to
 /// crates/protocol/fixtures/messages/chat-models.json.
 public struct CloudChatModels: Decodable, Sendable {
-  struct Payer: Decodable, Sendable { let kind: String }
+  struct Payer: Decodable, Sendable {
+    let kind: String
+    let connectionId: String?
+    let owner: String?
+    let label: String?
+  }
   struct Offer: Decodable, Sendable {
     let agent: String
     let name: String
@@ -439,7 +444,11 @@ public struct CloudLaunchOptions: Sendable {
   /// The usable connection for an agent harness: the workspace's own first, then personal,
   /// each in stable id order (the wire format has no default flag).
   public func connection(forHarness harness: String) -> CloudAgentConnection? {
-    guard let agent = CloudAgent(harness: harness) else { return nil }
+    connections(forHarness: harness).first
+  }
+  /// Every usable connection for an agent harness, in that order.
+  public func connections(forHarness harness: String) -> [CloudAgentConnection] {
+    guard let agent = CloudAgent(harness: harness) else { return [] }
     let organization = context.ownerId?.hasPrefix("organization:") == true
     return (context.agentConnections ?? []).filter {
       $0.agent == agent.rawValue && $0.isConnected && !$0.connectionId.isEmpty
@@ -451,7 +460,7 @@ public struct CloudLaunchOptions: Sendable {
       case nil where !organization: return (0, row)
       default: return nil
       }
-    }.min { ($0.0, $0.1.connectionId) < ($1.0, $1.1.connectionId) }?.1
+    }.sorted { ($0.0, $0.1.connectionId) < ($1.0, $1.1.connectionId) }.map(\.1)
   }
 }
 

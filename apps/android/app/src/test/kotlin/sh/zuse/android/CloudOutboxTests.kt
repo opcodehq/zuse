@@ -405,6 +405,26 @@ class CloudOutboxTests {
     }
 
     @Test
+    fun theAccountPickedIsTheNextMessages() {
+        settings = """{"settings":{"harness":"claude-code","model":"opus","sandbox":"workspace-write","modelOptions":{}},"account":"connection_1","revision":3,"fixed":[]}"""
+        offered =
+            """{"offers":{"offers":[{"id":"claude-code:connection_1","agent":"claude-code","name":"Claude Code","payer":{"kind":"connection","connectionId":"connection_1","label":"Personal"},"models":[{"id":"opus","label":"Opus"},{"id":"haiku","label":"Haiku"}]},{"id":"claude-code:connection_2","agent":"claude-code","name":"Claude Code","payer":{"kind":"connection","connectionId":"connection_2","label":"Work"},"models":[{"id":"opus","label":"Opus"},{"id":"haiku","label":"Haiku"}]}]}}"""
+        open()
+        until("lists the accounts") { model.logins?.map { it.name } == listOf("Personal", "Work") }
+        until("knows the chat's own") { model.selectedSession?.account == "connection_1" }
+        model.changeAccount(model.logins!!.last())
+        assertEquals("connection_2", model.selectedSession?.account)
+        // At once, and with another model of the same agent.
+        model.changeModel("claude-code", "haiku")
+        send("On the work account")
+        until("sends it") { accepted.size == 1 }
+        val sent = WireJson.parseToJsonElement(bodies.last()).field("settings")
+        assertEquals("connection_2", sent.account)
+        assertEquals("haiku", sent.text("model"))
+        assertNull(model.error)
+    }
+
+    @Test
     fun theReasoningLevelGoesWithTheNextMessage() {
         settings = """{"settings":{"harness":"claude-code","model":"opus","reasoning":"low","sandbox":"workspace-write","modelOptions":{}},"revision":3,"fixed":[]}"""
         offered =

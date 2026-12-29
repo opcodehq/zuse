@@ -2,6 +2,7 @@
 // engine scans its own agent logs. This asks every computer that is online, adds the answers up as they arrive
 // (merge.ts), and keeps the merged overview, a page of sessions and live plan allowances.
 import { rpc } from "@/core/connection";
+import { unsupported } from "@/core/rpc";
 import { M } from "@/core/methods";
 import { state } from "@/core/store";
 import { projectKey } from "@/core/repository";
@@ -10,10 +11,13 @@ import { view } from "@/core/view";
 import { createStore, reconcile } from "solid-js";
 import type { AccountsSnapshot } from "../data";
 import { message } from "../data";
+import { t } from "../i18n";
+import type { CustomPrice, CustomPrices } from "./custom-prices";
 import { mergeAccounts, mergeOverviews, mergeSessions, SESSION_PAGE, type SessionRows, type UsageComputer } from "./merge";
 
 export const OVERVIEW = "UsageOverview";
 export const SESSIONS = "UsageSessions";
+export const SET_PRICE = "UsageSetPrice";
 
 export type CostStatus = "known" | "partial" | "unknown";
 export interface Summary {
@@ -57,6 +61,8 @@ export interface Overview {
   previousByModel: UsageGroup[];
   previousByProject: UsageGroup[];
   sources: SourceStatus[];
+  /** What the user says models cost, by model; missing from engines that cannot keep prices. */
+  customPrices?: CustomPrices | null;
 }
 export interface SessionsPage {
   rows: UsageGroup[];
@@ -145,9 +151,8 @@ export function currentProject() {
   return { id: space.id, label: space.name?.trim() || space.path.split(/[/\\]/).filter(Boolean).pop() || space.path, deviceId: space.deviceId, key: projectKey(space) };
 }
 
-/** The computers in scope, this one first: every one, or those with the project. Phones record no usage, and cloud
- * computers have their own view. */
-export function usageComputers(): UsageComputer[] {
+/** Every computer whose usage counts, this one first. Phones record none, and cloud computers have their own view. */
+export function accountComputers(): UsageComputer[] {
   const project = currentProject();
   const local = state.localDeviceId;
   const spaces = project ? Object.values(state.spaces).filter((space) => projectKey(space) === project.key) : [];
@@ -156,9 +161,10 @@ export function usageComputers(): UsageComputer[] {
     .filter((device) => device.id !== local && !device.id.startsWith("cloud:") && !["ios", "ipados", "android"].includes(device.platform))
     .map((device) => computer(device.id, device.name, deviceOnline(device.id)))
     .sort((a, b) => a.label.localeCompare(b.label));
-  const all = [computer(local ?? "", (local && state.devices[local]?.name) || "This computer", true), ...others];
-  return usage.projectScope ? all.filter((entry) => entry.project) : all;
+  return [computer(local ?? "", (local && state.devices[local]?.name) || "This computer", true), ...others];
 }
+/** The computers in scope: every one, or those with the project. */
+export const usageComputers = () => accountComputers().filter((entry) => !usage.projectScope || entry.project);
 /** The computers shown: the picked one, or all in scope. */
 const shown = () => usageComputers().filter((computer) => usage.computer === null || computer.id === usage.computer);
 const online = () => shown().filter((computer) => computer.online);
@@ -331,6 +337,24 @@ async function loadLimits(force: boolean) {
       if (seq === limitsSeq) setUsage(draft => { Object.assign(draft, { limitsError: message(error) || "Usage limits are unavailable." }); });
     }
   }));
+}
+
+/** Tells every computer that is online, also those the report leaves out, what a model costs; null goes back to the
+ * published price. Reads the reports again, as every one so far was estimated with the old price. Returns what went wrong. */
+export async function setPrice(model: string, price: CustomPrice | null): Promise<string | null> {
+  if (unavailable()) return offline();
+  const failures = await Promise.all(accountComputers().filter((computer) => computer.online).map(async (computer) => {
+    try {
+      await rpc.call(SET_PRICE, { model, price, ...target(computer) });
+      return [];
+    } catch (error) {
+      const old = error instanceof Error && unsupported(error);
+      return [old ? t("usage-prices_outdated", "Update Zuse on { $computer } to set prices there.", { computer: computer.label }) : failure(computer, error)];
+    }
+  }));
+  cache.clear();
+  await refresh(false);
+  return failures.flat().join(" · ") || null;
 }
 
 /** Which computers the totals cover, when there are several. */

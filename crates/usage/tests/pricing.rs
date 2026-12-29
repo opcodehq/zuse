@@ -1,4 +1,4 @@
-use zuse_usage::{TokenCounts, pricing::Catalogue};
+use zuse_usage::{Record, TokenCounts, pricing::Catalogue};
 
 fn catalogue(json: &str) -> Catalogue {
     Catalogue::parse(json.as_bytes()).unwrap()
@@ -14,6 +14,31 @@ fn close(actual: Option<f64>, expected: f64) {
         (actual.unwrap() - expected).abs() < 1e-9,
         "{actual:?} != {expected}"
     );
+}
+
+/// One without a cost in its log.
+fn record(model: &str, tokens: TokenCounts) -> Record {
+    let now = chrono::Utc::now();
+    Record {
+        id: "record".into(),
+        source_id: "codex".into(),
+        source_label: "Codex".into(),
+        session_id: Some("s1".into()),
+        harness_session_id: Some("s1".into()),
+        project_path: None,
+        workspace_path: None,
+        provider_id: "openai".into(),
+        model: model.into(),
+        started_at: now,
+        ended_at: now,
+        tokens,
+        cost_usd: None,
+        fast: false,
+        service_tier_known: None,
+        confidence: "exact".into(),
+        possible_duplicate: false,
+        provenance: "test".into(),
+    }
 }
 
 #[test]
@@ -193,26 +218,10 @@ fn fuzzy_match_prefers_unstripped_variant_before_stripping_effort_suffix() {
 fn unknown_service_tier_skips_cost_only_for_models_with_distinct_fast_rate() {
     let table = Catalogue::bundled();
     let mut data = zuse_usage::Data::default();
-    let now = chrono::Utc::now();
-    let make_record = |id: &str, model: &str, known: Option<bool>| zuse_usage::Record {
+    let make_record = |id: &str, model: &str, known: Option<bool>| Record {
         id: id.into(),
-        source_id: "codex".into(),
-        source_label: "Codex".into(),
-        session_id: Some("s1".into()),
-        harness_session_id: Some("s1".into()),
-        project_path: None,
-        workspace_path: None,
-        provider_id: "openai".into(),
-        model: model.into(),
-        started_at: now,
-        ended_at: now,
-        tokens: input(100_000),
-        cost_usd: None,
-        fast: false,
         service_tier_known: known,
-        confidence: "exact".into(),
-        possible_duplicate: false,
-        provenance: "test".into(),
+        ..record(model, input(100_000))
     };
     data.records.push(make_record(
         "r-unknown-priority",
@@ -227,8 +236,90 @@ fn unknown_service_tier_skips_cost_only_for_models_with_distinct_fast_rate() {
         Some(false),
     ));
 
-    table.apply(&mut data);
+    table.apply(&mut data, Default::default());
     assert_eq!(data.records[0].cost_usd, None);
     close(data.records[1].cost_usd, 0.2);
     close(data.records[2].cost_usd, 0.15);
+}
+
+#[tokio::test]
+async fn a_users_own_price_comes_first_and_outlives_the_app() {
+    use zuse_usage::{CustomPrice, CustomPrices, Data, SetPrice, TokenPrices, pricing::Pricing};
+    let rates = |input, output, cached| {
+        CustomPrice::Rates(TokenPrices {
+            input,
+            output,
+            cached,
+        })
+    };
+    let same = |model: &str| CustomPrice::SameAs {
+        model: model.into(),
+    };
+    let cost = |prices: &CustomPrices, model: &str| {
+        let table = Catalogue::parse(
+            br#"{"known":{"input_cost_per_token":0.001,"output_cost_per_token":0.002,"input_cost_per_token_priority":0.01}}"#,
+        )
+        .unwrap();
+        let mut data = Data::default();
+        let tokens = TokenCounts {
+            input_tokens: 1_000_000,
+            output_tokens: 1_000_000,
+            cache_read_tokens: 1_000_000,
+            ..Default::default()
+        };
+        let mut record = record(model, tokens);
+        // No telling whether it ran at the fast tier.
+        record.service_tier_known = Some(false);
+        data.records.push(record);
+        table.apply(&mut data, prices.clone());
+        assert_eq!(&data.custom_prices, prices);
+        data.records[0].cost_usd
+    };
+    let directory = tempfile::tempdir().unwrap();
+    // A fresh catalogue on disk keeps the test off the network.
+    std::fs::write(
+        directory.path().join("model-prices.json"),
+        r#"{"known":{"input_cost_per_token":0.001}}"#,
+    )
+    .unwrap();
+    let pricing = Pricing::cached(directory.path());
+    let set = |model: &str, price| {
+        let change = SetPrice {
+            model: model.into(),
+            price,
+        };
+        pricing.set(change)
+    };
+
+    set("new", Some(rates(3., 15., Some(0.3)))).await.unwrap();
+    set("uncached", Some(rates(3., 15., None))).await.unwrap();
+    set("free", Some(rates(0., 0., None))).await.unwrap();
+    set("alias", Some(same("new"))).await.unwrap();
+    set("published", Some(same("known"))).await.unwrap();
+    let prices = pricing.custom().await.unwrap();
+    close(cost(&prices, "new"), 18.3);
+    close(cost(&prices, "uncached"), 21.);
+    close(cost(&prices, "free"), 0.);
+    close(cost(&prices, "alias"), 18.3);
+    close(cost(&prices, "published"), 3000.);
+    assert_eq!(cost(&prices, "known"), None);
+
+    // Refused changes leave everything as it was.
+    for (model, price) in [
+        ("other", same("nobody-knows")),
+        ("new", same("alias")),
+        ("new", same("new")),
+        ("new", rates(-1., 0., None)),
+        ("new", rates(f64::NAN, 0., None)),
+        ("", rates(1., 1., None)),
+    ] {
+        assert!(set(model, Some(price)).await.is_err(), "{model}");
+    }
+    let reopened = Pricing::cached(directory.path());
+    assert_eq!(reopened.custom().await.unwrap(), prices);
+
+    set("new", None).await.unwrap();
+    let prices = pricing.custom().await.unwrap();
+    assert_eq!(cost(&prices, "new"), None);
+    assert_eq!(cost(&prices, "alias"), None);
 }

@@ -9,8 +9,17 @@ public struct SentMessage: Equatable, Sendable {
   public let text: String
   /// An activity notice's one line, which is all that shows of it: "Audit titles finished".
   public let report: String?
+  /// The chat it came from, which a tap on the sender opens.
+  public let chatID: String?
   /// For a row of one line.
-  public var line: String { report ?? "\(name): \(text)" }
+  public var line: String { report ?? "\(label): \(text)" }
+  /// The name without the start of the chat's id, which another chat's name ends with.
+  public var label: String {
+    guard let chatID, name.hasSuffix(")"), let open = name.range(of: " (", options: .backwards)
+    else { return name }
+    let id = name[open.upperBound...].dropLast()
+    return id.count >= 4 && chatID.hasPrefix(id) ? String(name[..<open.lowerBound]) : name
+  }
 
   private static let prefixes = [
     "[Message from Zapper ", "[Message from Intern ", "[Message from Zot ",
@@ -40,6 +49,7 @@ public struct SentMessage: Equatable, Sendable {
       name = String(label.hasSuffix(suffix) ? label.dropLast(suffix.count) : label)
       text = String(body)
       report = nil
+      chatID = String(chat)
       guard !chat.isEmpty, !Self.blank(name) else { return nil }
       return
     }
@@ -58,6 +68,7 @@ public struct SentMessage: Equatable, Sendable {
       name = "Intern"
       text = String(body)
       report = nil
+      chatID = String(ids[session.upperBound...].dropLast())
       return
     }
     guard let prefix = Self.prefixes.first(where: { header.hasPrefix($0) }),
@@ -65,16 +76,31 @@ public struct SentMessage: Equatable, Sendable {
         JSONValue.self, from: Data(header.dropFirst(prefix.count).utf8)),
       let name = sender["name"].string, !Self.blank(name),
       let id = ["zapperId", "internId", "zotId"].lazy.compactMap({ sender[$0].string }).first,
-      !id.isEmpty, sender["chatId"].string?.isEmpty == false
+      !id.isEmpty, let chat = sender["chatId"].string, !chat.isEmpty
     else { return nil }
     let cut = Self.contexts.compactMap { body.range(of: $0)?.lowerBound }.min() ?? body.endIndex
     self.name = name
     text = String(body[..<cut])
     report = sender["activity"].bool ? Self.report(name, text) : nil
+    chatID = chat
   }
 
-  /// `text` without its header, for a row of one line.
-  public static func line(_ text: String) -> String { SentMessage(text)?.line ?? text }
+  /// `text` without its header or what it carries, for a row of one line.
+  public static func line(_ text: String) -> String {
+    let (words, badges) = MessageBadge.split(text)
+    let task = withoutDelegation(words)
+    let line = SentMessage(task)?.line ?? task
+    return line.allSatisfy(\.isWhitespace) && !badges.isEmpty
+      ? badges.map(\.label).joined(separator: ", ") : line
+  }
+
+  /// A task without the line that tells its agent which computer handed it over.
+  static func withoutDelegation(_ text: String) -> String {
+    let start = text.drop(while: \.isWhitespace)
+    guard start.hasPrefix(delegated) else { return text }
+    guard let end = start.firstIndex(of: "]") else { return "" }
+    return String(start[start.index(after: end)...].drop(while: \.isWhitespace))
+  }
 
   /// Whether a message only asked a new Intern to speak first. Nobody wrote it, so it draws
   /// nothing.

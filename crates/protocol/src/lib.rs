@@ -4,6 +4,7 @@
 //! Context occupancy is replicated per chat; billing `Usage` remains a harness passthrough.
 
 pub mod agent;
+pub mod answer_files;
 pub mod attachment_mentions;
 pub mod automation;
 pub mod branch_graph;
@@ -32,6 +33,7 @@ pub mod creation_source;
 pub mod custom_acp;
 pub mod device_paths;
 pub mod discord;
+pub mod doctor;
 pub mod entities;
 pub mod external_chat;
 pub mod failure_class;
@@ -119,6 +121,7 @@ pub mod message_budget;
 pub mod browser_drafts;
 pub mod browser_link;
 
+pub mod prompt_link;
 pub mod provider_setup;
 
 pub mod completion_sound;
@@ -141,8 +144,12 @@ pub mod cloud_assets;
 pub mod drive;
 
 pub mod keep_awake;
+pub mod running;
 pub mod storage;
+pub mod telemetry;
 pub mod usage;
+pub mod usage_format;
+pub mod wrapped;
 
 pub mod keybindings;
 pub mod list_delta;
@@ -162,3 +169,4 @@ pub use attention::{
 
 pub mod publications;
 pub mod usage_limit;
+pub mod usage_prices;

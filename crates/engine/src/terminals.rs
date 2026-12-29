@@ -47,14 +47,23 @@ struct Restorable {
     cwd: String,
 }
 
+/// One running shell, as [`Terminals::live`] tells of it.
+pub(crate) struct LiveShell {
+    pub id: String,
+    /// The chat it belongs to.
+    pub owner: Option<String>,
+    pub name: String,
+    pub pid: Option<u32>,
+}
+
 struct LiveTerminal {
     owner: Option<String>,
     description: TerminalSession,
     cwd: std::path::PathBuf,
     // Keep the private action script alive until the shell exits or the tab is closed.
     initial_script: Option<tempfile::NamedTempFile>,
-    #[cfg(all(test, windows))]
-    process_id: u32,
+    /// The shell's process.
+    process_id: Option<u32>,
     master: Option<Box<dyn portable_pty::MasterPty + Send>>,
     writer: Option<Box<dyn Write + Send>>,
     killer: Box<dyn portable_pty::ChildKiller + Send + Sync>,
@@ -346,6 +355,22 @@ impl Terminals {
         result
     }
 
+    /// Every shell that still runs, whoever opened it.
+    pub(crate) fn live(&self) -> Vec<LiveShell> {
+        lock(&self.inner.sessions)
+            .values()
+            .filter_map(|session| {
+                let session = lock(session);
+                (!session.exited).then(|| LiveShell {
+                    id: session.description.id.clone(),
+                    owner: session.owner.clone(),
+                    name: session.description.shell.clone(),
+                    pid: session.process_id,
+                })
+            })
+            .collect()
+    }
+
     /// Open a login shell with host-resolved environment overrides.
     pub fn open_with_environment(
         &self,
@@ -500,8 +525,7 @@ impl Terminals {
                 shell: shell_name.clone(),
             },
             initial_script,
-            #[cfg(all(test, windows))]
-            process_id: child.process_id().expect("ConPTY child has a process id"),
+            process_id: child.process_id(),
             master: Some(master),
             writer: Some(writer),
             killer,

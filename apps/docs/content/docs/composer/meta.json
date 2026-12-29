@@ -4,6 +4,7 @@
 		"index",
 		"modes-permissions",
 		"context-attachments",
+		"prompt-links",
 		"skills-mcp",
 		"subagents",
 		"orchestration",

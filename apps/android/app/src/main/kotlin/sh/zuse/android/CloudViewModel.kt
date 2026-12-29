@@ -222,7 +222,13 @@ class CloudViewModel(application: Application) : AndroidViewModel(application) {
         val branch: String,
         val message: String,
         val files: List<LaunchFile>,
+        /** The connected account to run on, when one was picked. */
+        val account: String? = null,
     )
+
+    /** Where new cloud chats remember their accounts: another workspace has others. */
+    val accountPlace: String
+        get() = "${NewChatChoices.CLOUD_PLACE}|${app.account.cloudIdentity}"
 
     /** A cloud chat the server accepted; its machine starts in the background. */
     data class Launched(val chat: CloudChat, val prompt: String, val agent: String, val model: String)
@@ -254,8 +260,8 @@ class CloudViewModel(application: Application) : AndroidViewModel(application) {
                 var connection: String? = null
                 if (value.requiresConnection) {
                     connection =
-                        value.connection(choice.agent)?.connectionId
-                            ?: throw ClientException(connectHint(choice.agent))
+                        value.connection(choice.agent, choice.account)?.connectionId
+                            ?: throw ClientException(connectHint(choice.agent, choice.account))
                 }
                 val text = choice.message.trim()
                 val base =
@@ -323,8 +329,10 @@ class CloudViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** Agent sign-in for cloud chats also lives in the desktop app. */
-    fun connectHint(agent: String): String {
+    fun connectHint(agent: String, picked: String? = null): String {
         val name = catalog.firstOrNull { it.id == agent }?.name ?: "this agent"
+        if (picked != null && options?.connection(agent) != null)
+            return "The $name account you picked isn’t connected any more. Choose another one under the model."
         return "Connect $name for cloud chats under Agent accounts, or in Zuse on your computer under Settings → Cloud."
     }
 

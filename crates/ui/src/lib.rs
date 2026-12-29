@@ -126,6 +126,7 @@ pub mod visuals;
 pub mod voice;
 mod workflow_board;
 mod workspace_links;
+pub mod wrapped;
 #[cfg(target_os = "linux")]
 mod x11_wake;
 

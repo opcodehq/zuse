@@ -879,7 +879,7 @@ impl HarnessUpdateCoordinator {
         };
         let spec = provider(harness);
         let version_lease = self.inner.registry.execution_lease(harness).await;
-        let installed = run_version_command(harness, &executable, spec.version_args).await;
+        let installed = reported_version(harness, &executable).await;
         drop(version_lease);
         let installed = match installed {
             Ok(version) => version,
@@ -1388,11 +1388,9 @@ impl HarnessUpdateCoordinator {
         // which installation verification or the next session will launch.
         zuse_providers::install::invalidate_versions(harness);
         let verified = match self.executable(harness) {
-            Ok(executable) => {
-                run_version_command(harness, &executable, provider(harness).version_args)
-                    .await
-                    .map(|version| (version, executable))
-            }
+            Ok(executable) => reported_version(harness, &executable)
+                .await
+                .map(|version| (version, executable)),
             Err(error) => Err(error),
         };
         let result = match verified {
@@ -1489,12 +1487,9 @@ impl HarnessUpdateCoordinator {
     ) -> Option<String> {
         let target = current.latest_version.as_deref()?;
         let executable = self.executable(harness).ok()?;
-        let installed = cancellable(
-            cancel,
-            run_version_command(harness, &executable, provider(harness).version_args),
-        )
-        .await
-        .ok()?;
+        let installed = cancellable(cancel, reported_version(harness, &executable))
+            .await
+            .ok()?;
         version_at_least(&installed, target).then_some(installed)
     }
 
@@ -2576,11 +2571,12 @@ fn parse_hermes_update_check(output: &str) -> Result<UpdateCheck, String> {
     Err("Hermes update check returned no recognizable verdict".into())
 }
 
-async fn run_version_command(
+/// The version an agent's CLI says it has.
+pub(crate) async fn reported_version(
     harness: HarnessId,
     executable: &Path,
-    args: &[&str],
 ) -> Result<String, String> {
+    let args = provider(harness).version_args;
     let output = run_command_output(executable, args, COMMAND_TIMEOUT).await?;
     installed_version(harness, &output)
         .ok_or_else(|| "command returned no recognizable version".into())

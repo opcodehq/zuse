@@ -85,14 +85,12 @@ def shield():
                 + bezier((12, 21.5), (7.7, 19.4), (4, 16), (4, 11), 16)[1:] + [(4, 5.3)], 1.5)
 
 def page():
-    body = cut(rr(4.5, 2.5, 15, 19, 3), poly([(13, 0), (22, 0), (22, 9)]))
-    return cut(soften(body, .5), line([(13.6, 2.5), (19.5, 8.4)], 1.2, 'flat'))
-
-def fold():
-    return poly([(14.4, 2.5), (19.5, 7.6), (14.4, 7.6)], .4)
+    sheet = cut(rr(4.5, 2.5, 15, 19, 3), poly([(14.5, 1.5), (20.5, 1.5), (20.5, 7.5)]))
+    crease = line([(13.6, 1.5), (13.6, 8.4), (20.5, 8.4)], 1.3, 'flat', 'mitre')
+    return cut(sheet.buffer(-.5).buffer(.5, quad_segs=QS), crease)
 
 def page_with(*marks):
-    return cut(U(page(), fold()), *marks)
+    return cut(page(), *marks)
 
 def folder_parts():
     back = U(rr(2.5, 4, 8, 6, 2.2), rr(2.5, 5.5, 19, 7, 3))
@@ -418,7 +416,7 @@ def _(): return disk_with(rr(11.15, 10.6, 1.7, 5.6, .85), dot(12, 7.9, 1.9))
 @icon('alert-circle')
 def _(): return disk_with(rr(11.15, 7.2, 1.7, 5.6, .85), dot(12, 15.9, 1.9))
 
-@icon('status-question')
+@icon('status-question', 'help-circle')
 def _():
     q = line(arc_pts(12, 10, 2.4, 180, 395, 20) + [(12, 12.3), (12, 13.2)], M)
     return disk_with(q, dot(12, 16.3, 1.9))
@@ -428,12 +426,6 @@ def _(): return clock_face()
 
 @icon('danger-triangle')
 def _(): return cut(poly([(12, 3), (21.8, 20), (2.2, 20)], 2.0), rr(11.15, 9, 1.7, 5.4, .85), dot(12, 16.8, 1.9))
-
-@icon('dashboard-speed')
-def _():
-    dial = soften(circle(12, 13.5, 9.4).intersection(rr(0, 0, 24, 19.6, 0)), .6)
-    needle = U(line([(12, 13.5), (16.2, 8.8)], 1.8), circle(12, 13.5, 1.8))
-    return needle, cut(dial, needle, gap=1.0)
 
 @icon('loading')
 def _(): return arc(12, 12, 8, -90, 0, S + .2), ring(12, 12, 8, S + .2).difference(rr(12, 0, 12, 12.01, 0))
@@ -476,7 +468,7 @@ def _():
 
 # ---- documents ------------------------------------------------------------
 @icon('document', 'pr-view')
-def _(): return fold(), page()
+def _(): return page_with(line([(8.5, 12.6), (15.5, 12.6)], K), line([(8.5, 16.2), (12.5, 16.2)], K))
 
 @icon('document-add')
 def _(): return page_with(plus_mark(12, 14.4, 2.8, K))
@@ -738,14 +730,27 @@ def _():
     tray = line([(4, 14.5), (4, 17.2)] + arc_pts(7.2, 17.2, 3.2, 180, 90, 8) + [(16.8, 20.4)] + arc_pts(16.8, 17.2, 3.2, 90, 0, 8) + [(20, 14.5)], S)
     return U(tray, arrow((12, 15.5), (12, 4), 4.2))
 
-# Usage limits (the sidebar button, "Full usage", the archive's Usage tab):
-# a plain gauge, open at the bottom, needle past the middle. Solid strokes
-# only, so it stays crisp at the 14-16px it is shown at.
-@icon('analytics')
+# Usage, everywhere it is named: a solid dial with the needle carved out, so it
+# weighs the same as its neighbours and stays readable at 14px.
+@icon('analytics', 'dashboard-speed')
 def _():
-    dial = arc(12, 13, 8.5, 140, 400, 2.2)
-    needle = U(line([(12, 13), (15.6, 8.6)], 2.2), circle(12, 13, 2.2))
-    return U(cut(dial, needle, gap=1.0), needle)
+    dial = soften(circle(12, 13.2, 9.5).intersection(rr(0, 0, 24, 19.8, 0)), .6).buffer(-1).buffer(1, quad_segs=QS)
+    return cut(dial, line([(12, 14.6), (16, 9)], 2.0), circle(12, 14.6, 2.1))
+
+@icon('coffee')
+def _():
+    cup = rr(3, 9.2, 14, 11.3, 4.4, (0, 0, 1, 1)).buffer(-.7).buffer(.7, quad_segs=QS)
+    handle = cut(ring(17, 13.4, 3.1, 1.9), rr(3, 9.2, 13, 11.3))
+    steam = [line([(x, 3.4), (x, 6.4)], 1.9) for x in (7.4, 12.6)]
+    return U(cup, handle, *steam)
+
+# A brand mark, carved out of a plate so it has the set's weight.
+@icon('contact-x')
+def _():
+    outer = [(17.53, 3), (20.6, 3), (13.89, 10.67), (21.78, 21), (15.6, 21), (10.76, 14.67), (5.22, 21), (2.15, 21), (9.33, 12.8), (1.76, 3), (8.1, 3), (12.47, 8.78)]
+    inner = [(16.45, 19.17), (18.15, 19.17), (7.17, 4.74), (5.35, 4.74)]
+    mark = Polygon(outer, [inner])
+    return cut(rr(2.5, 2.5, 19, 19, 4.6), scale_about(mark, .58))
 
 @icon('terminal')
 def _():

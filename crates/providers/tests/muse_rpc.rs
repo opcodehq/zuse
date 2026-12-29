@@ -90,6 +90,7 @@ fn controls(
                     .map(|q| UserInputAnswer {
                         question_id: q.id.clone(),
                         labels: vec![answer.into()],
+                        attachments: Vec::new(),
                     })
                     .collect();
                 seen.lock().unwrap().extend(questions);
@@ -197,4 +198,35 @@ async fn a_streamed_turn_carries_text_usage_context_and_the_session_contract() {
     let root = dir.path().canonicalize().unwrap().display().to_string();
     assert_eq!(turn["workspaceRoots"], serde_json::json!([root]));
     assert_ne!(turn["commandId"], start["commandId"]);
+}
+
+#[tokio::test]
+async fn a_question_takes_files_and_muse_reads_where_they_are() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut controls, tx, _, _, _) = controls("unused");
+    drop(tx);
+    controls.request_input = Box::new(|asked| {
+        assert!(asked[0].takes_files);
+        let answer = UserInputAnswer {
+            question_id: asked[0].id.clone(),
+            labels: vec!["One".into()],
+            attachments: vec!["/up/sketch.png".into()],
+        };
+        let (tx, rx) = oneshot::channel();
+        let _ = tx.send(zuse_protocol::answer_files::for_agent(&asked, &[answer]));
+        rx
+    });
+    let muse = harness(dir.path(), "");
+    let stream = muse
+        .run(request(dir.path(), "question"), controls)
+        .await
+        .unwrap();
+    let events: Vec<_> = tokio::time::timeout(Duration::from_secs(10), stream.collect())
+        .await
+        .expect("stream ends");
+    assert!(!events.is_empty());
+    let wire = wire(dir.path());
+    let reply = &sent(&wire, "userInput/answer")[0]["params"]["answers"][0];
+    let said = reply["freeText"].as_str().unwrap();
+    assert!(said.starts_with("One\n") && said.ends_with("- /up/sketch.png"));
 }

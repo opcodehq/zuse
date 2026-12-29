@@ -70,25 +70,10 @@ impl Shell {
         if !zuse_viewport::privacy::is_hidden(cx) {
             return None;
         }
-        let theme = Theme::of(cx);
-        let accent = theme.accent;
-        // Signing in and bedtime have a picture in this corner, so the button
-        // brings its own surface.
-        let wash = |strength| crate::theme::flatten(accent.opacity(strength), theme.bg);
-        let (fill, hover) = (wash(0.12), wash(0.2));
         let label = tr(cx, msg::native::show_sensitive_text);
         let shortcut = ShortcutId::Desktop(settings::keybindings::Command::ToggleSensitiveText);
         let shortcut = settings::badge_combo(self.settings.keymap.get(shortcut));
-        let button = header_icon_button_base(
-            "sensitive-text-hidden",
-            icon(icons::EYE_CLOSED).size(px(14.)).text_color(accent),
-            |_, _, cx| crate::sensitive_text::toggle(cx),
-        )
-        .role(gpui::Role::Button)
-        .aria_label(label.clone())
-        .bg(fill)
-        .hover(move |button| button.bg(hover))
-        .tip(format!("{label} {shortcut}").trim_end().to_owned());
+        let tip = format!("{label} {shortcut}").trim_end().to_owned();
         // In line with the tabs where a page has them.
         let (height, top_pad) = if matches!(self.route, Route::Chat | Route::PullRequests) {
             (
@@ -107,7 +92,7 @@ impl Shell {
                 .pt(px(top_pad))
                 .flex()
                 .items_center()
-                .child(button)
+                .child(crate::sensitive_text::eye(tip, cx))
                 .into_any_element(),
         )
     }

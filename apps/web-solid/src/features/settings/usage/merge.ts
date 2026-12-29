@@ -90,6 +90,8 @@ export function mergeOverviews(reports: { id: string; report: Overview }[]): Ove
     }
   }
   const previous = reports.flatMap(({ report }) => (report.previousSummary ? [report.previousSummary] : []));
+  // The first computer decides when they disagree.
+  const priced = reports.flatMap(({ report }) => (report.customPrices ? [report.customPrices] : []));
   const previousSessions = reports.flatMap(({ report }) => (report.previousSessionCount == null ? [] : [report.previousSessionCount]));
   return {
     bucket: first.bucket,
@@ -106,6 +108,7 @@ export function mergeOverviews(reports: { id: string; report: Overview }[]): Ove
     previousByModel: rows((r) => r.previousByModel),
     previousByProject: projects((r) => r.previousByProject),
     sources: [...sources.values()],
+    customPrices: priced.length ? Object.assign({}, ...priced.reverse()) : null,
   };
 }
 

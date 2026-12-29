@@ -1473,6 +1473,31 @@ native-hide_sensitive_text_detail = Verdeckt Schlüssel, Passwörter, E-Mail- un
 # Context: tooltip of the button in the window's corner while that switch is on. It turns the switch off.
 native-show_sensitive_text = Vertraulichen Text anzeigen
 
+# Context: in the middle of a window that is covered as a whole while that switch is on, above the button that turns the switch off.
+native-window_covered = Dieses Fenster ist verdeckt, solange vertraulicher Text verborgen ist.
+
+native-compact_idle_group = Lange Chats
+
+native-compact_idle = Lange Claude-Chats komprimieren
+
+native-compact_idle_detail = Nach einer Pause muss Claude einen langen Chat erneut lesen. Das ist langsam und verbraucht mehr von deinem Tarif. Beim Komprimieren wird er durch eine Zusammenfassung ersetzt, was ebenfalls etwas von deinem Tarif verbraucht.
+
+native-compact_idle_on_return = Wenn ich zurückkomme
+
+native-compact_idle_before_expiry = Bevor der Cache abläuft
+
+native-compact_idle_never = Nie
+
+native-compact_idle_on_return_detail = Im Nachrichtenfeld erscheint „Komprimieren“, sobald Claude den Chat nicht mehr im Cache hat.
+
+native-compact_idle_before_expiry_detail = Zuse komprimiert einen ruhenden Chat kurz bevor der Cache abläuft. Das ist mit einem Abo etwa eine Stunde nach dem letzten Zug und mit einem API-Schlüssel nach fünf Minuten.
+
+native-compact_offer = Komprimieren
+
+native-compact_confirm = Diesen Chat komprimieren?
+
+native-compact_confirm_detail = Claude hat ihn nicht mehr im Cache und müsste ihn bei deiner nächsten Nachricht ganz neu lesen. Beim Komprimieren behält Claude nur eine Zusammenfassung, was etwas von deinem Tarif verbraucht. Deine Nachrichten bleiben hier.
+
 native-keep_awake_group = Ruhezustand
 
 native-keep_awake = Diesen Computer wach halten
@@ -1501,27 +1526,14 @@ native-keep_awake_no_login_session = Hier nicht verfügbar. Linux bietet dies nu
 
 native-keep_awake_unsupported = Hier nicht verfügbar. Das System dieses Computers bietet es nicht an.
 
-native-compact_idle_group = Lange Chats
+# Context: Approval card, a short button next to "Allow once": allow it for the whole chat.
+native-permission_this_chat = Dieser Chat
 
-native-compact_idle = Lange Claude-Chats komprimieren
+# Context: Approval card, a short button next to "Allow once": allow it in the whole project from now on.
+native-permission_always = Immer
 
-native-compact_idle_detail = Nach einer Pause muss Claude einen langen Chat erneut lesen. Das ist langsam und verbraucht mehr von deinem Tarif. Beim Komprimieren wird er durch eine Zusammenfassung ersetzt, was ebenfalls etwas von deinem Tarif verbraucht.
-
-native-compact_idle_on_return = Wenn ich zurückkomme
-
-native-compact_idle_before_expiry = Bevor der Cache abläuft
-
-native-compact_idle_never = Nie
-
-native-compact_idle_on_return_detail = Im Nachrichtenfeld erscheint „Komprimieren“, sobald Claude den Chat nicht mehr im Cache hat.
-
-native-compact_idle_before_expiry_detail = Zuse komprimiert einen ruhenden Chat kurz bevor der Cache abläuft. Das ist mit einem Abo etwa eine Stunde nach dem letzten Zug und mit einem API-Schlüssel nach fünf Minuten.
-
-native-compact_offer = Komprimieren
-
-native-compact_confirm = Diesen Chat komprimieren?
-
-native-compact_confirm_detail = Claude hat ihn nicht mehr im Cache und müsste ihn bei deiner nächsten Nachricht ganz neu lesen. Beim Komprimieren behält Claude nur eine Zusammenfassung, was etwas von deinem Tarif verbraucht. Deine Nachrichten bleiben hier.
+# Context: Approval card, tooltip of the picker; quotes the two buttons.
+native-permission_scope_tip = Was „Dieser Chat“ und „Immer“ erlauben
 
 # Context: Chat, an MCP server's view: button that agrees to what an MCP server's view asks.
 native-mcp_app_allow = Erlauben
@@ -1570,3 +1582,69 @@ native-mcp_app_failed_result = Diese Ansicht konnte nicht angezeigt werden. Hier
 
 # Context: Chat, an MCP server's view: button that loads the view again.
 native-mcp_app_retry = Erneut versuchen
+# Context: Shown on an agent's question when its answer could not leave: the chat's computer is not connected. The answer is kept.
+native-question_not_connected = Nicht verbunden, deine Antwort wurde nicht gesendet.
+
+# Context: Prompt links. Notice: an opened prompt link carries no text.
+native-prompt_link_no_prompt = Dieser Link enthält keinen Prompt.
+
+# Context: Prompt links. Notice: an opened prompt link's text is over the limit.
+native-prompt_link_too_long = Der Prompt im Link hat über 8.000 Zeichen.
+
+# Context: Prompt links. Notice: every character of an opened prompt link was invisible.
+native-prompt_link_only_hidden = Der Prompt im Link hat keinen sichtbaren Text.
+
+# Context: Prompt links. Notice: an opened prompt link's repository isn't an address.
+native-prompt_link_bad_repository = Das Repository im Link ist nicht lesbar.
+
+# Context: Prompt links. Notice: the new chat for a prompt link couldn't open.
+native-prompt_link_no_chat = Neuer Chat für den Link ging nicht auf.
+
+# Context: Prompt links. Button on a message you sent: copies a link that opens Zuse with this message written.
+native-prompt_link_copy = Prompt-Link kopieren
+
+# Context: Prompt links. Notice after copying a prompt link.
+native-prompt_link_copied = Prompt-Link kopiert
+
+# Context: Prompt links. Notice after copying a prompt link of a message that also has attachments.
+native-prompt_link_copied_text = Link ohne Dateien und Notizen kopiert
+
+# Context: Prompt links. Notice: the text can't be a prompt link.
+native-prompt_link_copy_too_long = Über 8.000 Zeichen, zu lang für einen Link.
+
+# Context: Prompt links. Notice: nothing visible to put in a prompt link.
+native-prompt_link_copy_empty = Es gibt keinen Text für einen Link.
+
+# Context: Prompt links. Dialog title: a prompt from a link, shown before it becomes a draft.
+native-prompt_link_review_title = Prüfe zuerst diesen Prompt
+
+# Context: Prompt links. Dialog text under "Check this prompt first".
+native-prompt_link_review_body = Er kommt aus einem Link. Nichts wird gesendet, bis du es sendest.
+
+# Context: Prompt links. Dialog title: a prompt link opened while the new chat already has a draft.
+native-prompt_link_draft_title = Du hast einen ungesendeten Entwurf
+
+# Context: Prompt links. Dialog text under "You have an unsent draft".
+native-prompt_link_draft_body = Füge den Prompt aus diesem Link darunter ein oder ersetze den Text.
+
+# Context: Prompt links. Dialog warning. $count (number): characters removed from the prompt.
+native-prompt_link_hidden_plural =
+    { $count ->
+        [one] 1 unsichtbares Zeichen wurde entfernt.
+       *[other] { $count } unsichtbare Zeichen wurden entfernt.
+    }
+
+# Context: Prompt links. Dialog warning: the prompt has long web addresses.
+native-prompt_link_addresses = Das Nachrichtenfeld kürzt Webadressen. Hier stehen sie vollständig.
+
+# Context: Prompt links. Dialog button: put the prompt below the draft.
+native-prompt_link_add = Zum Entwurf hinzufügen
+
+# Context: Prompt links. Dialog button: put the prompt in place of the draft's text.
+native-prompt_link_replace = Text ersetzen
+
+# Context: Prompt links. Dialog button: write the prompt into a new chat.
+native-prompt_link_use = Prompt verwenden
+
+# Context: Prompt links. Notice. $name (text): the agent or model a prompt link asked for.
+native-prompt_link_unavailable = { $name } nicht verfügbar, Standard aktiv

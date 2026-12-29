@@ -543,7 +543,7 @@ fn codex_unknown_service_tier_uses_zuse_window_or_stays_unpriced_for_priority_mo
         Source::new("codex", "Codex", Format::Codex, vec![codex_dir]),
     ];
     let mut data = Importer::default().scan(&sources);
-    zuse_usage::pricing::Catalogue::bundled().apply(&mut data);
+    zuse_usage::pricing::Catalogue::bundled().apply(&mut data, Default::default());
     let codex_rows: Vec<_> = data
         .records
         .iter()

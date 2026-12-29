@@ -25,6 +25,8 @@ zuse pair [--label <name>] [--app | --json]
 zuse link [--name <name>]
 zuse unlink
 zuse status
+zuse usage [--since <day>] [--until <day>] [--json]
+zuse doctor [--json]
 zuse login [--no-browser]
 zuse logout
 zuse sync
@@ -86,6 +88,32 @@ If only this computer can reach the engine, `pair` says the link only works here
 ## zuse status
 
 Show the data directory, sign-in mode, whether an engine is running, and, when one answers, its account, linked computer, routes, and browser address.
+
+## zuse usage
+
+Show the tokens, estimated cost and plan limits of this computer, by agent and by model. Requires a running engine; when none answers, the command says so and exits with code `1`.
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `--since <day>` | the week that ends with the last day | First day to count, as `YYYY-MM-DD`. |
+| `--until <day>` | today | Last day to count, as `YYYY-MM-DD`. Days are this computer's own. |
+| `--json` | off | Print JSON. See [Usage from scripts](/serve/agent-cli/#usage-from-scripts). |
+
+Plan limits are the ones Zuse read last, with the time it read them. The command does not ask the providers again; the usage dashboard does. Cloud computers and your other computers are not included.
+
+## zuse doctor
+
+Check this installation and say how to fix what is wrong. Each check is one line: `✓` is fine, `!` is a warning, and `✗` is a problem. Warnings and problems say what to do.
+
+It checks the Zuse version and updates, whether the engine runs and answers, your sign-in, the data folder, disk space, each installed agent with its version and sign-in, Git and the GitHub CLI, remote access and paired devices, the background service, and WSL on Windows.
+
+The checks run side by side, and one that takes longer than ten seconds is reported on its own line. The command works when the engine is not running and changes nothing. The report has no keys, names, emails or paths, so you can paste it into a public bug report.
+
+| Option | Meaning |
+| --- | --- |
+| `--json` | Print the report as JSON. Each check has an `id`, a `status` (`fine`, `warning` or `problem`), a `title`, a `detail` and, when there is something to do, a `fix`. |
+
+The exit code is `1` when there is a problem, and `0` when everything is fine or there are only warnings.
 
 ## zuse login, logout, and sync
 

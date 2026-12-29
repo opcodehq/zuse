@@ -19,7 +19,8 @@ use zuse_doc::{
 use zuse_protocol::chat_queue::{QueueMessageParams, Queued};
 use zuse_protocol::session_commands::{QueueCommandParams, QueuedCommand};
 use zuse_protocol::{
-    Chat, Device, HarnessId, Model, ReasoningLevel, Session, SessionStatus, Space, SteeringMode,
+    Chat, Device, HarnessId, Model, ReasoningLevel, SandboxLevel, Session, SessionStatus, Space,
+    SteeringMode, permission,
 };
 use zuse_rpc::{RpcClient, RpcError, RpcSubscription, connect_ws, methods};
 
@@ -366,6 +367,26 @@ impl Zuse {
 
     pub async fn chats(&self) -> anyhow::Result<Vec<Chat>> {
         self.snapshot_as(methods::WATCH_CHATS, json!({})).await
+    }
+
+    /// The access of the turn this server's chat is running. Asking when that
+    /// can't be told: a chat must not hand out more than it has.
+    pub async fn running_access(&self) -> SandboxLevel {
+        let ask = SandboxLevel::WorkspaceWrite;
+        // An external connection never gets more.
+        let Some(chat) = self
+            .origin
+            .chat_id
+            .as_deref()
+            .filter(|_| !self.is_external())
+        else {
+            return ask;
+        };
+        self.call(permission::LIST, json!({ "chatId": chat }))
+            .await
+            .ok()
+            .and_then(|rules| serde_json::from_value(rules["runningAccess"].clone()).ok())
+            .unwrap_or(ask)
     }
 
     pub async fn sessions(&self) -> anyhow::Result<Vec<Session>> {

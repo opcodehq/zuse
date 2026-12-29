@@ -127,7 +127,7 @@ fn main() -> anyhow::Result<()> {
             state
         });
         let window = cx.open_window(WindowOptions { window_background: theme::Theme::of(cx).window_background_appearance(), window_bounds: Some(WindowBounds::Windowed(Bounds::new(gpui::point(px(0.), px(0.)), size(px(1200.), px(820.))))), ..Default::default() }, |_, cx| cx.new(|cx| shell::Shell::new(state.clone(), boot, cx))).unwrap();
-        let composer = window.update(cx, |shell, _, _| shell.fixture_appshots_composer()).unwrap();
+        let composer = window.update(cx, |shell, _, cx| shell.fixture_appshots_composer(cx)).unwrap();
         state.update(cx, |_, cx| cx.notify());
         cx.activate(true);
         cx.spawn(async move |cx| {

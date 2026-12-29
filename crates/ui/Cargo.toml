@@ -97,6 +97,10 @@ name = "desktop-pane-fixture"
 required-features = ["cloud-computer-fixture"]
 
 [[example]]
+name = "diagnostics-fixture"
+required-features = ["cloud-computer-fixture"]
+
+[[example]]
 name = "remote-access-fixture"
 required-features = ["cloud-computer-fixture"]
 
@@ -122,6 +126,10 @@ required-features = ["appshots-fixture", "browser-fixture"]
 
 [[example]]
 name = "intern-turn-fixture"
+required-features = ["appshots-fixture"]
+
+[[example]]
+name = "wrapped-fixture"
 required-features = ["appshots-fixture"]
 
 [[example]]

@@ -1955,10 +1955,12 @@ mod tests {
             multi_select: false,
             prefill: None,
             multiline: false,
+            takes_files: false,
         };
         let answer = vec![zuse_protocol::UserInputAnswer {
             question_id: "q".into(),
             labels: vec!["B".into()],
+            attachments: Vec::new(),
         }];
         let entry = |parts| SessionMessageEntry {
             id: "a".into(),

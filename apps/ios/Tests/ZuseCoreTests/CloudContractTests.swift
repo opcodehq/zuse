@@ -108,4 +108,22 @@ private func context(
     #expect(CloudWorkspaceCreateRequest.baseRef(branch: "refs/tags/v1") == "refs/tags/v1")
   }
 
+  @Test func aNewCloudChatCanStartOnAnyConnectedAccount() throws {
+    let context = try context(
+      owner: "organization:org",
+      connections: [
+        connection("z", agent: "claude", scope: "organization"),
+        connection("b", agent: "claude", scope: "personal"),
+        connection("a", agent: "claude", scope: "personal"),
+        connection("gone", agent: "claude", state: "revoked", scope: "personal"),
+        connection("c", agent: "codex", scope: "personal"),
+      ])
+    let options = CloudLaunchOptions(context: context, capabilities: nil)
+    let claude = options.logins.filter { $0.agent == "claude-code" }
+    #expect(claude.map(\.id) == ["z", "a", "b"])
+    #expect(claude.map(\.name) == ["Workspace · API key", "API key", "API key 2"])
+    #expect(claude.map(\.active) == [true, false, false])
+    #expect(options.connection(forHarness: "claude-code")?.connectionId == "z")
+    #expect(options.logins.filter { $0.agent == "codex" }.map(\.id) == ["c"])
+  }
 }

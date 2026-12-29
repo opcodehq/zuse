@@ -1,5 +1,10 @@
-//! Exact grants and chat overrides. Evaluation and durable audit happen on the host.
-use crate::{EngineError, new_id, now_ms};
+//! Saved answers to approvals: exact ones and categories, for a project or one
+//! chat. Evaluation and durable audit happen on the host.
+mod grants;
+mod operands;
+mod shell;
+
+use crate::{EngineError, new_id, now_ms, sessions::Covered};
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -81,11 +86,7 @@ impl PermissionRules {
                     chat_id: (!chat.is_empty()).then_some(chat),
                     tool: r.get(3)?,
                     input: serde_json::from_str(&input).unwrap_or_default(),
-                    effect: match effect.as_str() {
-                        "allow" => RuleEffect::Allow,
-                        "deny" => RuleEffect::Deny,
-                        _ => RuleEffect::Ask,
-                    },
+                    effect: stored_effect(&effect),
                     created_at: r.get(6)?,
                     updated_at: r.get(7)?,
                 })
@@ -113,39 +114,59 @@ impl PermissionRules {
             project: project.into(),
             rules,
             activity,
+            running_access: None,
         })
     }
+    /// Allow exactly this action from now on.
     pub fn save(&self, project: &str, chat: Option<&str>, approval: &ToolApproval) -> Result<()> {
+        let rule = (rule_tool(approval).to_owned(), rule_input(approval));
+        self.save_rules(project, chat, approval, &[rule])
+    }
+    /// Allow whole categories from now on, as the answer to `approval`.
+    pub fn save_grants(
+        &self,
+        project: &str,
+        chat: Option<&str>,
+        approval: &ToolApproval,
+        grants: &[PermissionGrant],
+    ) -> Result<()> {
+        let rules = grants
+            .iter()
+            .map(|grant| {
+                Ok((
+                    GRANT_TOOL.into(),
+                    serde_json::to_value(grant).map_err(error)?,
+                ))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        self.save_rules(project, chat, approval, &rules)
+    }
+    fn save_rules(
+        &self,
+        project: &str,
+        chat: Option<&str>,
+        approval: &ToolApproval,
+        rules: &[(String, serde_json::Value)],
+    ) -> Result<()> {
         if forced(approval) {
             return Err(error("This action requires approval each time"));
         }
         let mut db = self.db()?;
         let tx = db.transaction().map_err(error)?;
-        let id = new_id();
         let at = now_ms();
-        tx.execute("INSERT INTO permission_rules(id,project,chat,tool,input,effect,created,updated) VALUES (?,?,?,?,?,'allow',?,?) ON CONFLICT(project,chat,tool,input) DO UPDATE SET effect='allow',updated=excluded.updated", params![id,project,chat.unwrap_or(""),rule_tool(approval),input_key(&rule_input(approval)),at,at]).map_err(error)?;
-        let rule_id: String = tx
-            .query_row(
-                "SELECT id FROM permission_rules WHERE project=? AND chat=? AND tool=? AND input=?",
-                params![
-                    project,
-                    chat.unwrap_or(""),
-                    rule_tool(approval),
-                    input_key(&rule_input(approval))
-                ],
-                |r| r.get(0),
-            )
-            .map_err(error)?;
-        audit(
-            &tx,
-            project,
-            chat.unwrap_or(""),
-            &approval.tool,
-            "allow",
-            "rule saved",
-            Some(&rule_id),
-            serde_json::json!({"chatScope":chat,"inputHash":input_hash(&approval.input)}),
-        )?;
+        for (tool, input) in rules {
+            let rule_id: String = tx.query_row("INSERT INTO permission_rules(id,project,chat,tool,input,effect,created,updated) VALUES (?,?,?,?,?,'allow',?,?) ON CONFLICT(project,chat,tool,input) DO UPDATE SET effect='allow',updated=excluded.updated RETURNING id", params![new_id(),project,chat.unwrap_or(""),tool,input_key(input),at,at], |r| r.get(0)).map_err(error)?;
+            audit(
+                &tx,
+                project,
+                chat.unwrap_or(""),
+                &approval.tool,
+                "allow",
+                "rule saved",
+                Some(&rule_id),
+                serde_json::json!({"chatScope":chat,"inputHash":input_hash(&approval.input)}),
+            )?;
+        }
         tx.commit().map_err(error)
     }
     pub fn edit(
@@ -222,7 +243,7 @@ impl PermissionRules {
             serde_json::json!({"inputHash": input_hash(&approval.input)}),
         )
     }
-    /// None means ask, including the native automatic reviewer's escalations.
+    /// None means ask.
     pub fn decide(
         &self,
         project: &str,
@@ -232,31 +253,7 @@ impl PermissionRules {
     ) -> Result<Option<bool>> {
         let mode = mode.into();
         let db = self.db()?;
-        let (decision, source, rule) = if mode.plan {
-            (Some(false), "plan mode ceiling", None)
-        } else if mode.sandbox.automatic_review() {
-            (None, "native reviewer escalation", None)
-        } else if forced(approval) {
-            (None, "forced prompt", None)
-        } else {
-            let matched: Option<(String,String)> = db.query_row(
-                "SELECT id,effect FROM permission_rules WHERE project=? AND (chat='' OR chat=?) AND tool=? AND input=? ORDER BY (chat<>'') DESC LIMIT 1",
-                params![project,chat,rule_tool(approval),input_key(&rule_input(approval))],
-                |r|Ok((r.get(0)?,r.get(1)?)),
-            ).optional().map_err(error)?;
-            match matched {
-                Some((id, effect)) => (
-                    match effect.as_str() {
-                        "allow" => Some(true),
-                        "deny" => Some(false),
-                        _ => None,
-                    },
-                    "saved rule",
-                    Some(id),
-                ),
-                None => (None, "approval required", None),
-            }
-        };
+        let (decision, source, rule) = evaluate(&db, project, chat, mode, approval)?;
         audit(
             &db,
             project,
@@ -272,6 +269,17 @@ impl PermissionRules {
             serde_json::json!({"sandbox":mode.sandbox,"plan":mode.plan,"inputHash":input_hash(&approval.input)}),
         )?;
         Ok(decision)
+    }
+    /// Whether a rule allows this by now. Leaves no record.
+    pub(crate) fn covers(
+        &self,
+        project: &str,
+        chat: &str,
+        mode: RunPosture,
+        approval: &ToolApproval,
+    ) -> Result<bool> {
+        let (decision, ..) = evaluate(&self.db()?, project, chat, mode, approval)?;
+        Ok(decision == Some(true))
     }
     pub fn record_answer(
         &self,
@@ -292,6 +300,71 @@ impl PermissionRules {
             serde_json::json!({"sandbox":mode.sandbox,"plan":mode.plan,"inputHash":input_hash(&approval.input)}),
         )
     }
+}
+fn stored_effect(effect: &str) -> RuleEffect {
+    match effect {
+        "allow" => RuleEffect::Allow,
+        "deny" => RuleEffect::Deny,
+        _ => RuleEffect::Ask,
+    }
+}
+/// The decision, why, and the rule behind it. An exact rule goes before a
+/// category, and a rule of the chat before one of the project.
+fn evaluate(
+    db: &Connection,
+    project: &str,
+    chat: &str,
+    mode: RunPosture,
+    approval: &ToolApproval,
+) -> Result<(Option<bool>, &'static str, Option<String>)> {
+    if mode.plan {
+        return Ok((Some(false), "plan mode ceiling", None));
+    }
+    if forced(approval) {
+        return Ok((None, "forced prompt", None));
+    }
+    let exact: Option<(String, String)> = db.query_row(
+        "SELECT id,effect FROM permission_rules WHERE project=? AND (chat='' OR chat=?) AND tool=? AND input=? ORDER BY (chat<>'') DESC LIMIT 1",
+        params![project,chat,rule_tool(approval),input_key(&rule_input(approval))],
+        |r|Ok((r.get(0)?,r.get(1)?)),
+    ).optional().map_err(error)?;
+    let settled = match exact {
+        Some((id, effect)) => Some((id, stored_effect(&effect))),
+        None => {
+            let mut statement = db.prepare("SELECT id,chat,input,effect FROM permission_rules WHERE project=? AND (chat='' OR chat=?) AND tool=?").map_err(error)?;
+            let rows = statement
+                .query_map(params![project, chat, GRANT_TOOL], |r| {
+                    let (chat, input): (String, String) = (r.get(1)?, r.get(2)?);
+                    let effect: String = r.get(3)?;
+                    // A category a newer version saved covers nothing here.
+                    let grant = serde_json::from_str(&input).ok();
+                    let id = r.get(0)?;
+                    Ok(grant.map(|grant| grants::GrantRule {
+                        id,
+                        grant,
+                        effect: stored_effect(&effect),
+                        in_chat: !chat.is_empty(),
+                    }))
+                })
+                .map_err(error)?
+                .collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(error)?;
+            let rules: Vec<_> = rows.into_iter().flatten().collect();
+            grants::decide(approval, &rules).map(|rule| (rule.id.clone(), rule.effect))
+        }
+    };
+    Ok(match settled {
+        Some((id, effect)) => (
+            match effect {
+                RuleEffect::Allow => Some(true),
+                RuleEffect::Deny => Some(false),
+                RuleEffect::Ask => None,
+            },
+            "saved rule",
+            Some(id),
+        ),
+        None => (None, "approval required", None),
+    })
 }
 fn approval_payload(input: &serde_json::Value) -> &serde_json::Value {
     if input.get("harness").is_some() && input.get("cwd").is_some() && input.get("input").is_some()
@@ -435,37 +508,9 @@ fn audit(
 }
 /// Persistent grants cannot silence credential, private, or plan-exit prompts.
 pub fn forced(approval: &ToolApproval) -> bool {
-    if approval.force_prompt || declared_escalation(&approval.input) {
-        return true;
-    }
-    let value = format!("{} {}", approval.tool, rule_input(approval)).to_ascii_lowercase();
-    if approval.tool.to_ascii_lowercase().contains("login")
-        || (file_body_fields(approval).is_none() && value.contains("login"))
-    {
-        return true;
-    }
-    [
-        ".env",
-        ".ssh",
-        ".aws",
-        ".gnupg",
-        ".netrc",
-        ".pgpass",
-        "id_ecdsa",
-        "id_dsa",
-        ".p12",
-        ".pfx",
-        "credentials",
-        "private-secret",
-        "exitplanmode",
-        "exit_plan",
-        "id_rsa",
-        "id_ed25519",
-        ".pem",
-        ".key",
-    ]
-    .iter()
-    .any(|needle| value.contains(needle))
+    approval.force_prompt
+        || declared_escalation(&approval.input)
+        || grants::touches_credentials(approval)
 }
 
 impl crate::sessions::SessionsEngine {
@@ -483,6 +528,7 @@ impl crate::sessions::SessionsEngine {
         questions.retain_mut(|question| {
             question.approval_prompt = question.approval.as_ref().map(|approval| ApprovalPrompt {
                 persistent_allowed: false,
+                choices: Vec::new(),
                 action: PermissionAction::from_tool_input(&approval.tool, &approval.input),
                 allow_label: approval.allow_label.clone(),
                 deny_label: approval.deny_label.clone(),
@@ -493,12 +539,12 @@ impl crate::sessions::SessionsEngine {
             let Some((project, cwd, mode)) = &context else {
                 answers.push(zuse_protocol::UserInputAnswer {
                     question_id: question.id.clone(),
-                    labels: vec![approval.deny_label.clone()],
+                    labels: vec![approval.deny_label.clone()], attachments: Vec::new(),
                 });
                 return false;
             };
             let Some(harness) = self.permission_harness(chat, run) else {
-                answers.push(zuse_protocol::UserInputAnswer { question_id: question.id.clone(), labels: vec![approval.deny_label.clone()] });
+                answers.push(zuse_protocol::UserInputAnswer { question_id: question.id.clone(), labels: vec![approval.deny_label.clone()], attachments: Vec::new(), });
                 return false;
             };
             // The host's own preparation step, run exactly as it was given,
@@ -511,32 +557,40 @@ impl crate::sessions::SessionsEngine {
             let routine = self.intern_chat(chat)
                 && crate::interns::autonomy::engine_approves(&harness, *mode, approval);
             let plain = self.intern_chat(chat).then(|| crate::interns::autonomy::plain_question(approval)).flatten();
+            // An agent can still ask with full access: the user said yes to
+            // everything. Only what the agent itself holds back is left.
+            let full_access = mode.sandbox == SandboxLevel::DangerFullAccess
+                && !mode.plan
+                && !approval.force_prompt;
             approval.input = serde_json::json!({"harness":harness,"cwd":cwd,"input":approval.input});
             let source = if preparation {
                 "Runtime preparation"
-            } else {
+            } else if routine {
                 "Intern routine work"
+            } else {
+                "Full access"
             };
             // Approved only once it is on record; otherwise it asks as usual.
-            if (preparation || routine)
+            if (preparation || routine || full_access)
                 && self
                     .permission_rules()
                     .record_engine(project, chat, approval, source)
-                    .inspect_err(|err| tracing::warn!(%err, "Intern approval could not be recorded"))
+                    .inspect_err(|err| tracing::warn!(%err, "Approval could not be recorded"))
                     .is_ok()
             {
                 answers.push(zuse_protocol::UserInputAnswer {
                     question_id: question.id.clone(),
-                    labels: vec![approval.allow_label.clone()],
+                    labels: vec![approval.allow_label.clone()], attachments: Vec::new(),
                 });
                 return false;
             }
             // Provider labels must not impersonate the host's persistence choices.
-            if question.options.iter().any(|label| label == ALLOW_CHAT || label == ALLOW_PROJECT) {
+            if question.options.iter().any(|label| label.starts_with(ALLOW_CHAT) || label.starts_with(ALLOW_PROJECT)) {
                 approval.force_prompt = true;
             }
-            // The native reviewer already declined to decide this escalation.
-            if mode.sandbox.automatic_review() {
+            // What an Intern still asks about is hard to take back, so its
+            // owner decides it every time.
+            if self.intern_chat(chat) {
                 approval.force_prompt = true;
             }
             // Persist through this host, using one-time choices on the provider wire.
@@ -553,7 +607,7 @@ impl crate::sessions::SessionsEngine {
                             approval.allow_label.clone()
                         } else {
                             approval.deny_label.clone()
-                        }],
+                        }], attachments: Vec::new(),
                     });
                     false
                 }
@@ -566,11 +620,19 @@ impl crate::sessions::SessionsEngine {
                         && question.options.contains(&approval.allow_label)
                         && question.options.contains(&approval.deny_label)
                     {
-                        question
-                            .options
-                            .extend([ALLOW_CHAT.into(), ALLOW_PROJECT.into()]);
+                        let choices: Vec<_> = grants::choices(approval)
+                            .into_iter()
+                            .map(|(choice, _)| choice)
+                            .chain([GrantChoice::exact()])
+                            .collect();
+                        for choice in &choices {
+                            question
+                                .options
+                                .extend([choice.chat_label.clone(), choice.project_label.clone()]);
+                        }
                         if let Some(prompt) = question.approval_prompt.as_mut() {
                             prompt.persistent_allowed = true;
+                            prompt.choices = choices;
                         }
                     }
                     true
@@ -581,7 +643,7 @@ impl crate::sessions::SessionsEngine {
                     self.permission_failure(chat,run,"Could not read or audit approval rules. The action was declined. Open Saved permission rules to retry.");
                     answers.push(zuse_protocol::UserInputAnswer {
                         question_id: question.id.clone(),
-                        labels: vec![approval.deny_label.clone()],
+                        labels: vec![approval.deny_label.clone()], attachments: Vec::new(),
                     });
                     false
                 }
@@ -597,6 +659,7 @@ impl crate::sessions::SessionsEngine {
         answers: Vec<zuse_protocol::UserInputAnswer>,
     ) -> Vec<zuse_protocol::UserInputAnswer> {
         let mut normalized = Vec::with_capacity(questions.len());
+        let mut saved_for = None;
         for question in questions {
             let Some(approval) = &question.approval else {
                 normalized.extend(
@@ -625,11 +688,14 @@ impl crate::sessions::SessionsEngine {
                         allowed = false;
                     } else if question.options.contains(label)
                         && !forced(approval)
-                        && (label == ALLOW_CHAT || label == ALLOW_PROJECT)
+                        && let Some(saved) =
+                            self.save_lasting_answer(&project, chat, approval, label)
                     {
-                        let scope = (label == ALLOW_CHAT).then_some(chat);
-                        match self.permission_rules().save(&project, scope, approval) {
-                            Ok(()) => allowed = true,
+                        match saved {
+                            Ok(()) => {
+                                allowed = true;
+                                saved_for = Some(project.clone());
+                            }
                             Err(err) => {
                                 tracing::error!(%err, "Could not save approval rule; declining action");
                                 self.permission_failure(chat, run,
@@ -661,298 +727,40 @@ impl crate::sessions::SessionsEngine {
                 } else {
                     approval.deny_label.clone()
                 }],
+                attachments: Vec::new(),
             });
         }
+        if let Some(project) = saved_for {
+            self.answer_covered_prompts(Covered::In(&project));
+        }
         normalized
+    }
+
+    /// Save what a lasting answer covers. None when `label` is no such answer.
+    fn save_lasting_answer(
+        &self,
+        project: &str,
+        chat: &str,
+        approval: &ToolApproval,
+        label: &str,
+    ) -> Option<Result<()>> {
+        let rules = self.permission_rules();
+        let scope = |choice: &GrantChoice| {
+            if label == choice.chat_label {
+                Some(Some(chat))
+            } else {
+                (label == choice.project_label).then_some(None)
+            }
+        };
+        if let Some(scope) = scope(&GrantChoice::exact()) {
+            return Some(rules.save(project, scope, approval));
+        }
+        grants::choices(approval)
+            .into_iter()
+            .find_map(|(choice, grants)| Some((scope(&choice)?, grants)))
+            .map(|(scope, grants)| rules.save_grants(project, scope, approval, &grants))
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    fn approval() -> ToolApproval {
-        ToolApproval::new(
-            "test:bash",
-            serde_json::json!({"cwd":"/project","command":"cargo test"}),
-            "Yes",
-            "No",
-        )
-    }
-    fn store() -> (tempfile::TempDir, PermissionRules) {
-        let dir = tempfile::tempdir().unwrap();
-        let rules = PermissionRules::new(dir.path().join("rules.sqlite"));
-        (dir, rules)
-    }
-    #[test]
-    fn file_grants_bind_paths_across_edits_without_persisting_contents() {
-        let (_dir, rules) = store();
-        let first = ToolApproval::new(
-            "claude:Write",
-            serde_json::json!({"harness":"claude-code", "cwd":"/project", "input":{"file_path":"src/login.rs", "content":"login credentials implementation"}}),
-            "Yes",
-            "No",
-        );
-        rules.save("p", None, &first).unwrap();
-        let mut next = first.clone();
-        next.input["input"]["content"] = serde_json::json!("different implementation");
-        assert_eq!(
-            rules
-                .decide("p", "c", SandboxLevel::WorkspaceWrite, &next)
-                .unwrap(),
-            Some(true)
-        );
-        assert_eq!(
-            rules.decide("p", "c", RunPosture::PLAN, &next).unwrap(),
-            Some(false)
-        );
-        let snapshot = rules.snapshot("p", "c").unwrap();
-        assert_eq!(snapshot.rules[0].tool, "claude:file-write");
-        assert!(snapshot.rules[0].input["input"].get("content").is_none());
-        next.tool = "claude:Edit".into();
-        next.input["input"] = serde_json::json!({"file_path":"src/login.rs", "old_string":"old", "new_string":"new", "replace_all":false});
-        assert_eq!(
-            rules
-                .decide("p", "c", SandboxLevel::WorkspaceWrite, &next)
-                .unwrap(),
-            Some(true)
-        );
-        next.input["input"]["file_path"] = serde_json::json!("src/other.rs");
-        assert_eq!(
-            rules
-                .decide("p", "c", SandboxLevel::WorkspaceWrite, &next)
-                .unwrap(),
-            None
-        );
-        next.input["input"]["file_path"] = serde_json::json!(".env");
-        assert!(rules.save("p", None, &next).is_err());
-    }
-    #[test]
-    fn command_grants_ignore_display_hints_and_keep_execution_context() {
-        let (_dir, rules) = store();
-        let first = ToolApproval::new(
-            "claude:Bash",
-            serde_json::json!({"command":"cargo test", "cwd":"/project", "description":"Run tests", "timeout":1000}),
-            "Yes",
-            "No",
-        );
-        rules.save("p", None, &first).unwrap();
-        let mut next = first.clone();
-        next.input["description"] = serde_json::json!("Verify tests");
-        next.input["timeout"] = serde_json::json!(5000);
-        assert_eq!(
-            rules
-                .decide("p", "c", SandboxLevel::WorkspaceWrite, &next)
-                .unwrap(),
-            Some(true)
-        );
-        next.input["cwd"] = serde_json::json!("/other");
-        assert_eq!(
-            rules
-                .decide("p", "c", SandboxLevel::WorkspaceWrite, &next)
-                .unwrap(),
-            None
-        );
-        next.input["cwd"] = serde_json::json!("/project");
-        next.input["run_in_background"] = serde_json::json!(true);
-        assert_eq!(
-            rules
-                .decide("p", "c", SandboxLevel::WorkspaceWrite, &next)
-                .unwrap(),
-            None
-        );
-    }
-    #[test]
-    fn declared_escalations_and_mode_switches_cannot_be_saved() {
-        let (_dir, rules) = store();
-        for input in [
-            serde_json::json!({"command":"cargo test", "dangerouslyDisableSandbox":true}),
-            serde_json::json!({"kind":"switch_mode", "rawInput":{"mode":"full-access"}}),
-        ] {
-            let approval = ToolApproval::new("test:tool", input, "Yes", "No");
-            assert!(rules.save("p", None, &approval).is_err());
-            assert_eq!(
-                rules
-                    .decide("p", "c", SandboxLevel::WorkspaceWrite, &approval)
-                    .unwrap(),
-                None
-            );
-            assert_eq!(
-                rules.decide("p", "c", RunPosture::PLAN, &approval).unwrap(),
-                Some(false)
-            );
-        }
-    }
-
-    #[test]
-    fn exact_matching_never_treats_commands_as_prefixes_or_patterns() {
-        let (_dir, rules) = store();
-        let a = approval();
-        rules.save("p", None, &a).unwrap();
-        assert_eq!(
-            rules
-                .decide("p", "c", SandboxLevel::WorkspaceWrite, &a)
-                .unwrap(),
-            Some(true)
-        );
-        for input in [
-            serde_json::json!({"cwd":"/project","command":"cargo test && destructive"}),
-            serde_json::json!({"cwd":"/elsewhere","command":"cargo test"}),
-            serde_json::json!({"cwd":"/project","command":"cargo *"}),
-        ] {
-            let mut other = a.clone();
-            other.input = input;
-            assert_eq!(
-                rules
-                    .decide("p", "c", SandboxLevel::WorkspaceWrite, &other)
-                    .unwrap(),
-                None
-            );
-        }
-        let mut other = a;
-        other.tool = "other:bash".into();
-        assert_eq!(
-            rules
-                .decide("p", "c", SandboxLevel::WorkspaceWrite, &other)
-                .unwrap(),
-            None
-        );
-    }
-    #[test]
-    fn scopes_are_isolated_and_chat_overrides_project() {
-        let (_dir, rules) = store();
-        let a = approval();
-        rules.save("p", None, &a).unwrap();
-        rules.save("p", Some("c"), &a).unwrap();
-        let chat = rules
-            .snapshot("p", "c")
-            .unwrap()
-            .rules
-            .into_iter()
-            .find(|r| r.chat_id.is_some())
-            .unwrap();
-        for (effect, expected) in [
-            (RuleEffect::Deny, Some(false)),
-            (RuleEffect::Ask, None),
-            (RuleEffect::Allow, Some(true)),
-        ] {
-            rules.edit("p", "c", &chat.id, effect, true).unwrap();
-            assert_eq!(
-                rules
-                    .decide("p", "c", SandboxLevel::WorkspaceWrite, &a)
-                    .unwrap(),
-                expected
-            );
-            assert_eq!(
-                rules
-                    .decide("p", "other", SandboxLevel::WorkspaceWrite, &a)
-                    .unwrap(),
-                Some(true)
-            );
-            assert_eq!(
-                rules
-                    .decide("other", "c", SandboxLevel::WorkspaceWrite, &a)
-                    .unwrap(),
-                None
-            );
-        }
-        rules.remove("p", "c", &chat.id).unwrap();
-        assert_eq!(
-            rules
-                .decide("p", "c", SandboxLevel::WorkspaceWrite, &a)
-                .unwrap(),
-            Some(true)
-        );
-    }
-    #[test]
-    fn plan_mode_ceiling_beats_every_grant() {
-        let (_dir, rules) = store();
-        let a = approval();
-        rules.save("p", None, &a).unwrap();
-        rules.save("p", Some("c"), &a).unwrap();
-        assert_eq!(
-            rules.decide("p", "c", RunPosture::PLAN, &a).unwrap(),
-            Some(false)
-        );
-        assert_eq!(
-            rules.snapshot("p", "c").unwrap().activity[0].source,
-            "plan mode ceiling"
-        );
-    }
-    #[test]
-    fn forced_and_sensitive_prompts_cannot_be_saved_or_silenced() {
-        let (_dir, rules) = store();
-        let mut a = approval();
-        rules.save("p", None, &a).unwrap();
-        a.force_prompt = true;
-        assert_eq!(
-            rules
-                .decide("p", "c", SandboxLevel::WorkspaceWrite, &a)
-                .unwrap(),
-            None
-        );
-        assert!(rules.save("p", None, &a).is_err());
-        a.force_prompt = false;
-        a.input = serde_json::json!({"path":"/project/.env.local"});
-        assert!(rules.save("p", Some("c"), &a).is_err());
-        assert_eq!(
-            rules.decide("p", "c", RunPosture::PLAN, &a).unwrap(),
-            Some(false)
-        );
-    }
-    #[test]
-    fn foreign_project_and_chat_cannot_edit_or_remove_rules() {
-        let (_dir, rules) = store();
-        rules.save("p", Some("c"), &approval()).unwrap();
-        let id = rules.snapshot("p", "c").unwrap().rules[0].id.clone();
-        assert!(rules.remove("other", "c", &id).is_err());
-        assert!(rules.remove("p", "other", &id).is_err());
-        assert!(
-            rules
-                .edit("p", "other", &id, RuleEffect::Allow, false)
-                .is_err()
-        );
-        assert_eq!(rules.snapshot("p", "c").unwrap().rules.len(), 1);
-    }
-    #[test]
-    fn native_automatic_review_escalations_still_ask() {
-        let (_dir, rules) = store();
-        rules.save("p", None, &approval()).unwrap();
-        assert_eq!(
-            rules
-                .decide("p", "c", SandboxLevel::Auto, &approval())
-                .unwrap(),
-            None
-        );
-        assert_eq!(
-            rules.snapshot("p", "c").unwrap().activity[0].source,
-            "native reviewer escalation"
-        );
-    }
-    #[test]
-    fn unauditable_decisions_fail_closed_and_mutations_roll_back() {
-        let dir = tempfile::tempdir().unwrap();
-        let rules = PermissionRules::new(dir.path().join("rules.sqlite"));
-        let approval = ToolApproval::new(
-            "test:exec",
-            serde_json::json!({"command":"cargo test"}),
-            "Yes",
-            "No",
-        );
-        rules.save("p", None, &approval).unwrap();
-        let id = rules.snapshot("p", "c").unwrap().rules[0].id.clone();
-        rules.db().unwrap().execute_batch("CREATE TRIGGER fail_audit BEFORE INSERT ON permission_audit BEGIN SELECT RAISE(ABORT,'audit unavailable'); END;").unwrap();
-        assert!(
-            rules
-                .decide("p", "c", SandboxLevel::WorkspaceWrite, &approval)
-                .is_err()
-        );
-        assert!(rules.edit("p", "c", &id, RuleEffect::Deny, false).is_err());
-        assert!(rules.remove("p", "c", &id).is_err());
-        let mut other = approval.clone();
-        other.input = serde_json::json!({"command":"cargo check"});
-        assert!(rules.save("p", None, &other).is_err());
-        let snapshot = rules.snapshot("p", "c").unwrap();
-        assert_eq!(snapshot.rules.len(), 1);
-        assert_eq!(snapshot.rules[0].effect, RuleEffect::Allow);
-    }
-}
+mod tests;

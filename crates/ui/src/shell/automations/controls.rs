@@ -277,7 +277,7 @@ pub(super) fn field_error(theme: &Theme, message: impl Into<SharedString>) -> gp
     div()
         .text_size(xxs())
         .text_color(theme.danger)
-        .child(message.into())
+        .child(SensitiveText::new(message))
 }
 
 /// `TriggerIcon`: Hugeicons glyphs; GitHub and Slack use their brand marks.

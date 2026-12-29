@@ -14,6 +14,7 @@ import { deleteAttachments, loadAttachments, pruneAttachments, saveAttachment, t
 import { attachmentOnlyText, withAttachments } from "./attachmentNote";
 import { cloudTarget, openCloud } from "./cloudCatalog";
 import { filesBack, rowRevision, runSelection, sendIntent, steersInto } from "./cloudSend";
+import { slotChat } from "./questionFiles";
 import { act, conversation, fileKey, queuedMessages, remove, sendCloudMessage, startMessages, STOP_ANSWER_MS, stopTurn, type Row } from "./messages";
 import { typedText } from "@/features/interns/messages";
 import { contentOf, queuePlace, referenceOf } from "./messages/contract";
@@ -70,6 +71,10 @@ async function upload(file: File, uploadId: string, targetDeviceId?: string | nu
   return result.path;
 }
 
+/** Paths of staged files on the chat's computer. A file already there is named; the others are uploaded to it. */
+export const placeFiles = (files: Attachment[], deviceId: string) =>
+  Promise.all(files.map(f => (isLocal(deviceId) && f.path && f.path !== AWAITING_CHAT ? f.path : upload(f.file, uuid().replace(/-/g, ""), deviceId))));
+
 /** Stage files from the picker, a paste or a drop. Bytes land on the connected engine right away. */
 export function stageFiles(files: File[], key = draftKey()) {
   // Each new file is a good time to drop the stored files that have expired.
@@ -117,7 +122,7 @@ async function restoreStaged() {
   await pruneAttachments();
   for (const record of await loadAttachments()) {
     // The chat was deleted while this page was closed.
-    if (record.key && !state.chats[record.key]) { void deleteAttachments(record.key); continue; }
+    if (record.key && !state.chats[slotChat(record.key)]) { void deleteAttachments(record.key); continue; }
     if (attachmentsFor(record.key).some((a) => a.id === record.id)) continue;
     stageFile(new File([record.file], record.name, { type: record.mime }), record.key, record, await onEngine(record));
   }
@@ -270,7 +275,7 @@ async function queueMessage(key: string, draft: Draft, steer: boolean) {
   clearFailure();
   setComposer(draft => { draft["sending"] = true; });
   try {
-    const paths = isLocal(chat.deviceId) ? files.map((f) => f.path!) : await Promise.all(files.map((f) => upload(f.file, uuid().replace(/-/g, ""), chat.deviceId)));
+    const paths = await placeFiles(files, chat.deviceId);
     const body = canonicalText(draft);
     const text = body.trim() ? body : attachmentOnlyText(paths);
     const reply = await rpc.call<{ id?: string }>(M.QUEUE_MESSAGE, chatRequest(chat.id, { text, attachments: paths, holdForTurnEnd: true }));
@@ -401,7 +406,7 @@ createRoot(() => {
     if (here) for (const row of attachmentsFor("").filter(row => row.path === AWAITING_CHAT)) { updateAttachment("", row.id, { path: undefined }); startStageUpload("", row); }
   });
   // A chat deleted elsewhere takes its staged files with it. The open chat is handled below: it hands its files on.
-  createEffect(() => (state.workspaceSynced ? Object.keys(composer.attachments).filter((key) => key && !state.chats[key] && key !== view.selectedChatId) : []), (gone) => {
+  createEffect(() => (state.workspaceSynced ? Object.keys(composer.attachments).filter((key) => slotChat(key) && !state.chats[slotChat(key)] && slotChat(key) !== view.selectedChatId) : []), (gone) => {
     for (const key of gone) for (const row of attachmentsFor(key)) removeAttachment(key, row.id);
   });
   // The open chat was deleted elsewhere and core moved to the new-chat canvas: carry its draft along.

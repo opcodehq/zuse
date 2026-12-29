@@ -1472,6 +1472,31 @@ native-hide_sensitive_text_detail = 在分享或錄製螢幕時遮住金鑰、�
 # Context: tooltip of the button in the window's corner while that switch is on. It turns the switch off.
 native-show_sensitive_text = 顯示敏感文字
 
+# Context: in the middle of a window that is covered as a whole while that switch is on, above the button that turns the switch off.
+native-window_covered = 隱藏敏感文字期間，此視窗會被遮住。
+
+native-compact_idle_group = 長聊天
+
+native-compact_idle = 壓縮較長的 Claude 聊天
+
+native-compact_idle_detail = 隔一段時間後，Claude 需要重新讀取長聊天，速度慢，也會用掉更多方案額度。壓縮會以摘要取代聊天內容，這也會用掉一些方案額度。
+
+native-compact_idle_on_return = 返回時
+
+native-compact_idle_before_expiry = 快取過期前
+
+native-compact_idle_never = 永不
+
+native-compact_idle_on_return_detail = 當 Claude 不再快取該聊天時，訊息框中會出現「壓縮」按鈕。
+
+native-compact_idle_before_expiry_detail = Zuse 會在快取即將過期時壓縮閒置的聊天。使用訂閱時約為最後一輪後一小時，使用 API 金鑰時為五分鐘。
+
+native-compact_offer = 壓縮
+
+native-compact_confirm = 壓縮此聊天？
+
+native-compact_confirm_detail = Claude 已不再快取它，下一則訊息會重新讀取全部內容。壓縮後 Claude 只保留摘要，並會使用一些方案額度。你的訊息仍會留在這裡。
+
 native-keep_awake_group = 睡眠
 
 native-keep_awake = 讓這台電腦保持喚醒
@@ -1499,27 +1524,14 @@ native-keep_awake_no_login_session = 此處無法使用。Linux 只在登入工�
 
 native-keep_awake_unsupported = 此處無法使用。這台電腦的系統不提供此功能。
 
-native-compact_idle_group = 長聊天
+# Context: Approval card, a short button next to "Allow once": allow it for the whole chat.
+native-permission_this_chat = 此聊天
 
-native-compact_idle = 壓縮較長的 Claude 聊天
+# Context: Approval card, a short button next to "Allow once": allow it in the whole project from now on.
+native-permission_always = 一律允許
 
-native-compact_idle_detail = 隔一段時間後，Claude 需要重新讀取長聊天，速度慢，也會用掉更多方案額度。壓縮會以摘要取代聊天內容，這也會用掉一些方案額度。
-
-native-compact_idle_on_return = 返回時
-
-native-compact_idle_before_expiry = 快取過期前
-
-native-compact_idle_never = 永不
-
-native-compact_idle_on_return_detail = 當 Claude 不再快取該聊天時，訊息框中會出現「壓縮」按鈕。
-
-native-compact_idle_before_expiry_detail = Zuse 會在快取即將過期時壓縮閒置的聊天。使用訂閱時約為最後一輪後一小時，使用 API 金鑰時為五分鐘。
-
-native-compact_offer = 壓縮
-
-native-compact_confirm = 壓縮此聊天？
-
-native-compact_confirm_detail = Claude 已不再快取它，下一則訊息會重新讀取全部內容。壓縮後 Claude 只保留摘要，並會使用一些方案額度。你的訊息仍會留在這裡。
+# Context: Approval card, tooltip of the picker; quotes the two buttons.
+native-permission_scope_tip = 「此聊天」和「一律允許」的範圍
 
 # Context: Chat, an MCP server's view: button that agrees to what an MCP server's view asks.
 native-mcp_app_allow = 允許
@@ -1568,3 +1580,69 @@ native-mcp_app_failed_result = 無法顯示此檢視。以下是工具的結果�
 
 # Context: Chat, an MCP server's view: button that loads the view again.
 native-mcp_app_retry = 重試
+# Context: Shown on an agent's question when its answer could not leave: the chat's computer is not connected. The answer is kept.
+native-question_not_connected = 未連線，你的回答未傳送。
+
+# Context: Prompt links. Notice: an opened prompt link carries no text.
+native-prompt_link_no_prompt = 該連結中沒有提示詞。
+
+# Context: Prompt links. Notice: an opened prompt link's text is over the limit.
+native-prompt_link_too_long = 該連結的提示詞超過 8,000 個字元。
+
+# Context: Prompt links. Notice: every character of an opened prompt link was invisible.
+native-prompt_link_only_hidden = 該連結的提示詞沒有可見文字。
+
+# Context: Prompt links. Notice: an opened prompt link's repository isn't an address.
+native-prompt_link_bad_repository = 無法讀取該連結中的儲存庫。
+
+# Context: Prompt links. Notice: the new chat for a prompt link couldn't open.
+native-prompt_link_no_chat = 無法為該連結開啟新聊天。
+
+# Context: Prompt links. Button on a message you sent: copies a link that opens Zuse with this message written.
+native-prompt_link_copy = 複製提示詞連結
+
+# Context: Prompt links. Notice after copying a prompt link.
+native-prompt_link_copied = 已複製提示詞連結
+
+# Context: Prompt links. Notice after copying a prompt link of a message that also has attachments.
+native-prompt_link_copied_text = 已複製連結，不含附件和備註
+
+# Context: Prompt links. Notice: the text can't be a prompt link.
+native-prompt_link_copy_too_long = 超過 8,000 個字元，無法放入連結。
+
+# Context: Prompt links. Notice: nothing visible to put in a prompt link.
+native-prompt_link_copy_empty = 沒有可放入連結的文字。
+
+# Context: Prompt links. Dialog title: a prompt from a link, shown before it becomes a draft.
+native-prompt_link_review_title = 請先查看此提示詞
+
+# Context: Prompt links. Dialog text under "Check this prompt first".
+native-prompt_link_review_body = 它來自一個連結。在你傳送之前，不會傳送任何內容。
+
+# Context: Prompt links. Dialog title: a prompt link opened while the new chat already has a draft.
+native-prompt_link_draft_title = 你有一份未傳送的草稿
+
+# Context: Prompt links. Dialog text under "You have an unsent draft".
+native-prompt_link_draft_body = 將此連結的提示詞加在下方，或取代其文字。
+
+# Context: Prompt links. Dialog warning. $count (number): characters removed from the prompt.
+native-prompt_link_hidden_plural =
+    { $count ->
+        [one] 已移除 1 個不可見字元。
+       *[other] 已移除 { $count } 個不可見字元。
+    }
+
+# Context: Prompt links. Dialog warning: the prompt has long web addresses.
+native-prompt_link_addresses = 訊息框會縮短網址。這裡顯示完整網址。
+
+# Context: Prompt links. Dialog button: put the prompt below the draft.
+native-prompt_link_add = 加入草稿
+
+# Context: Prompt links. Dialog button: put the prompt in place of the draft's text.
+native-prompt_link_replace = 取代文字
+
+# Context: Prompt links. Dialog button: write the prompt into a new chat.
+native-prompt_link_use = 使用提示詞
+
+# Context: Prompt links. Notice. $name (text): the agent or model a prompt link asked for.
+native-prompt_link_unavailable = { $name } 無法使用，使用預設設定

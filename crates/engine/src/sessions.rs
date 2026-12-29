@@ -37,7 +37,7 @@ use zuse_doc::{
 };
 use zuse_protocol::{
     AgentEvent, DoneStatus, HarnessId, RunRequest, Session, SessionStatus, ToolCall,
-    UserInputAnswer, UserInputQuestion,
+    UserInputAnswer, UserInputQuestion, answer_files,
 };
 use zuse_providers::{CancellationToken, Harness, RunControls, SteerMessage, TurnControl};
 
@@ -81,12 +81,14 @@ type PendingInputs = Arc<Mutex<HashMap<String, PendingInput>>>;
 /// Added to a question asked again because its answer said nothing.
 const ANSWER_WAS_EMPTY: &str = "Your answer arrived empty. Type your answer, or update Zuse.";
 
-/// Whether `answers` hold neither text nor an option, as released apps send
+/// Whether `answers` hold neither text, an option nor a file, as released apps send
 /// for a clicked option. An agent given that ends its run on it. No answers
 /// at all is something else: the card was dismissed.
 pub(crate) fn says_nothing(answers: &[UserInputAnswer]) -> bool {
     let mut labels = answers.iter().flat_map(|answer| &answer.labels);
-    !answers.is_empty() && labels.all(|label| label.trim().is_empty())
+    !answers.is_empty()
+        && labels.all(|label| label.trim().is_empty())
+        && answers.iter().all(|answer| answer.attachments.is_empty())
 }
 
 /// One request waiting for the user's answer.
@@ -97,6 +99,15 @@ struct PendingInput {
     /// secret the broker in this process's memory.
     plain: bool,
     questions: Vec<UserInputQuestion>,
+}
+
+/// Which waiting approvals [`SessionsEngine::answer_covered_prompts`] looks at.
+#[derive(Clone, Copy)]
+pub(crate) enum Covered<'a> {
+    /// All of a project, where a rule was just saved.
+    In(&'a str),
+    /// One that just started to wait.
+    Request(&'a str),
 }
 
 impl PendingInput {
@@ -115,6 +126,7 @@ impl PendingInput {
         }
     }
     fn send(self, answers: Vec<UserInputAnswer>) -> Result<(), Vec<UserInputAnswer>> {
+        let answers = answer_files::for_agent(&self.questions, &answers);
         self.resolver.send(answers)
     }
     /// A person sent a message instead of an answer: the agent goes on and
@@ -500,6 +512,7 @@ struct CompletedTurn {
 
 struct Inner {
     analytics: OnceLock<zuse_analytics::Analytics>,
+    telemetry: OnceLock<crate::telemetry::Telemetry>,
     secret_namespace: String,
     preparation: Mutex<(u64, bool)>,
     managed_recovery: std::sync::atomic::AtomicBool,
@@ -682,6 +695,18 @@ fn redact_permission_display(
                 *summary = filter.mask(summary);
             }
         }
+        // An answer has to match its option word for word, so a choice that
+        // names a secret is dropped, not masked.
+        let options = &mut question.options;
+        prompt.choices.retain(|choice| {
+            let shown = filter.mask(&choice.label) == choice.label;
+            if !shown {
+                options.retain(|option| {
+                    option != &choice.chat_label && option != &choice.project_label
+                });
+            }
+            shown
+        });
     }
 }
 
@@ -691,6 +716,13 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// Text a feature wants in front of a chat's next prompt, taken when read.
 pub(crate) type PromptContext = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+
+/// The process of a chat's live agent.
+pub(crate) struct AgentProcess {
+    pub chat: String,
+    pub pid: u32,
+    pub harness: HarnessId,
+}
 
 #[derive(Clone)]
 pub struct SessionsEngine {
@@ -702,12 +734,31 @@ impl SessionsEngine {
         let _ = self.inner.analytics.set(analytics);
     }
 
-    /// Live runtimes whose agent process is known: `(chat id, agent pid)`.
-    pub(crate) fn agent_processes(&self) -> Vec<(String, u32)> {
+    pub(crate) fn set_telemetry(&self, telemetry: crate::telemetry::Telemetry) {
+        let _ = self.inner.telemetry.set(telemetry);
+    }
+
+    /// Live runtimes whose agent process is known.
+    pub(crate) fn agent_processes(&self) -> Vec<AgentProcess> {
         lock(&self.inner.runs)
             .iter()
-            .filter_map(|(chat, handle)| Some((chat.clone(), handle.turn.agent_pid()?)))
+            .filter_map(|(chat, handle)| {
+                Some(AgentProcess {
+                    chat: chat.clone(),
+                    pid: handle.turn.agent_pid()?,
+                    harness: handle.runtime_config.harness_id,
+                })
+            })
             .collect()
+    }
+
+    /// The runs that failed since `since`, the newest first.
+    pub(crate) fn failures(
+        &self,
+        since: chrono::DateTime<chrono::Utc>,
+        most: usize,
+    ) -> Result<Vec<crate::run_journal::Failure>, EngineError> {
+        Ok(self.inner.journal.failures(since, most)?)
     }
 
     /// Put an error notice into the chat's live run, shown in its transcript.
@@ -745,6 +796,20 @@ impl SessionsEngine {
     pub(crate) fn permission_rules_path(&self) -> std::path::PathBuf {
         self.inner.journal.permission_rules_path()
     }
+    /// The access of the turn `chat` runs, which its saved setting need not
+    /// match: an automation brings its own. Plan mode counts as asking. None
+    /// when nothing runs.
+    pub(crate) fn running_access(&self, chat: &str) -> Option<zuse_protocol::SandboxLevel> {
+        lock(&self.inner.runs).get(chat).map(|run| {
+            let request = &run.runtime_config.request;
+            if request.plan {
+                zuse_protocol::SandboxLevel::WorkspaceWrite
+            } else {
+                request.sandbox
+            }
+        })
+    }
+
     pub(crate) fn permission_context(
         &self,
         chat: &str,
@@ -801,6 +866,7 @@ impl SessionsEngine {
         Self {
             inner: Arc::new(Inner {
                 analytics: OnceLock::new(),
+                telemetry: OnceLock::new(),
                 secret_namespace: new_id(),
                 preparation: Mutex::new((0, true)),
                 managed_recovery: std::sync::atomic::AtomicBool::new(false),
@@ -2269,6 +2335,10 @@ impl SessionsEngine {
                 )
                 .map_err(|error| EngineError::Other(error.to_string()))?;
         }
+        // Full access is one setting. Whoever built this request (a queue, an
+        // automation, another chat) may not have carried the flag along, and
+        // the agent would then ask for everything.
+        request.auto_approve = request.sandbox == zuse_protocol::SandboxLevel::DangerFullAccess;
         if let Some(stamp) = self.inner.request_stamp.get() {
             stamp(chat_id, harness_id, &mut request);
         }
@@ -2628,6 +2698,9 @@ impl SessionsEngine {
                     request_id: request_id.clone(),
                     questions: questions.clone(),
                 });
+                // A rule saved since this was decided looked only at what was
+                // waiting then.
+                permission_engine.answer_covered_prompts(Covered::Request(&request_id));
                 let pending = pending.clone();
                 let engine_tx = engine_tx.clone();
                 // Weak: a question carried across a shutdown is never
@@ -3623,6 +3696,7 @@ impl SessionsEngine {
         let Some(resolver) = lock(&pending).remove(request_id) else {
             return Ok(false);
         };
+        let answers = answer_files::accepted(&resolver.questions, answers);
         // Said before the resolver acts: it may ask the same again.
         let _ = engine_tx.send(AgentEvent::InputResolved {
             request_id: request_id.to_string(),
@@ -3630,6 +3704,51 @@ impl SessionsEngine {
         });
         let _ = resolver.send(answers);
         Ok(true)
+    }
+
+    /// Answer the approvals that wait on something a saved rule covers.
+    pub(crate) fn answer_covered_prompts(&self, which: Covered<'_>) {
+        let waiting: Vec<_> = lock(&self.inner.runs)
+            .iter()
+            .flat_map(|(chat, run)| {
+                lock(&run.pending_inputs)
+                    .iter()
+                    .filter(|(id, input)| {
+                        !input.questions.is_empty()
+                            && input.questions.iter().all(|q| q.approval.is_some())
+                            && !matches!(which, Covered::Request(only) if only != id.as_str())
+                    })
+                    .map(|(id, input)| (chat.clone(), id.clone(), input.questions.clone()))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let rules = self.permission_rules();
+        for (chat, request_id, questions) in waiting {
+            let Some((owner, _, mode)) = self.permission_context(&chat, None) else {
+                continue;
+            };
+            let covered = !matches!(which, Covered::In(project) if project != owner)
+                && questions
+                    .iter()
+                    .filter_map(|q| q.approval.as_ref())
+                    .all(|approval| rules.covers(&owner, &chat, mode, approval).unwrap_or(false));
+            if !covered {
+                continue;
+            }
+            let answers = questions
+                .iter()
+                .filter_map(|question| {
+                    Some(UserInputAnswer {
+                        question_id: question.id.clone(),
+                        labels: vec![question.approval.as_ref()?.allow_label.clone()],
+                        attachments: Vec::new(),
+                    })
+                })
+                .collect();
+            if let Err(err) = self.respond_input(&chat, &request_id, answers) {
+                tracing::warn!(%chat, error = %err, "covered approval could not be answered");
+            }
+        }
     }
 
     /// Close the questions a run waits on, for a message a person sent into it
@@ -3817,7 +3936,7 @@ impl SessionsEngine {
                 let request = checkpoint
                     .map(|checkpoint| checkpoint.request)
                     .or_else(|| sessions.last_request(&chat_id))
-                    .or_else(|| host.continuation_request_from_chat_row(&chat_id, &prompt_text))
+                    .or_else(|| host.request_from_chat_row(&chat_id, &prompt_text))
                     // Last resort: the journal's own cwd (zuse's draft config)
                     // — a crash can predate the debounced workspace-row write.
                     .or_else(|| {
@@ -4332,6 +4451,43 @@ impl Inner {
         lock(&self.turns).get(chat).map_or_else(Vec::new, |turn| {
             turn.earlier.iter().map(|(id, _)| id.clone()).collect()
         })
+    }
+    /// Watches a turn for the user's own collector. `message` is the one that
+    /// asked for it, when it is that message's first try.
+    fn measure_turn(
+        &self,
+        doc: &crate::doc_host::DocWriter,
+        chat: &str,
+        harness: HarnessId,
+        request: &RunRequest,
+        message: Option<&str>,
+        nested: bool,
+    ) -> zuse_telemetry::Turn {
+        let Some(telemetry) = self.telemetry.get() else {
+            return Default::default();
+        };
+        telemetry.turn(
+            doc,
+            message,
+            zuse_telemetry::Started {
+                chat,
+                harness,
+                model: request.model.as_deref(),
+                queued: None,
+                nested,
+            },
+        )
+    }
+    fn turn_measured(
+        &self,
+        mut turn: zuse_telemetry::Turn,
+        status: DoneStatus,
+        error: Option<&str>,
+    ) {
+        turn.finish(status, error);
+        if let Some(telemetry) = self.telemetry.get() {
+            telemetry.turn_ended();
+        }
     }
     /// Report where the turn stands for each of its messages: `message`, its
     /// current one, and those it joined.
@@ -6133,6 +6289,20 @@ async fn drive_run(
     if analytics_turn_open && let Some(analytics) = inner.analytics.get() {
         analytics.capture("turn started", analytics_turn.dimensions());
     }
+    // A turn that starts over is not one that waited.
+    let waited = !resume_state.startup_retry && !lock(&inner.continuing_turns).contains(&chat_id);
+    let mut measured = if resume_state.idle {
+        zuse_telemetry::Turn::default()
+    } else {
+        inner.measure_turn(
+            &doc,
+            &chat_id,
+            harness_id,
+            &request,
+            waited.then_some(resume_state.user_message_id.as_str()),
+            analytics_subagent,
+        )
+    };
     let mut usage_blocked = false;
     let mut usage_resets_at: Option<i64> = None;
     let mut usage_reset_unknown = false;
@@ -7065,6 +7235,7 @@ async fn drive_run(
         {
             if analytics_turn_open {
                 analytics_turn.observe(&event);
+                measured.observe(&event);
             }
             inner.publish(&chat_id, &event);
             last_subagent_activity = Some(tokio::time::Instant::now());
@@ -7642,6 +7813,7 @@ async fn drive_run(
                 resume_injected = resume_state.resume_injected,
                 "run died before session start; retrying once"
             );
+            measured.finish(DoneStatus::Errored, None);
             let retry = Unread {
                 harness: harness_id,
                 steer: RoutedSteer {
@@ -8077,8 +8249,9 @@ async fn drive_run(
             && !matches!(&event, AgentEvent::Done { .. })
         {
             analytics_turn_open = true;
-            analytics_turn = lock(&inner.last_requests)
-                .get(&chat_id)
+            let reopened = lock(&inner.last_requests).get(&chat_id).cloned();
+            analytics_turn = reopened
+                .as_ref()
                 .map(|request| {
                     zuse_analytics::turn::Turn::new(
                         harness_id,
@@ -8091,8 +8264,21 @@ async fn drive_run(
             if let Some(analytics) = inner.analytics.get() {
                 analytics.capture("turn started", analytics_turn.dimensions());
             }
+            if let Some(request) = &reopened {
+                measured = inner.measure_turn(
+                    &doc,
+                    &chat_id,
+                    harness_id,
+                    request,
+                    execution_message
+                        .as_deref()
+                        .filter(|_| !self_continued_turn),
+                    analytics_subagent,
+                );
+            }
         }
         analytics_turn.observe(&event);
+        measured.observe(&event);
         if let AgentEvent::Done { status, error, .. } = &event {
             open_tools.clear();
             if analytics_turn_open {
@@ -8105,6 +8291,7 @@ async fn drive_run(
                     analytics.capture(event, analytics_turn.finish());
                 }
                 analytics_turn_open = false;
+                inner.turn_measured(std::mem::take(&mut measured), *status, error.as_deref());
             }
             if let Some(message) = execution_message.take() {
                 if let Some(handle) = lock(&inner.runs)
@@ -8354,19 +8541,16 @@ async fn drive_run(
         }
     };
 
-    if analytics_turn_open && let Some(analytics) = inner.analytics.get() {
-        analytics.capture(
-            if final_status == SessionStatus::Errored {
-                "turn failed"
-            } else {
-                "turn interrupted"
-            },
-            analytics_turn.finish_with_status(if final_status == SessionStatus::Errored {
-                DoneStatus::Errored
-            } else {
-                DoneStatus::Interrupted
-            }),
-        );
+    if analytics_turn_open {
+        let (event, status) = if final_status == SessionStatus::Errored {
+            ("turn failed", DoneStatus::Errored)
+        } else {
+            ("turn interrupted", DoneStatus::Interrupted)
+        };
+        if let Some(analytics) = inner.analytics.get() {
+            analytics.capture(event, analytics_turn.finish_with_status(status));
+        }
+        inner.turn_measured(measured, status, None);
     }
 
     if let Some(message) = execution_message.take() {
@@ -9797,7 +9981,9 @@ mod permission_display_secret_merge_tests {
                     action,
                     allow_label: "Allow".into(),
                     deny_label: "Deny".into(),
+                    choices: Vec::new(),
                 }),
+                takes_files: false,
             }];
             assert!(
                 filter.questions(&mut questions),

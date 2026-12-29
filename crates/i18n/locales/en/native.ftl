@@ -1113,6 +1113,42 @@ native-hide_sensitive_text_detail = Cover keys, passwords, email and IP addresse
 # Context: tooltip of the button in the window's corner while that switch is on. It turns the switch off.
 native-show_sensitive_text = Show sensitive text
 
+# Context: in the middle of a window that is covered as a whole while that switch is on, above the button that turns the switch off.
+native-window_covered = This window is covered while sensitive text is hidden.
+
+# Context: Settings, General: heading of the setting about long chats.
+native-compact_idle_group = Long chats
+
+# Context: Settings, General: when a long Claude chat that sits idle is replaced by a summary (compacted).
+native-compact_idle = Compact long Claude chats
+
+# Context: Settings, General: under "Compact long Claude chats". The plan is the person's subscription with the provider.
+native-compact_idle_detail = After a break, Claude has to read a long chat again, which is slow and uses more of your plan. Compacting replaces it with a summary, which uses some of your plan too.
+
+# Context: Choice of "Compact long Claude chats": offered when the person comes back to the chat.
+native-compact_idle_on_return = When I return
+
+# Context: Choice of "Compact long Claude chats": done without asking, before the provider drops its copy of the chat (the cache).
+native-compact_idle_before_expiry = Before the cache expires
+
+# Context: Choice of "Compact long Claude chats".
+native-compact_idle_never = Never
+
+# Context: Settings, General: what "When I return" does.
+native-compact_idle_on_return_detail = A Compact button appears in the message box once Claude no longer has the chat cached.
+
+# Context: Settings, General: what "Before the cache expires" does.
+native-compact_idle_before_expiry_detail = Zuse compacts an idle chat shortly before the cache expires. That is about an hour after its last turn on a subscription, and five minutes with an API key.
+
+# Context: Button in the message box, beside the context ring: replaces the long chat by a summary for the agent.
+native-compact_offer = Compact
+
+# Context: Asks before a long chat is replaced by a summary, in the card of the Compact button.
+native-compact_confirm = Compact this chat?
+
+# Context: What compacting does, under "Compact this chat?".
+native-compact_confirm_detail = Claude no longer has it cached, so your next message would read all of it again. Compacting keeps a summary instead, and uses some of your plan. Your messages stay here.
+
 # Context: Settings, General: heading of the keep awake setting, about the computer going to sleep.
 native-keep_awake_group = Sleep
 
@@ -1153,38 +1189,14 @@ native-keep_awake_no_login_session = Not available here. Linux offers it only in
 # Context: Settings: under "Keep this computer awake".
 native-keep_awake_unsupported = Not available here. This computer's system doesn't offer it.
 
-# Context: Settings, General: heading of the setting about long chats.
-native-compact_idle_group = Long chats
+# Context: Approval card, a short button next to "Allow once": allow it for the whole chat.
+native-permission_this_chat = This chat
 
-# Context: Settings, General: when a long Claude chat that sits idle is replaced by a summary (compacted).
-native-compact_idle = Compact long Claude chats
+# Context: Approval card, a short button next to "Allow once": allow it in the whole project from now on.
+native-permission_always = Always
 
-# Context: Settings, General: under "Compact long Claude chats". The plan is the person's subscription with the provider.
-native-compact_idle_detail = After a break, Claude has to read a long chat again, which is slow and uses more of your plan. Compacting replaces it with a summary, which uses some of your plan too.
-
-# Context: Choice of "Compact long Claude chats": offered when the person comes back to the chat.
-native-compact_idle_on_return = When I return
-
-# Context: Choice of "Compact long Claude chats": done without asking, before the provider drops its copy of the chat (the cache).
-native-compact_idle_before_expiry = Before the cache expires
-
-# Context: Choice of "Compact long Claude chats".
-native-compact_idle_never = Never
-
-# Context: Settings, General: what "When I return" does.
-native-compact_idle_on_return_detail = A Compact button appears in the message box once Claude no longer has the chat cached.
-
-# Context: Settings, General: what "Before the cache expires" does.
-native-compact_idle_before_expiry_detail = Zuse compacts an idle chat shortly before the cache expires. That is about an hour after its last turn on a subscription, and five minutes with an API key.
-
-# Context: Button in the message box, beside the context ring: replaces the long chat by a summary for the agent.
-native-compact_offer = Compact
-
-# Context: Asks before a long chat is replaced by a summary, in the card of the Compact button.
-native-compact_confirm = Compact this chat?
-
-# Context: What compacting does, under "Compact this chat?".
-native-compact_confirm_detail = Claude no longer has it cached, so your next message would read all of it again. Compacting keeps a summary instead, and uses some of your plan. Your messages stay here.
+# Context: Approval card, tooltip of the picker; quotes the two buttons.
+native-permission_scope_tip = What “This chat” and “Always” allow
 
 # Context: Chat, an MCP server's view: button that agrees to what an MCP server's view asks.
 native-mcp_app_allow = Allow
@@ -1233,3 +1245,69 @@ native-mcp_app_failed_result = This view couldn't be shown. Here is the tool's r
 
 # Context: Chat, an MCP server's view: button that loads the view again.
 native-mcp_app_retry = Try again
+# Context: Shown on an agent's question when its answer could not leave: the chat's computer is not connected. The answer is kept.
+native-question_not_connected = Not connected, so your answer wasn’t sent.
+
+# Context: Prompt links. Notice: an opened prompt link carries no text.
+native-prompt_link_no_prompt = That link has no prompt in it.
+
+# Context: Prompt links. Notice: an opened prompt link's text is over the limit.
+native-prompt_link_too_long = That link’s prompt is over 8,000 characters.
+
+# Context: Prompt links. Notice: every character of an opened prompt link was invisible.
+native-prompt_link_only_hidden = That link’s prompt has no visible text.
+
+# Context: Prompt links. Notice: an opened prompt link's repository isn't an address.
+native-prompt_link_bad_repository = Zuse can’t read the repository in that link.
+
+# Context: Prompt links. Notice: the new chat for a prompt link couldn't open.
+native-prompt_link_no_chat = Couldn’t open a new chat for that link.
+
+# Context: Prompt links. Button on a message you sent: copies a link that opens Zuse with this message written.
+native-prompt_link_copy = Copy prompt link
+
+# Context: Prompt links. Notice after copying a prompt link.
+native-prompt_link_copied = Prompt link copied
+
+# Context: Prompt links. Notice after copying a prompt link of a message that also has attachments.
+native-prompt_link_copied_text = Prompt link copied without files and notes
+
+# Context: Prompt links. Notice: the text can't be a prompt link.
+native-prompt_link_copy_too_long = Over 8,000 characters, too long for a link.
+
+# Context: Prompt links. Notice: nothing visible to put in a prompt link.
+native-prompt_link_copy_empty = There is no text to put in a link.
+
+# Context: Prompt links. Dialog title: a prompt from a link, shown before it becomes a draft.
+native-prompt_link_review_title = Check this prompt first
+
+# Context: Prompt links. Dialog text under "Check this prompt first".
+native-prompt_link_review_body = It came from a link. Nothing is sent until you send it.
+
+# Context: Prompt links. Dialog title: a prompt link opened while the new chat already has a draft.
+native-prompt_link_draft_title = You have an unsent draft
+
+# Context: Prompt links. Dialog text under "You have an unsent draft".
+native-prompt_link_draft_body = Add the prompt from this link below it, or replace its text.
+
+# Context: Prompt links. Dialog warning. $count (number): characters removed from the prompt.
+native-prompt_link_hidden_plural =
+    { $count ->
+        [one] 1 invisible character was removed.
+       *[other] { $count } invisible characters were removed.
+    }
+
+# Context: Prompt links. Dialog warning: the prompt has long web addresses.
+native-prompt_link_addresses = The message box shortens web addresses. Here they are whole.
+
+# Context: Prompt links. Dialog button: put the prompt below the draft.
+native-prompt_link_add = Add to draft
+
+# Context: Prompt links. Dialog button: put the prompt in place of the draft's text.
+native-prompt_link_replace = Replace text
+
+# Context: Prompt links. Dialog button: write the prompt into a new chat.
+native-prompt_link_use = Use prompt
+
+# Context: Prompt links. Notice. $name (text): the agent or model a prompt link asked for.
+native-prompt_link_unavailable = { $name } unavailable, using the default

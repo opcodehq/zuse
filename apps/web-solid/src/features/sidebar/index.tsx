@@ -9,6 +9,7 @@ import { state } from "@/core/store";
 import { Icon } from "@/ui/Icon";
 import { createEffect, createSignal, onCleanup, Show } from "solid-js";
 import { SetupChecklist } from "@/features/checklist/Checklist";
+import { WrappedCard } from "@/features/wrapped/Entry";
 import { newChat, newProject } from "./actions";
 import { Dialogs } from "./Dialogs";
 import { Footer } from "./Footer";
@@ -187,6 +188,7 @@ export function Sidebar() {
         </div>
         <List scroller={slab} margin={margin()} height={height()} />
       </div>
+      <WrappedCard />
       <SetupChecklist />
       <Footer />
       <Dialogs />

@@ -202,27 +202,36 @@ fn io_error(error: std::io::Error) -> (Reason, String) {
     )
 }
 
-/// Metadata revision is deliberately cheap; directory revisions are not recursive snapshots.
+/// What a client must still be looking at to move or delete an entry.
+///
+/// A file's revision changes with its contents. A folder's only says which
+/// folder it is: its timestamps move whenever something inside is added, saved
+/// or removed, and a client lists a folder's entry with its parent, so it isn't
+/// told. Deleting a folder is confirmed for whatever it holds by then.
 pub(super) fn revision(metadata: &std::fs::Metadata) -> String {
     let mut hash = Sha256::new();
     hash.update(format!(
-        "{:?}:{:?}:{:?}:{}:{}",
+        "{:?}:{:?}",
         metadata.file_type(),
-        metadata.modified().ok(),
         metadata.created().ok(),
-        metadata.len(),
-        metadata.permissions().readonly()
     ));
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
+        hash.update(format!(":{}:{}", metadata.dev(), metadata.ino()));
+    }
+    if !metadata.is_dir() {
         hash.update(format!(
-            ":{}:{}:{}:{}",
-            metadata.dev(),
-            metadata.ino(),
-            metadata.ctime(),
-            metadata.ctime_nsec()
+            ":{:?}:{}:{}",
+            metadata.modified().ok(),
+            metadata.len(),
+            metadata.permissions().readonly()
         ));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            hash.update(format!(":{}:{}", metadata.ctime(), metadata.ctime_nsec()));
+        }
     }
     hex(&hash.finalize())
 }
@@ -608,6 +617,74 @@ mod tests {
                 .0,
             Reason::SourceMissing
         );
+    }
+    /// The revision a client holds for a root entry after listing the tree.
+    fn listed_revision(root: &Path, name: &str) -> String {
+        let root = root.canonicalize().unwrap();
+        let top = WorkspaceRelativePath::directory("").unwrap();
+        list_directory_blocking(&root, &top, true, None, &AtomicBool::new(false))
+            .unwrap()
+            .entries
+            .into_iter()
+            .find(|entry| entry.path == name)
+            .and_then(|entry| entry.mutation_revision)
+            .unwrap()
+    }
+    fn delete_folder(root: &Path, expected_source_revision: String) -> MutationResult<()> {
+        let workspace = ResolvedWorkspace {
+            checkout_id: "checkout".into(),
+            root: root.into(),
+        };
+        let request = zuse_protocol::DeleteWorkspaceEntryRequest {
+            target: request(root, "folder", "unused").target,
+            operation_id: "delete".into(),
+            expected_checkout_id: "checkout".into(),
+            path: "folder".into(),
+            expected_source_revision,
+            expected_kind: WorkspaceEntryKind::Directory,
+            recursive: true,
+        };
+        delete_blocking(&workspace, &request, &AtomicBool::new(false))
+    }
+    #[test]
+    fn a_folder_whose_contents_changed_since_it_was_listed_can_be_deleted_and_moved() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir(root.join("folder")).unwrap();
+        std::fs::write(root.join("folder/old"), "old").unwrap();
+        let listed = listed_revision(root, "folder");
+        std::fs::remove_file(root.join("folder/old")).unwrap();
+        std::fs::create_dir(root.join("folder/child")).unwrap();
+        std::fs::write(root.join("folder/new"), "new").unwrap();
+
+        let workspace = ResolvedWorkspace {
+            checkout_id: "checkout".into(),
+            root: root.into(),
+        };
+        for (from, to) in [("folder", "renamed"), ("renamed", "folder")] {
+            let mut rename = request(root, from, to);
+            rename.expected_source_revision = listed.clone();
+            move_blocking(&workspace, &rename, &AtomicBool::new(false)).unwrap();
+        }
+        delete_folder(root, listed).unwrap();
+        assert!(!root.join("folder").exists());
+    }
+    #[test]
+    fn a_folder_replaced_since_it_was_listed_is_not_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir(root.join("folder")).unwrap();
+        let listed = listed_revision(root, "folder");
+        // Moved aside rather than removed, so its inode can't be reused.
+        std::fs::rename(root.join("folder"), root.join("aside")).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::create_dir(root.join("folder")).unwrap();
+        std::fs::write(root.join("folder/keep"), "keep").unwrap();
+        assert_eq!(
+            delete_folder(root, listed).unwrap_err().0,
+            Reason::SourceChanged
+        );
+        assert!(root.join("folder/keep").exists());
     }
     #[cfg(unix)]
     #[test]

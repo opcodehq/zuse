@@ -49,6 +49,10 @@ struct WorkspaceView: View {
   @Bindable var workspace: WorkspaceModel
   @State private var linkedInvitation: String?
   @State private var addingToMessage = false
+  @State private var choosingModel = false
+  @State private var choosingReasoning = false
+  /// Writing stopped for a picker: the composer stays open, and the keyboard comes back after it.
+  @State private var typingPaused = false
   @State private var connectionMethod: ConnectionMethod?
   @State private var showDiff = false
   @State private var newChat: NewChatRoute?
@@ -436,6 +440,10 @@ struct WorkspaceView: View {
   private var interactiveWorkspace: some View {
     observedWorkspace
       .sheet(isPresented: $addingToMessage) { AddToMessageSheet(add: attachFiles) }
+      // Here rather than on its button, which moves as the composer opens and closes.
+      .sheet(isPresented: $choosingModel, onDismiss: resumeTyping) {
+        if let session = workspace.selectedSession { modelPicker(session).sheet }
+      }
   }
   private var routedWorkspace: some View {
     layout
@@ -456,6 +464,13 @@ struct WorkspaceView: View {
       .onReceive(NotificationCenter.default.publisher(for: .nativeSettings)) { _ in
         tab = .more
         section = .settings
+      }
+      .onReceive(NotificationCenter.default.publisher(for: .nativeOpenChat)) { note in
+        if let session = workspace.sessions.first(where: { $0.id == note.object as? String }) {
+          openChat(session)
+        } else {
+          workspace.error = "That chat isn’t on this computer."
+        }
       }
       .onReceive(NotificationCenter.default.publisher(for: .nativeOpenPullRequest)) { note in
         if let url = note.object as? String { openPullRequestLink(url) }
@@ -1050,7 +1065,10 @@ struct WorkspaceView: View {
       let page = pane?.id ?? ChatPaneDeck.mainID
       Isolated {
         chatBody(
-          shown, of: session, drawn: draws(page, deck, session.id), front: page == deck.focus)
+          shown, of: session, drawn: draws(page, deck, session.id), front: page == deck.focus
+        )
+        .composerDrop(
+          enabled: { page == deck.focus && workspace.composerEditable }, add: attachFiles)
       }
     }
     .navigationTitle(front.title.isEmpty ? "Chat" : front.title)
@@ -1441,8 +1459,13 @@ struct WorkspaceView: View {
   }
   /// The composer rests on one line and opens while you write.
   private var composerExpanded: Bool {
-    composerFocused || !workspace.attachments.isEmpty || dictation.active
+    composerFocused || typingPaused || !workspace.attachments.isEmpty || dictation.active
       || (dictation.reviewing && !workspace.draft.isEmpty)
+  }
+  private func pauseTyping() { typingPaused = composerFocused }
+  private func resumeTyping() {
+    if typingPaused { composerFocused = true }
+    typingPaused = false
   }
   private var composerPlaceholder: String {
     if dictation.phase == .listening { return "Listening…" }
@@ -1558,7 +1581,8 @@ struct WorkspaceView: View {
         focused: Binding(get: { composerFocused }, set: { composerFocused = $0 }),
         placeholder: composerPlaceholder,
         editable: workspace.composerEditable || workspace.connectionState == "Preview · offline",
-        expanded: composerExpanded, pasteImages: pasteImages)
+        expanded: composerExpanded, pasteImages: pasteImages,
+        dropFiles: { attachFiles(ComposerFile.dropped($0)) })
     #else
       TextField(composerPlaceholder, text: $workspace.draft, axis: .vertical)
         .disabled(!workspace.composerEditable && workspace.connectionState != "Preview · offline")
@@ -1646,29 +1670,45 @@ struct WorkspaceView: View {
   {
     if let session {
       ModelPickerButton(
-        catalog: shownModels, providerID: session.providerId, modelID: session.model,
-        // An Intern's agent is chosen on its own page.
-        lockedProvider: isSampleCatalog
-          || ((switchesAgents || workspace.isCloudChat) && !workspace.interns.keepsChat(session.id))
-          ? nil : session.providerId,
-        sample: isSampleCatalog, showsReasoning: showsReasoning,
-        modelOptions: Binding(
-          get: { workspace.selectedModelOptions }, set: { workspace.selectedModelOptions = $0 }),
-        blocked: modelPickerBlocked,
-        problem: workspace.isCloudChat ? workspace.chatModelsProblem : nil,
-        refresh: { workspace.refreshChatModels() }
-      ) { agent, model in
-        #if DEBUG
-          if isSampleCatalog {
-            workspace.choosePreviewModel(model)
-            return
-          }
-        #endif
-        // Without the model in the catalog its levels are unknown.
-        let picked = shownModels.first { $0.id == agent }?.models.first { $0.id == model }
-        workspace.setModel(
-          model, agent: agent, levels: picked.map { $0.reasoning?.options?.map(\.id) ?? [] })
+        picker: modelPicker(session), showsReasoning: showsReasoning, blocked: modelPickerBlocked,
+        reasoningShown: Binding {
+          choosingReasoning
+        } set: { shown in
+          if shown { pauseTyping() } else { resumeTyping() }
+          choosingReasoning = shown
+        }
+      ) {
+        pauseTyping()
+        choosingModel = true
       }
+    }
+  }
+  private func modelPicker(_ session: SessionRow) -> ModelPicker {
+    // An Intern's agent and account are chosen on its own page.
+    let intern = workspace.interns.keepsChat(session.id)
+    return ModelPicker(
+      catalog: shownModels, providerID: session.providerId, modelID: session.model,
+      lockedProvider: isSampleCatalog
+        || ((switchesAgents || workspace.isCloudChat) && !intern)
+        ? nil : session.providerId,
+      sample: isSampleCatalog,
+      modelOptions: Binding(
+        get: { workspace.selectedModelOptions }, set: { workspace.selectedModelOptions = $0 }),
+      logins: intern ? [] : workspace.chatLogins, account: workspace.chatAccount,
+      selectAccount: { workspace.setAccount($0) },
+      problem: workspace.isCloudChat ? workspace.chatModelsProblem : nil,
+      refresh: { workspace.refreshChatModels() }
+    ) { agent, model in
+      #if DEBUG
+        if isSampleCatalog {
+          workspace.choosePreviewModel(model)
+          return
+        }
+      #endif
+      // Without the model in the catalog its levels are unknown.
+      let picked = shownModels.first { $0.id == agent }?.models.first { $0.id == model }
+      workspace.setModel(
+        model, agent: agent, levels: picked.map { $0.reasoning?.options?.map(\.id) ?? [] })
     }
   }
   private var isSampleCatalog: Bool {

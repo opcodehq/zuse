@@ -165,6 +165,83 @@ pub struct ParsedUserMessage {
     pub attachments: Vec<UserImageAttachment>,
 }
 
+/// The attachments at `paths`, in order.
+pub(crate) fn listed(paths: &[String]) -> Vec<UserImageAttachment> {
+    let paths = paths.iter().enumerate();
+    paths
+        .map(|(index, path)| UserImageAttachment {
+            appshot: None,
+            id: format!("{index}:{path}"),
+            name: name_from_path(path),
+            path: path.clone(),
+        })
+        .collect()
+}
+
+/// A wrapping row of attachment tiles.
+pub(crate) fn tile_row() -> gpui::Div {
+    div()
+        .w_full()
+        .min_w_0()
+        .flex_none()
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap(px(6.0))
+}
+
+/// The tile of a file this window still holds: its picture or its type,
+/// under a ring while `sent` percent of it is on its way.
+pub(crate) fn held_tile(
+    file: &UserImageAttachment,
+    sent: Option<u8>,
+    theme: &crate::theme::Theme,
+) -> gpui::Div {
+    let picture = match attachment_snapshot(SENT_HERE, &file.path) {
+        AttachmentSnapshot::Loaded(image) => Some(image.image),
+        _ => None,
+    };
+    let is_file = !is_image_path(&file.path);
+    div()
+        .size(px(crate::composer::STRIP_THUMB))
+        .flex_none()
+        .relative()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(if is_file { 8.0 } else { 13.0 }))
+        .overflow_hidden()
+        .bg(crate::theme::ink(0.08))
+        .map(|tile| match picture {
+            Some(picture) => tile.child(
+                gpui::img(picture)
+                    .size(px(crate::composer::STRIP_THUMB))
+                    .object_fit(gpui::ObjectFit::Cover),
+            ),
+            None => tile.child(
+                crate::file_icons::icon(
+                    crate::file_icons::FileIconIdentity::file(&file.name),
+                    theme.appearance,
+                )
+                .size(px(20.0)),
+            ),
+        })
+        .when(is_file, |tile| tile.child(file_type_badge(&file.name)))
+        .when_some(sent, |tile, sent| {
+            tile.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(crate::popover::scrim_alpha(0.5))
+                    .child(crate::loaders::upload_progress_ring(sent, 20.0)),
+            )
+        })
+}
+
 fn name_from_path(path: &str) -> String {
     let name = path
         .rsplit(['/', '\\'])
@@ -214,20 +291,17 @@ pub fn parse_user_message_images(content: &str) -> ParsedUserMessage {
     };
     let body = crate::appshots::strip_context_for_display(content[..body_end].trim_end());
     let presentations = crate::appshots::presentations(content);
-    let attachments: Vec<UserImageAttachment> = content[refs_start..]
+    let attachments: Vec<String> = content[refs_start..]
         .lines()
         .filter_map(|line| {
             let path = line.trim_start().strip_prefix("- ")?.trim();
             (!path.is_empty()).then(|| path.to_string())
         })
-        .enumerate()
-        .map(|(index, path)| UserImageAttachment {
-            appshot: presentations.get(&path).cloned(),
-            id: format!("{index}:{path}"),
-            name: name_from_path(&path),
-            path,
-        })
         .collect();
+    let mut attachments = listed(&attachments);
+    for attachment in &mut attachments {
+        attachment.appshot = presentations.get(&attachment.path).cloned();
+    }
     if attachments.is_empty() {
         return ParsedUserMessage {
             text: content.to_string(),

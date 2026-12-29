@@ -56,6 +56,7 @@ pub use release::{ReleaseChannel, initialize_channel, load_channel, save_channel
 
 pub mod cli;
 pub mod control;
+pub mod service;
 #[cfg(windows)]
 pub mod windows;
 
@@ -1434,6 +1435,10 @@ impl Updater {
 
     pub fn spawn_desktop_for_profile(edge_url: String, data_dir: PathBuf) -> Self {
         Self::spawn_role(edge_url, Role::Desktop, Some(data_dir))
+    }
+
+    pub fn edge_url(&self) -> &str {
+        &self.edge_url
     }
 
     fn channel(&self) -> anyhow::Result<ReleaseChannel> {

@@ -23,6 +23,8 @@ data class NewChatChoices(
     private val projects: Map<String, String> = emptyMap(),
     /** The last repository, as [RepositorySpelling.key]: the same one is picked on any computer. */
     private val repository: String? = null,
+    /** The account last picked for each agent, by where its accounts are: `place/agent`. */
+    private val accounts: Map<String, String> = emptyMap(),
 ) {
     /** The model last used, for a label before a computer's catalog has loaded. */
     val model: String?
@@ -32,6 +34,10 @@ data class NewChatChoices(
 
     fun pick(options: Map<String, String>, agent: String, model: String) =
         copy(options = this.options + ("$agent/$model" to options))
+
+    fun account(agent: String, place: String): String? = accounts["$place/$agent"]
+
+    fun pick(login: AgentLogin, place: String) = copy(accounts = accounts + ("$place/${login.agent}" to login.id))
 
     /** The agent to start with: the last one while [usable], else the first usable, else the first. */
     fun agent(catalog: List<ModelProvider>, usable: (String) -> Boolean = { true }): ModelProvider? {

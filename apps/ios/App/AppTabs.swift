@@ -309,6 +309,10 @@ private struct NativeTabBarModifier: ViewModifier {
           .accessibilityLabel("New cloud chat")
         }
       }
+      .composerDrop(enabled: { !NewChatDraft.shared.addingFiles }) { load in
+        NewChatDraft.shared.add(load)
+        ask()
+      }
     }
   }
 #endif

@@ -9,6 +9,7 @@ use super::*;
 use crate::{
     automation, cloud_orchestration, computer_tasks, control, creation_source, custom_acp,
     external_chat, handoff, interns, machine_setup, permission, project_creation, t3_import, usage,
+    usage_prices,
 };
 use serde_json::Value;
 use std::collections::HashMap;
@@ -574,6 +575,13 @@ pub const METHODS: &[Method] = &[
     m(GET_STORAGE_USAGE).device().read().deadline(5 * 60),
     m(SET_STORAGE_SETTINGS).device().deadline(5 * 60),
     m(CLEAR_ARCHIVE_FILES).device().deadline(5 * 60),
+    m(RUNNING_NOW).device().read(),
+    m(STOP_RUNNING).device().activity(),
+    m(RECENT_ERRORS).device().read(),
+    m(GET_TELEMETRY_SETTINGS).device().read(),
+    m(SET_TELEMETRY_SETTINGS).device(),
+    m(TEST_TELEMETRY).device().read().deadline(60),
+    m(EXAMINE).device().read().deadline(60),
     m(LIST_DRIVES).device(),
     m(CREATE_FOLDER).device(),
     m(SEARCH_HOME_FOLDERS).device(),
@@ -986,6 +994,8 @@ pub const METHODS: &[Method] = &[
     // Billing and usage stay outside the cloud computers kill switch.
     m(CLOUD_BILLING_SUMMARY).route(Cloud).read().hosted(),
     m(USAGE_SUMMARY).device().read(),
+    m(WRAPPED_YEAR).device().read().deadline(120),
+    m(WRAPPED_STORY).read(),
     m(INTERN_USAGE_SUMMARY)
         .device()
         .read()
@@ -1196,6 +1206,9 @@ pub const METHODS: &[Method] = &[
         .feature("permission rule removed"),
     m(usage::OVERVIEW).device(),
     m(usage::SESSIONS).device(),
+    m(usage_prices::SET_PRICE)
+        .device()
+        .feature("model price changed"),
     m(creation_source::LIST).device(),
     m(creation_source::RESOLVE)
         .device()

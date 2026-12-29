@@ -12,7 +12,10 @@ import { M } from "@/core/methods";
 import { state } from "@/core/store";
 import { navigate, openChat, setView, view } from "@/core/view";
 import { newProject } from "@/features/sidebar/actions";
+import { copyDraftLink, linkableDraft, preparePromptLinks } from "@/features/prompt-links/copy";
 import { startTour } from "@/features/tour/Tour";
+import { edition } from "@/features/wrapped/model";
+import { openWrapped } from "@/features/wrapped/state";
 import { FileIcon } from "@/features/workspace/parts";
 import { resolvedTheme } from "@/shell/theme";
 import { Icon } from "@/ui/Icon";
@@ -191,6 +194,8 @@ export function Palette() {
     messagesGeneration++;
   });
 
+  if (linkableDraft()) preparePromptLinks();
+
   // The hosted app has no computer, and cloud chats are not indexed.
   const messagesSearched = !hostedBrowser();
   const searchLabel = `Search threads,${messagesSearched ? " messages," : ""} commands and files`;
@@ -220,10 +225,16 @@ export function Palette() {
       list.push({ id: "theme-system", label: "Switch to system theme", icon: "monitor", stayOpen: true, run: () => setView(draft => { draft["preferences"]!["theme"] = "system"; }) });
     if (archivableChat())
       list.push({ id: "archive", label: "Archive thread", icon: "archive-minimalistic", run: () => void archiveSelectedChat() });
+    if (linkableDraft()) list.push(
+      { id: "copy-prompt-link", label: "Copy prompt link", icon: "link", run: () => void copyDraftLink(false) },
+      { id: "copy-prompt-link-run", label: "Copy prompt link with project and model", icon: "link", run: () => void copyDraftLink(true) },
+    );
     // The hosted app has no computer with chats to import.
     if (hostedBrowser()) list.push({ id: "tour", label: "Take the tour", icon: "global", run: () => startTour() });
     else list.push({ id: "import", label: "Import chat", icon: "history", run: () => openOverlay("import") });
     list.push({ id: "shortcuts", label: "Keyboard shortcuts", icon: "keyboard", shortcutLabel: "Show keyboard shortcuts", run: () => openOverlay("shortcuts") });
+    const wrapped = edition(new Date());
+    if (!hostedBrowser() && (wrapped.announced || query().trim())) list.push({ id: "wrapped", label: `Open Wrapped ${wrapped.year}`, icon: "calendar", run: openWrapped });
     // Voice runs on a computer.
     if (!hostedBrowser()) list.push(
       live
