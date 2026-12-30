@@ -128,7 +128,7 @@ impl AccountBroker {
                             .iter()
                             .map(|message| {
                                 if requires_portable(message, &connection.id, &input.model) {
-                                    portable(message.clone())
+                                    without_private(message.clone())
                                 } else {
                                     message.clone()
                                 }
@@ -334,10 +334,10 @@ fn requires_portable(message: &Message, connection: &str, model: &str) -> bool {
             }))
 }
 pub fn portable_history(messages: &[Message]) -> Messages {
-    messages.iter().cloned().map(portable).collect()
+    messages.iter().cloned().map(without_private).collect()
 }
 /// A message without what only its own model and account can read.
-pub(crate) fn portable(mut m: Message) -> Message {
+pub(crate) fn without_private(mut m: Message) -> Message {
     let private_metadata =
         m.metadata.contains_key("providerOptions") || m.metadata.contains_key("zuseOrigin");
     let private_content = m.content.as_array().is_some_and(|parts| {
