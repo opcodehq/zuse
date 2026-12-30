@@ -66,6 +66,8 @@ struct Github {
     failing_merges: usize,
     /// A pull request's base can't be changed.
     fixed_bases: bool,
+    /// A branch has to have the latest base before it can merge.
+    strict: bool,
     /// `main` merges through GitHub's own queue.
     own_queue: bool,
     /// How often GitHub refuses to take one out of its queue.
@@ -98,6 +100,11 @@ impl FakeGithub {
         })
     }
 
+    fn behind(&self, pr: &Pr) -> bool {
+        let new = format!("{}..refs/heads/{}", self.head(pr), pr.base);
+        pr.state == "OPEN" && sh(&self.bare, &["rev-list", "--count", &new]) != "0"
+    }
+
     fn rest(&self, github: &Github, pr: &Pr) -> Value {
         let stack = github.stacks.iter().position(|s| s.contains(&pr.number));
         json!({
@@ -110,6 +117,7 @@ impl FakeGithub {
                 "repo": { "full_name": if pr.fork { "someone/app" } else { "acme/app" } },
             },
             "stack": stack.map(|ix| json!({ "number": 900 + ix })),
+            "mergeable_state": if github.strict && self.behind(pr) { "behind" } else { "clean" },
         })
     }
 
@@ -355,6 +363,9 @@ impl FakeGithub {
         if github.own_queue {
             github.in_queue.insert(number, "AWAITING_CHECKS");
             return Ok(json!({}));
+        }
+        if github.strict && self.behind(&pr) {
+            return Err("X Pull request is not mergeable".into());
         }
         let tree = self
             .merged_tree(&base_sha, &head)
@@ -776,10 +787,30 @@ fn shown(work: &PullRequestWork, number: u64) -> (State, Option<usize>, Option<S
 }
 
 #[tokio::test]
-async fn the_queue_merges_in_order_and_retests_each_on_the_new_base() {
+async fn one_that_is_only_behind_merges_as_it_is() {
     let world = World::new();
     world.open(1, "main", "a.txt", "a\n");
     world.open(2, "main", "b.txt", "b\n");
+    let before = world.head("change-2");
+    let work = world.work();
+    queue(&work, 1).await.unwrap();
+    queue(&work, 2).await.unwrap();
+    settle(&work).await;
+    assert_eq!(shown(&work, 2).0, State::Merged);
+    assert_eq!(world.github().writes, ["merge 1", "merge 2"]);
+    assert_eq!(world.head("change-2"), before);
+    assert_eq!(
+        (world.on_main("a.txt"), world.on_main("b.txt")),
+        ("a".into(), "b".into())
+    );
+}
+
+#[tokio::test]
+async fn a_repository_that_requires_the_latest_base_gets_it_retested() {
+    let world = World::new();
+    world.open(1, "main", "a.txt", "a\n");
+    world.open(2, "main", "b.txt", "b\n");
+    world.github().strict = true;
     world.github().fresh = Some("PENDING");
     let work = world.work();
     queue(&work, 1).await.unwrap();
@@ -930,6 +961,7 @@ async fn changes_made_by_someone_else_are_noticed() {
 #[tokio::test]
 async fn a_push_just_before_its_branch_is_updated_keeps_its_place() {
     let world = World::new();
+    world.github().strict = true;
     world.open(1, "main", "a.txt", "a\n");
     world.open(2, "main", "b.txt", "b\n");
     let work = world.work();

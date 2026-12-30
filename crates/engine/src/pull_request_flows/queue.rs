@@ -1,5 +1,6 @@
-//! The merge queue: one pull request at a time per repository, each brought up
-//! to date with the base and green there before it merges.
+//! The merge queue: one pull request at a time per repository, each merged once
+//! it is green and has no conflicts. A branch is only brought up to date with
+//! the base where the repository insists on it.
 use super::{
     PullRequestWork, other, parts,
     stack::{Below, Placed, RESTACKING, Stopped},
@@ -639,14 +640,12 @@ impl PullRequestWork {
         if entry.view.service == MergeService::Github {
             return self.join_github(&entry).await;
         }
-        if behind {
-            // A stack has to stay linear for GitHub to merge it.
-            if entry.view.stack.is_some() {
-                return self.move_to(&entry, &own, None).await;
-            }
-            return self.bring_up_to_date(&entry, &trunk).await;
+        // A stack has to stay linear for GitHub to merge it.
+        if behind && entry.view.stack.is_some() {
+            return self.move_to(&entry, &own, None).await;
         }
-        if detail.ci.state != CiState::Unknown && entry.unknown_since.is_some() {
+        let mergeable = detail.mergeable.eq_ignore_ascii_case("MERGEABLE");
+        if detail.ci.state != CiState::Unknown && mergeable && entry.unknown_since.is_some() {
             self.update(&entry, |saved| saved.unknown_since = None);
         }
         match detail.ci.state {
@@ -684,9 +683,22 @@ impl PullRequestWork {
             }
             _ => {}
         }
-        if !detail.mergeable.eq_ignore_ascii_case("MERGEABLE") && now - entry.head_since < SETTLE_MS
+        if !mergeable {
+            // GitHub looks for conflicts again after every merge into the base.
+            let since = entry.unknown_since.unwrap_or(now);
+            if now - since < SETTLE_MS {
+                self.update(&entry, |saved| saved.unknown_since = Some(since));
+                return Ok(Next::Hold(SOON));
+            }
+        }
+        if behind
+            && github
+                .flow_pull(&repository, entry.view.number)
+                .await
+                .map_err(other)?
+                .outdated
         {
-            return Ok(Next::Hold(SOON));
+            return self.bring_up_to_date(&entry, &trunk).await;
         }
         self.merge(&entry).await
     }

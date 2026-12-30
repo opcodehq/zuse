@@ -22,6 +22,8 @@ pub(super) struct Pull {
     /// An earlier pull request from the same branch already merged.
     pub reused: bool,
     pub merged: bool,
+    /// The repository won't merge it until its branch has the latest base.
+    pub outdated: bool,
     pub base: String,
     pub head: String,
     /// Its branch is in this repository, not in a fork.
@@ -68,6 +70,7 @@ fn pull(value: &Value) -> Option<Pull> {
         open: value["state"].as_str() == Some("open"),
         reused: false,
         merged: value["merged_at"].is_string(),
+        outdated: value["mergeable_state"].as_str() == Some("behind"),
         base: value["base"]["ref"].as_str()?.to_owned(),
         head: value["head"]["ref"].as_str()?.to_owned(),
         own_branch: value["head"]["repo"]["full_name"].is_string()
