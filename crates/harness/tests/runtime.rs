@@ -790,7 +790,11 @@ async fn a_turn_that_starts_while_summarizing_ahead_is_not_held_up_or_lost() {
 }
 
 /// A finished chat of ten large tool results, last answered at `cached_until`.
-async fn chat_with_large_outputs(f: &Arc<Fixture>, cached_until: Option<u64>) -> Engine {
+async fn chat_with_large_outputs(
+    f: &Arc<Fixture>,
+    model: &str,
+    cached_until: Option<u64>,
+) -> Engine {
     let initial = engine(f.clone()).await;
     let mut state = initial.snapshot().await;
     for i in 0..10 {
@@ -812,7 +816,7 @@ async fn chat_with_large_outputs(f: &Arc<Fixture>, cached_until: Option<u64>) ->
     }
     state.agent_mut("root").unwrap().cached_until = cached_until;
     *lock(&f.store) = Some(state);
-    let mut options = Options::new("model");
+    let mut options = Options::new(model);
     options.window_tokens = 1_000_000;
     Engine::open("root", options, f.clone()).await.unwrap()
 }
@@ -834,7 +838,7 @@ async fn a_forgotten_chat_is_sent_without_its_older_outputs_and_cached_again() {
         output("Found it.", vec![]),
         output("Fine.", vec![]),
     ]);
-    let e = chat_with_large_outputs(&f, Some(1)).await;
+    let e = chat_with_large_outputs(&f, "model", Some(1)).await;
     e.send("What was the first one?".into(), vec![])
         .await
         .unwrap();
@@ -869,15 +873,32 @@ async fn a_forgotten_chat_is_sent_without_its_older_outputs_and_cached_again() {
 #[tokio::test]
 async fn a_chat_the_provider_still_has_is_sent_as_it_was() {
     let f = Fixture::new(vec![output("Fine.", vec![])]);
-    let e = chat_with_large_outputs(&f, Some(u64::MAX)).await;
+    let e = chat_with_large_outputs(&f, "model", Some(u64::MAX)).await;
     e.send("Next".into(), vec![]).await.unwrap();
     assert!(serde_json::to_string(&sent(&f, 0)).unwrap().len() > 150_000);
+}
+
+/// The next model has read none of it, however the chat gets that model.
+#[tokio::test]
+async fn a_chat_with_another_model_is_sent_without_its_older_outputs() {
+    let opened = Fixture::new(vec![output("Fine.", vec![])]);
+    let e = chat_with_large_outputs(&opened, "another", Some(u64::MAX)).await;
+    e.send("Next".into(), vec![]).await.unwrap();
+    assert!(serde_json::to_string(&sent(&opened, 0)).unwrap().len() < 80_000);
+
+    let switched = Fixture::new(vec![output("Fine.", vec![])]);
+    let e = chat_with_large_outputs(&switched, "model", Some(u64::MAX)).await;
+    let mut options = Options::new("another");
+    options.window_tokens = 1_000_000;
+    e.reconfigure(options).await.unwrap();
+    e.send("Next".into(), vec![]).await.unwrap();
+    assert!(serde_json::to_string(&sent(&switched, 0)).unwrap().len() < 80_000);
 }
 
 #[tokio::test]
 async fn a_nearly_full_chat_of_large_outputs_needs_no_summary() {
     let f = Fixture::new(vec![output("Fine.", vec![])]);
-    let e = chat_with_large_outputs(&f, Some(u64::MAX)).await;
+    let e = chat_with_large_outputs(&f, "model", Some(u64::MAX)).await;
     let mut options = Options::new("model");
     options.window_tokens = 60_000;
     e.reconfigure(options).await.unwrap();
