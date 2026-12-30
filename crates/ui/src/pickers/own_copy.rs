@@ -221,6 +221,8 @@ impl Pickers {
     /// Run the other copy of the card's model. The menu stays open, as for
     /// every setting in the card.
     fn switch_copy(&mut self, row: &ModelRowData, cx: &mut Context<Self>) {
+        let first = self.selection(cx).harness;
+        self.model_menu.listed_first = self.model_menu.listed_first.or(first);
         if self.take_model_row(row, cx) {
             self.follow_row(row.harness, &row.model.id, row.account_id.as_deref(), cx);
         }
@@ -291,8 +293,9 @@ impl Pickers {
         self.state
             .update(cx, |state, _| state.hosted_on_cloud_computer = true);
         self.cloud.context = serde_json::json!({"taskWorkspaceId": "w", "taskOffers": offers});
-        // Nobody is signed in here; opening the menu must not ask a server.
+        // Nobody is signed in here: opening the menu asked in vain.
         self.cloud.loaded = true;
+        self.cloud.catalog = None;
         let parsed: Offers = serde_json::from_value(offers).unwrap();
         self.config.harness = Some(HarnessId::Zuse);
         self.config.model = Some("chatgpt/gpt-6-luna".into());

@@ -337,11 +337,15 @@ impl Pickers {
         account_id: Option<&str>,
         cx: &App,
     ) {
-        if let Some(ix) = self.model_rows(cx).iter().position(|row| {
-            row.harness == harness
-                && row.model.id == model
-                && row.account_id.as_deref() == account_id
-        }) {
+        let rows = self.model_rows(cx);
+        let same = |row: &&ModelRowData| row.harness == harness && row.model.id == model;
+        let exact = |row: &ModelRowData| same(&row) && row.account_id.as_deref() == account_id;
+        // A pick can also name the account of a row that had none.
+        if let Some(ix) = rows
+            .iter()
+            .position(exact)
+            .or_else(|| rows.iter().position(|row| same(&row)))
+        {
             self.active = ix;
         }
     }
@@ -884,15 +888,20 @@ impl Pickers {
                 })),
             );
         let row = setting_row("Pay with", theme).child(switch);
-        if !pay.in_new_chat() {
+        if !matches!(pay.own, own_copy::OwnCopy::NewChat(_)) {
             return row;
         }
+        let note = if on_credits {
+            format!("{} opens in a new chat", pay.account())
+        } else {
+            "Opens in a new chat".to_owned()
+        };
         div().flex().flex_col().child(row).child(
             div()
                 .pb(px(6.))
                 .text_size(crate::typography::text_xs())
                 .text_color(theme.text_muted)
-                .child("Opens in a new chat"),
+                .child(note),
         )
     }
 

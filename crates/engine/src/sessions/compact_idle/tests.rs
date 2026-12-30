@@ -95,10 +95,11 @@ impl World {
         let (sender, asked) = mpsc::unbounded_channel();
         let claude = claude(sender);
         let harness = claude.id;
-        let registry = HarnessRegistry::new();
-        registry.register(Arc::new(claude));
+        let registry = Arc::new(HarnessRegistry::new());
         let core =
-            crate::EngineCore::assemble(folder.path(), Arc::new(registry), harness, None).unwrap();
+            crate::EngineCore::assemble(folder.path(), registry.clone(), harness, None).unwrap();
+        // Afterwards: an engine brings its own Zuse agent.
+        registry.register(Arc::new(claude));
         core.sessions.set_compact_idle(CompactIdleSettings { when });
         core.sessions.follow_idle_chats(QUICK);
         let device = core.device_id.clone();

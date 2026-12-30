@@ -2442,10 +2442,7 @@ async fn a_compact_message_is_a_turn_that_only_summarizes() {
     let (controls, steering, _) = run_controls();
     let mut stream = harness.run(request(root.path()), controls).await.unwrap();
     turn(&mut stream).await;
-    steering
-        .send(SteerMessage::text("/compact"))
-        .await
-        .unwrap();
+    steering.send(SteerMessage::text("/compact")).await.unwrap();
     let events = turn(&mut stream).await;
     let smaller = |event: &AgentEvent| matches!(event, AgentEvent::ContextUsage { tokens: Some(tokens), .. } if *tokens < 20_000);
     assert!(events.iter().any(smaller), "{events:?}");

@@ -1302,7 +1302,8 @@ fn kept_text_is_charged_at_the_price_of_kept_text() {
         catalog::prepare(body(), &[model]).unwrap().2
     };
     let output = 100 * 2;
-    assert_eq!((held(CACHE) - output) * 4, (held(None) - output) * 5);
+    let written = ((held(None) - output) * 5 + 3) / 4;
+    assert_eq!(held(CACHE) - output, written);
 }
 
 /// INF-3: a consumer that holds the reply open but never reads is gone after
@@ -2509,10 +2510,14 @@ fn a_chat_reply_ends_the_same_way_for_every_chunk_layout() {
             accounting.usage,
         )
     };
+    let used = Tokens {
+        cached: 4,
+        ..tokens(10, 5)
+    };
     for size in [1, 7, 4096] {
         let (events, terminal, usage) = read(CHAT, size);
         assert!(terminal);
-        assert_eq!(usage, Some(tokens(10, 5)));
+        assert_eq!(usage, Some(used));
         assert_eq!(
             events
                 .iter()
@@ -2524,7 +2529,7 @@ fn a_chat_reply_ends_the_same_way_for_every_chunk_layout() {
     // Stopped at the limit: incomplete, and still charged.
     let (events, terminal, usage) = read(&CHAT.replace("\"tool_calls\"}]", "\"length\"}]"), 64);
     assert!(terminal);
-    assert_eq!(usage, Some(tokens(10, 5)));
+    assert_eq!(usage, Some(used));
     let last = events.last().unwrap();
     assert_eq!(last["type"], "response.incomplete");
     assert_eq!(

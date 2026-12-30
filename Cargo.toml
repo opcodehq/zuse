@@ -257,6 +257,15 @@ inherits = "dev"
 [profile.ci.package."*"]
 opt-level = 0
 
+# A starting computer checksums its own program three times and opens its
+# grants with RSA. Unoptimized, that takes every processor of the test machine
+# for some 15 seconds, and whatever a flow does meanwhile (a Stop) is late.
+[profile.ci.package.sha2]
+opt-level = 3
+
+[profile.ci.package.num-bigint-dig]
+opt-level = 3
+
 [profile.ci.package.zuse-visual]
 opt-level = 0
 
