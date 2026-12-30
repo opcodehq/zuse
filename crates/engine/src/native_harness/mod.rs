@@ -80,9 +80,11 @@ const CREDITS_UNREACHABLE: &str =
 fn failure(error: impl std::fmt::Display) -> HarnessError {
     HarnessError::Protocol(error.to_string())
 }
+/// The recorded reason of a list whose sign-in the provider refused.
+const REAUTHORIZE: &str = "model_reauthorization_required";
 /// Why a chosen model is missing, in the words the user acts on: its
-/// provider's list could not be loaded (and why), no sign-in for that
-/// provider reached this computer, or the list loaded without it.
+/// provider refused the sign-in, no sign-in for that provider reached this
+/// computer, or the list loaded without it.
 fn missing_model(model: &str, inventory: &[HarnessModel], loading: Option<String>) -> HarnessError {
     let provider = model.split_once('/').map_or("", |(provider, _)| provider);
     let name = match provider {
@@ -90,14 +92,9 @@ fn missing_model(model: &str, inventory: &[HarnessModel], loading: Option<String
         "supergrok" => "SuperGrok",
         _ => "",
     };
-    if let Some(reason) = loading.filter(|_| !name.is_empty()) {
-        if reason.contains("model_reauthorization_required") {
-            return failure(format!(
-                "Your {name} sign-in needs to be reconnected. Reconnect {name} in Settings, then send the message again."
-            ));
-        }
+    if !name.is_empty() && loading.is_some_and(|reason| reason.contains(REAUTHORIZE)) {
         return failure(format!(
-            "The {name} model list couldn't be loaded on this computer ({reason}). Send the message again in a moment."
+            "Your {name} sign-in needs to be reconnected. Reconnect {name} in Settings, then send the message again."
         ));
     }
     if !name.is_empty()
@@ -162,6 +159,12 @@ impl NativeHarness {
     ) -> Result<Vec<HarnessModel>, HarnessError> {
         match self.models.inventory(force, cancel).await {
             Ok(inventory) => Ok(inventory),
+            Err(error)
+                if !matches!(error, crate::harness_models::Error::Interrupted)
+                    && self.list_unread(request) =>
+            {
+                Ok(vec![])
+            }
             Err(error) => Err(match request.model.as_deref() {
                 Some(model) => match self.models.catalog_failure(model) {
                     Some(reason) => missing_model(model, &[], Some(reason)),
@@ -170,6 +173,16 @@ impl NativeHarness {
                 None => failure(error),
             }),
         }
+    }
+    /// The chosen model's provider did not answer with its list. That says
+    /// nothing about the model, so the turn runs and the provider decides. A
+    /// sign-in the provider refused is not this: only the person can fix it.
+    fn list_unread(&self, request: &RunRequest) -> bool {
+        request
+            .model
+            .as_deref()
+            .and_then(|model| self.models.catalog_failure(model))
+            .is_some_and(|reason| !reason.contains(REAUTHORIZE))
     }
     async fn options(
         &self,
@@ -201,14 +214,25 @@ impl NativeHarness {
                 "Model missing from the cached inventory; read it again"
             );
         }
-        let selected = match &request.model {
+        let listed = match &request.model {
             Some(id) => inventory.iter().find(|model| &model.id == id),
             // Credits are spent only on a model the user picked.
-            None => inventory
-                .iter()
-                .find(|model| !model.id.starts_with("managed/") && !model.id.starts_with("local/claude/")),
-        }
-        .ok_or_else(|| {
+            None => inventory.iter().find(|model| {
+                !model.id.starts_with("managed/") && !model.id.starts_with("local/claude/")
+            }),
+        };
+        let chosen = match (listed, request.model.as_deref()) {
+            (Some(model), _) => Some(model.id.as_str()),
+            (None, Some(id)) if self.list_unread(request) => {
+                tracing::warn!(
+                    model = id,
+                    "Model list unread; running the chosen model without its limits"
+                );
+                Some(id)
+            }
+            (None, _) => None,
+        };
+        let chosen = chosen.ok_or_else(|| {
             let credits = request
                 .model
                 .as_deref()
@@ -225,18 +249,21 @@ impl NativeHarness {
                 failure("This model is unavailable. Choose a model from the current catalog.")
             }
         })?;
-        let mut options = Options::new(&selected.id);
+        let mut options = Options::new(chosen);
         self.scheduling.apply(&mut options).map_err(failure)?;
         options.reasoning = request
             .reasoning
             .and_then(|r| serde_json::to_value(r).ok())
             .and_then(|v| v.as_str().map(str::to_owned));
-        if let Some(window) = selected.context_window_tokens {
-            options.window_tokens = window;
-        }
-        options.compact_tokens = selected.auto_compact_token_limit;
-        if let Some(percent) = selected.effective_context_window_percent {
-            options.effective_window_percent = percent;
+        // The list only supplies limits; without it the model's defaults hold.
+        if let Some(model) = listed {
+            if let Some(window) = model.context_window_tokens {
+                options.window_tokens = window;
+            }
+            options.compact_tokens = model.auto_compact_token_limit;
+            if let Some(percent) = model.effective_context_window_percent {
+                options.effective_window_percent = percent;
+            }
         }
         Ok(options)
     }
@@ -351,6 +378,7 @@ impl Harness for NativeHarness {
                 cancel,
                 text: Arc::new(|_| {}),
                 thinking: Arc::new(|_| {}),
+                busy: Arc::new(|| {}),
                 budget: Arc::new(OneRequest),
                 report: Arc::new(|_| {}),
             })

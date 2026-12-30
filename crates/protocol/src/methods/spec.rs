@@ -1006,6 +1006,15 @@ pub const METHODS: &[Method] = &[
     m(SET_RELAY_AUTO_START),
     m(START_RELAY_ACCESS).feature("relay access started"),
     m(STOP_RELAY_ACCESS).feature("relay access stopped"),
+    m(CHAT_LINK_STATUS).route(ChatHost).read().guest_blocked(),
+    m(SHARE_CHAT_LINK)
+        .route(ChatHost)
+        .guest_blocked()
+        .feature("chat link shared"),
+    m(STOP_CHAT_LINK)
+        .route(ChatHost)
+        .guest_blocked()
+        .feature("chat link stopped"),
     m(SELECT_PLUGIN_WORKSPACE),
     m(GET_GIT_WORKSPACE).device().read().deadline(180),
     m(WATCH_GIT_WORKSPACE).device().versioned_stream().read(),

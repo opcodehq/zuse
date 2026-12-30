@@ -461,7 +461,8 @@ impl Interns {
             .map(linked_issue)
             .collect();
         let text = format!(
-            "{body}\n\nStanding worker rules (WORKERS.md):\n{rules}\n\nLinked issues: {}\n\nWork in this computer's isolated checkout. Finish with a short report including verification, links, and blockers; the coordinator receives your final reply and updates its issues.",
+            "{body}{}{rules}\n\nLinked issues: {}\n\nWork in this computer's isolated checkout. Finish with a short report including verification, links, and blockers; the coordinator receives your final reply and updates its issues.",
+            zuse_protocol::presentation::words::REMOTE_WORKER_RULES,
             serde_json::to_string(&issues)?
         );
         Ok(zuse_protocol::presentation::intern_message::envelope(

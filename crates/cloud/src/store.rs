@@ -40,6 +40,9 @@ pub struct Store {
     pub(crate) projects: Option<std::sync::Arc<crate::projects::ProjectControl>>,
     pub(crate) project_templates: std::sync::Arc<std::collections::BTreeMap<String, String>>,
     pub(crate) billing: Option<std::sync::Arc<crate::billing::BillingControl>>,
+    /// Set whenever links can be stopped; whether new ones can be made and
+    /// opened depends on [`crate::shared_chats::FLAG`].
+    pub shared_chats: Option<std::sync::Arc<crate::shared_chats::SharedChats>>,
     pub(crate) pool: PgPool,
     pub(crate) transcripts: Option<std::sync::Arc<crate::transcript::Reader>>,
 }
@@ -367,6 +370,7 @@ impl Store {
             plugins: None,
             provider_connections: None,
             phones: None,
+            shared_chats: None,
             pool,
             billing: None,
             inference_writer: None,

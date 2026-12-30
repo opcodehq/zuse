@@ -62,6 +62,7 @@ export async function startHosted(assets, { latency = 230, wake = 3000, chats = 
       case "CloudComputerControl": return { ok: [] };
       case "CloudAccountStatus": socket.accounts.push(id); return { item: account() };
       case "CloudAccountSignIn":
+        world.askedToSignIn ||= !params?.code;
         if (!params?.code) return { ok: { url: "https://sign-in.invalid/", expiresAt: Date.now() + 60_000 } };
         world.signedIn = true;
         for (const watcher of socket.accounts) later(world.latency, () => socket.reply({ id: watcher, item: account() }));

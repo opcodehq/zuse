@@ -1941,10 +1941,9 @@ mod tests {
             };
             picker.model_menu.list.scroll_to(offset);
             let mut refreshed = models;
-            refreshed.insert(
-                0,
-                super::super::tests::bare_model("managed/qwen-new", "Qwen new"),
-            );
+            let mut new = super::super::tests::bare_model("managed/qwen-new", "Qwen new");
+            new.unlimited = true;
+            refreshed.insert(0, new);
             picker.apply_model_catalog(HarnessId::Zuse, Loadable::Ready(refreshed), cx);
             assert_eq!(picker.detail_row(cx).unwrap().model.id, "managed/qwen-3");
             let _ = picker.reference_items(cx);

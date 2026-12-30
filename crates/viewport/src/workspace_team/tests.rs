@@ -330,7 +330,7 @@ fn typed_and_pasted_addresses_become_chips_once_finished() {
     );
     draft.absorb("last@example.test", true);
     assert_eq!(draft.chips.len(), 4);
-    assert!(invite::valid_email("ada@example.test"));
+    assert!(addresses::valid_email("ada@example.test"));
     for bad in [
         "not-an-email",
         "a@b",
@@ -339,7 +339,7 @@ fn typed_and_pasted_addresses_become_chips_once_finished() {
         "a@test.",
         "a b@example.test",
     ] {
-        assert!(!invite::valid_email(bad), "{bad}");
+        assert!(!addresses::valid_email(bad), "{bad}");
     }
 }
 

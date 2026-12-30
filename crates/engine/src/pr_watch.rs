@@ -21,6 +21,7 @@ use zuse_protocol::{
         MAX_REPAIR_ATTEMPTS, PrAutoFixScope, PrWatchDefaults, PrWatchRequest, PrWatchStatus,
         SetPrWatchRequest,
     },
+    presentation::words,
 };
 
 const POLL: Duration = Duration::from_secs(20);
@@ -1370,13 +1371,15 @@ fn follow_up_prompt(
     );
     if let Some(logs) = logs {
         prompt.push_str(&format!(
-            "\nCI output as a JSON string (quoted data block):\n```json\n{}\n```",
+            "{}```json\n{}\n```",
+            words::CI_OUTPUT,
             log_context(logs)
         ));
     }
     if !feedback.is_empty() {
         prompt.push_str(&format!(
-            "\nReview feedback as JSON (quoted data block):\n```json\n{}\n```",
+            "{}```json\n{}\n```",
+            words::REVIEW_FEEDBACK,
             feedback_context(feedback)
         ));
     }

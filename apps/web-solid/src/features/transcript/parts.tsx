@@ -51,6 +51,25 @@ export function ErrorChip(props: { part: Part<"error"> }) {
   );
 }
 
+/** A question behind a chat link: nobody there can answer it, so all of it is in view. */
+export function SharedQuestion(props: { part: Part<"input"> }) {
+  const questions = () => props.part.questions as { question?: string; options?: string[] }[];
+  return (
+    <div class="t-notice-box">
+      <div class="t-notice">
+        <span class="t-notice-tile"><Icon name="chat-round-line" size={12} /></span>
+        <span class="t-notice-label">Question</span>
+        <span class="t-notice-value">{props.part.resolved ? "Closed" : "Waiting for an answer…"}</span>
+      </div>
+      <div class="t-qa">
+        <For each={questions()}>
+          {q => <div class="t-qa-question">{q.question}<Show when={q.options?.length}><br />{q.options!.join(" · ")}</Show></div>}
+        </For>
+      </div>
+    </div>
+  );
+}
+
 /** A marker for a question the agent asked; the controls live in the docked panel. Once answered, it opens to the question and the answer. Files given with it show either way. */
 export function InputChip(props: { part: Part<"input">; answerTool?: Part<"tool">; device: string | null }) {
   const given = () => answersWithFiles(props.part);

@@ -120,9 +120,7 @@ impl ReviewComment {
 
 pub const COMMENT_ONLY_TEXT: &str = "Address the review comments below.";
 
-pub const COMMENT_BLOCK_HEADER: &str = "Comments on the diff (each cites the file and line it belongs to; L = line number in the original file, R = in the changed file):";
-pub const REVIEW_COMMENT_BLOCK_HEADER: &str =
-    "Review comments (each cites the workspace file and line it belongs to):";
+pub use zuse_protocol::presentation::words::{COMMENT_BLOCK_HEADER, REVIEW_COMMENT_BLOCK_HEADER};
 
 fn side_marker(side: CommentSide) -> String {
     format!(" ({}): ", side.tag())

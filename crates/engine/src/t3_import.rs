@@ -21,6 +21,7 @@ use std::{
     sync::{Mutex, OnceLock, PoisonError},
 };
 use zuse_doc::{MessagePart, MessageRole, MessageStatus, SessionMessageEntry, SidecarPayload};
+use zuse_protocol::presentation::words::ATTACHMENT;
 use zuse_protocol::{
     AgentEvent, AttentionPolicy, Chat, ChatConfig, HarnessId, SandboxLevel, Space, TodoItem,
     TodoStatus, ToolCall, ToolDiff,
@@ -960,8 +961,8 @@ impl Attachments {
             path => MessagePart::Text {
                 id: part_id,
                 text: match path {
-                    Some(path) => format!("[Attachment: {name}; {path}]"),
-                    None => format!("[Attachment: {name}; file unavailable]"),
+                    Some(path) => format!("{ATTACHMENT}{name}; {path}]"),
+                    None => format!("{ATTACHMENT}{name}; file unavailable]"),
                 },
             },
         })

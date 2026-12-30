@@ -144,7 +144,7 @@ function ToolRow(props: {
     if (!part) return textPart() ? { kind: "text", part: textPart()! } : null;
     if (isAgent()) return null;
     const c = callOf(part);
-    if (c.kind === "todo" && c.items?.length) return { kind: "todo", items: c.items };
+    if (c.kind === "todo" && c.items?.some(item => item.text)) return { kind: "todo", items: c.items };
     const ref = shownRef();
     const ready = ref ? blobState(ref) : undefined;
     if (ref && ready?.status === "ready") {

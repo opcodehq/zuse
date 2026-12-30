@@ -106,6 +106,7 @@ fn input() -> ModelInput {
         cancel: CancellationToken::new(),
         text: Arc::new(|_| {}),
         thinking: Arc::new(|_| {}),
+        busy: Arc::new(|| {}),
         budget: Arc::new(Budget),
         report: Arc::new(|_| {}),
     }

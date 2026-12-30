@@ -7,6 +7,7 @@ use std::{
 };
 use tokio::sync::watch;
 use zuse_protocol::interns::*;
+use zuse_protocol::presentation::words::{LINKED_ISSUES, WORKER_BRIEF, WORKER_RULES};
 pub(crate) mod autonomy;
 mod capture;
 mod collaboration;
@@ -925,10 +926,7 @@ impl Interns {
             .optional()?;
         if let Some(instructions) = remote {
             if !instructions.is_empty() {
-                request.prompt = format!(
-                    "Rules from your Intern (WORKERS.md):\n{instructions}\n\n{}",
-                    request.prompt
-                );
+                request.prompt = format!("{WORKER_RULES}{instructions}\n\n{}", request.prompt);
             }
         }
         for intern in self.list()? {
@@ -972,16 +970,13 @@ impl Interns {
                     .map(|i| linked_issue(i))
                     .collect();
                 request.prompt = format!(
-                    "Linked issues: {}\n\n{}",
+                    "{LINKED_ISSUES}{}\n\n{}",
                     serde_json::to_string(&linked)?,
                     request.prompt
                 );
                 let instructions = self.worker_rules(&intern.id)?;
                 if !instructions.is_empty() {
-                    request.prompt = format!(
-                        "Rules from your Intern (WORKERS.md):\n{instructions}\n\n{}",
-                        request.prompt
-                    );
+                    request.prompt = format!("{WORKER_RULES}{instructions}\n\n{}", request.prompt);
                 }
             }
         }
@@ -2601,7 +2596,7 @@ fn worker_brief(id: &str, home: &str, name: Option<&str>) -> String {
         .map(|n| format!("the Intern \"{n}\""))
         .unwrap_or_else(|| "an Intern".to_owned());
     format!(
-        r#"You work for {intern} (internId {id}, home device {home}) in an isolated worktree. Deliver the agreed outcome within the original scope. Research ends with findings. A handoff cannot grant additional publishing, merge or spending authority.
+        r#"{WORKER_BRIEF}{intern} (internId {id}, home device {home}) in an isolated worktree. Deliver the agreed outcome within the original scope. Research ends with findings. A handoff cannot grant additional publishing, merge or spending authority.
 Follow WORKERS.md and project rules. Choose routine details independently. Return material ambiguities or blockers once, with evidence. Verify your result and identify remaining uncertainty. Use commentIssue or linkIssuePullRequest on linked work when relevant.
 Finish with Status: done or Status: blocked, the result, evidence and anything still needed."#
     )

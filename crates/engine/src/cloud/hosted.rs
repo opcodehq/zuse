@@ -140,11 +140,11 @@ impl zuse_serve::hosted::Factory for Factory {
             }
         });
         let retire = account.clone();
-        let authenticated = account;
+        let signed_in = account;
         Ok(zuse_serve::hosted::SessionService {
             rpc: service,
             retire: Arc::new(move || retire.retire()),
-            authenticated: Arc::new(move || authenticated.status().user.is_some()),
+            account: Arc::new(move || signed_in.status().user.map(|user| user.id)),
             closed,
         })
     }

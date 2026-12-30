@@ -28,7 +28,8 @@ const DEFAULT_SESSION_SOCKETS: usize = 8;
 pub struct SessionService {
     pub rpc: Arc<dyn RpcService>,
     pub retire: Arc<dyn Fn() + Send + Sync>,
-    pub authenticated: Arc<dyn Fn() -> bool + Send + Sync>,
+    /// Who is signed in.
+    pub account: Arc<dyn Fn() -> Option<String> + Send + Sync>,
     pub closed: CancellationToken,
 }
 pub trait Factory: Send + Sync {
@@ -51,7 +52,7 @@ impl Entry {
     }
 
     fn deadline(&self) -> tokio::time::Instant {
-        if (self.service.authenticated)() {
+        if (self.service.account)().is_some() {
             self.expires
         } else {
             self.expires.min(self.anonymous_until)
@@ -153,6 +154,13 @@ impl HostedBrowser {
         let mut sessions = self.sessions.lock().ok()?;
         self.prune(&mut sessions);
         sessions.get(Self::cookie_token(headers)?).cloned()
+    }
+    /// Who is signed in to the session a request from the web app carries.
+    pub fn account(&self, headers: &HeaderMap) -> Option<String> {
+        if !self.valid_origin(headers) {
+            return None;
+        }
+        (self.lookup(headers)?.service.account)()
     }
     fn establish(
         &self,

@@ -145,6 +145,7 @@ pub mod run_journal;
 mod running;
 mod secret_broker;
 pub mod sessions;
+pub mod shared_chats;
 pub mod shutdown;
 #[cfg(test)]
 mod signed_in_execution_tests;
@@ -280,6 +281,7 @@ pub struct EngineCore {
     pull_request_links: pull_request_links::PullRequestLinks,
     phone_progress: phone_progress::PhoneProgress,
     phone_widgets: phone_widgets::PhoneWidgets,
+    shared_chats: shared_chats::SharedChats,
     pub account: account::Account,
     pub managed_access: managed_access::AccountClient,
     pub managed_host: managed_access::host::Owner,
@@ -943,6 +945,12 @@ impl EngineCore {
             workspace.clone(),
             sessions.clone(),
         );
+        let shared_chats = shared_chats::SharedChats::open(
+            profile.store_root(),
+            doc_host.clone(),
+            workspace.clone(),
+        )
+        .map_err(|e| EngineError::Other(e.to_string()))?;
         let slack_links = slack_links::SlackLinks::new(
             profile.store_root(),
             interns.clone(),
@@ -976,6 +984,7 @@ impl EngineCore {
             pull_request_links,
             phone_progress,
             phone_widgets: phone_widgets::PhoneWidgets::new(data_dir),
+            shared_chats,
             interns,
             texts,
             mcp_access,
@@ -1075,6 +1084,10 @@ impl EngineCore {
                     .with_account(Some(self.account.clone())),
             );
             self.phone_progress.attach(
+                cloud::identity::CloudIdentity::workspace(auth.clone())
+                    .with_account(Some(self.account.clone())),
+            );
+            self.shared_chats.attach(
                 cloud::identity::CloudIdentity::workspace(auth.clone())
                     .with_account(Some(self.account.clone())),
             );
@@ -1244,6 +1257,7 @@ impl EngineCore {
         .with_pull_request_links(self.pull_request_links.clone())
         .with_phone_progress(self.phone_progress.clone())
         .with_phone_widgets(self.phone_widgets.clone())
+        .with_shared_chats(self.shared_chats.clone())
         .with_previews(self.previews.clone())
         .with_harness_updates(self.harness_updates.clone())
         .with_speech(self.speech.clone());
@@ -1301,6 +1315,7 @@ impl EngineCore {
         self.account.retire();
         self.slack_links.shutdown().await;
         self.pull_request_links.shutdown().await;
+        self.shared_chats.shutdown().await;
         self.project_creation.shutdown().await;
         let reconcile = self
             .cloud_mirror_reconcile

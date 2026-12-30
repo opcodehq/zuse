@@ -3,6 +3,11 @@
 use super::*;
 use futures::StreamExt;
 use reqwest::{Method, Url};
+pub struct VerifiedUser {
+    /// May be empty.
+    pub name: String,
+    pub email: String,
+}
 pub struct WorkosDirectory {
     http: reqwest::Client,
     key: Zeroizing<String>,
@@ -96,6 +101,20 @@ impl WorkosDirectory {
             None,
         )
         .await
+    }
+
+    /// `None` when the account has no address that is known to be theirs.
+    pub(crate) async fn verified_user(&self, id: &str) -> Result<Option<VerifiedUser>, ApiError> {
+        let user = self.user(id).await?;
+        let text = |key: &str| user[key].as_str().unwrap_or_default().trim().to_owned();
+        let email = text("email");
+        let verified = user["id"] == id && user["email_verified"] == true && !email.is_empty();
+        Ok(verified.then(|| VerifiedUser {
+            name: format!("{} {}", text("first_name"), text("last_name"))
+                .trim()
+                .to_owned(),
+            email,
+        }))
     }
 
     pub(crate) async fn invitation(&self, id: &str) -> Result<Value, ApiError> {

@@ -11,11 +11,17 @@ const DEFAULT_MAX_SESSIONS: usize = 128;
 
 pub struct Extension {
     router: axum::Router,
+    browser: zuse_serve::hosted::HostedBrowser,
     shutdown: CancellationToken,
 }
 impl Extension {
     pub fn router(&self) -> axum::Router {
         self.router.clone()
+    }
+    /// Who is signed in to the web app a request comes from.
+    pub fn session(&self) -> crate::shared_chats::Session {
+        let browser = self.browser.clone();
+        Arc::new(move |headers| browser.account(headers))
     }
 }
 impl Drop for Extension {
@@ -90,6 +96,7 @@ fn configured(
         Duration::from_secs(8 * 3600),
     )?
     .with_shutdown(shutdown.clone());
+    let sessions = browser.clone();
     let router = match assets {
         Some(assets) => {
             let assets = assets
@@ -103,7 +110,11 @@ fn configured(
         }
         None => browser.router_with_entry_redirect(),
     };
-    Ok(Extension { router, shutdown })
+    Ok(Extension {
+        router,
+        browser: sessions,
+        shutdown,
+    })
 }
 
 #[cfg(test)]

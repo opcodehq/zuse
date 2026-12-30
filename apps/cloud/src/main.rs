@@ -2250,6 +2250,17 @@ async fn main() -> Result<()> {
                 });
                 store = store.with_plugin_control(plugins);
             }
+            #[cfg(feature = "hosted-browser")]
+            let session = hosted_browser.as_ref().map(|browser| browser.session());
+            #[cfg(not(feature = "hosted-browser"))]
+            let session = None;
+            store.shared_chats = zuse_cloud::shared_chats::SharedChats::from_env(
+                &store,
+                db.pool.clone(),
+                zuse_cloud::objects::R2::from_env()?,
+                session,
+            )
+            .await?;
             let state = AppState {
                 store,
                 identity,

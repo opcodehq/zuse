@@ -38,3 +38,11 @@ test("the page around a view names what the view may reach", async () => {
   assert.equal(closed.headers.get("connection-allowlist"), "(response-origin);webrtc=allow");
   assert.equal(closed.headers.get("cross-origin-embedder-policy"), "require-corp");
 });
+test("a chat link opens its page without asking the cloud service", async t => {
+  t.mock.method(globalThis, "fetch", async () => { throw new Error("not the upstream"); });
+  let asked;
+  const page = new Response("page");
+  const env = { ZUSE_CLOUD_BROWSER_UPSTREAM: "https://api.example", ASSETS: { fetch: async request => { asked = request.url; return page; } } };
+  assert.equal(await worker.fetch(new Request(`${origin}/j/0e6b1a52-54cf-4a43-b6bd-2f5a0f3c9d11`), env), page);
+  assert.equal(asked, `${origin}/share`);
+});

@@ -1227,6 +1227,7 @@ impl Engine {
         let options = self.options();
         let host = self.0.host.clone();
         let report_agent = agent_id.to_owned();
+        let (busy_host, busy_agent) = (host.clone(), report_agent.clone());
         let stage_tools = self.0.stage_tools.clone();
         let storage = self.0.storage_us.clone();
         let input = ModelInput {
@@ -1245,6 +1246,11 @@ impl Engine {
             cancel: cancel.clone(),
             text,
             thinking,
+            busy: Arc::new(move || {
+                busy_host.notify(Event::ModelBusy {
+                    agent_id: busy_agent.clone(),
+                })
+            }),
             budget: Arc::new(self.clone()),
             report: Arc::new(move |mut attempt| {
                 let (tools, count) = lock(&stage_tools)

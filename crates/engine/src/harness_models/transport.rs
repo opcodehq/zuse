@@ -77,7 +77,10 @@ impl Transport {
             }
         }
         if cache.error_until.is_some_and(|at| at > Instant::now()) {
-            return Err(failure("model_inventory_unavailable", None));
+            return cache
+                .value
+                .clone()
+                .ok_or_else(|| failure("model_inventory_unavailable", None));
         }
         let lifetime = self.accounts.lifetime(&connection.id);
         let endpoint =
@@ -119,7 +122,12 @@ impl Transport {
             }
             Err(error) => {
                 cache.error_until = Some(Instant::now() + Duration::from_secs(15));
-                Err(error)
+                if refused(&error) || matches!(error, Error::Interrupted) {
+                    cache.value = None;
+                    return Err(error);
+                }
+                // The list this sign-in last read is better than none.
+                cache.value.clone().ok_or(error)
             }
         }
     }
@@ -290,22 +298,30 @@ impl BrokerHost for Transport {
         let (provider, _) = parse_model(&input.model)?;
         let collect = async {
             let rows = self.sync().await?;
-            Ok(join_all(
+            let read = join_all(
                 rows.into_iter()
                     .filter(|r| r.authorized && r.provider == provider)
                     .map(|row| async move {
-                        let authorized = self
-                            .models(&row)
-                            .await
-                            .is_ok_and(|models| models.iter().any(|model| model.id == input.model));
-                        BrokerConnection {
-                            id: row.id,
-                            authorized,
-                            preferred: row.preferred,
-                        }
+                        let lists = match self.models(&row).await {
+                            Ok(models) => Some(models.iter().any(|model| model.id == input.model)),
+                            Err(error) if refused(&error) => Some(false),
+                            Err(_) => None,
+                        };
+                        (row, lists)
                     }),
             )
-            .await)
+            .await;
+            // A list that could not be read says nothing about the model: the
+            // provider decides, unless another connection does list it.
+            let listed = read.iter().any(|(_, lists)| *lists == Some(true));
+            Ok(read
+                .into_iter()
+                .map(|(row, lists)| BrokerConnection {
+                    id: row.id,
+                    authorized: lists.unwrap_or(!listed),
+                    preferred: row.preferred,
+                })
+                .collect())
         };
         tokio::select! {biased;_=self.stop.cancelled()=>Err(Error::Interrupted),_=input.cancel.cancelled()=>Err(Error::Interrupted),result=collect=>result}
     }
