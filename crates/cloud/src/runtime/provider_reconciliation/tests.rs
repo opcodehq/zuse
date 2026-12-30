@@ -1247,6 +1247,90 @@ async fn the_cost_check_alerts_on_standby_and_on_drift_from_our_meter() {
         .unwrap();
 }
 
+/// Nobody saw the provider account fill up on 2026-12-27 until new computers
+/// were refused. Machines of every environment count, and the alert closes
+/// once there is room again.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_nearly_full_provider_account_is_flagged_until_there_is_room() {
+    let (admin, pool, schema) = fixture().await;
+    let control = control(&pool);
+    let provider = Arc::new(Listing::default());
+    let mut registry = Registry::default();
+    registry.insert(provider.clone()).unwrap();
+    let mut config = config(Mode::Sleep);
+    config.machine_limit = 4;
+    let kind = "cost:machines-near-limit".to_owned();
+    for (held, expected) in [
+        (2, vec![]),
+        (3, vec![(kind.clone(), "boxd".to_owned(), false)]),
+        (2, vec![(kind.clone(), "boxd".to_owned(), true)]),
+    ] {
+        provider.set(
+            (0..held)
+                .map(|n| machine(&format!("other-{n}"), MachineState::Paused))
+                .collect(),
+        );
+        schedule_due(&pool, 0).await;
+        control
+            .provider_reconciliation_once(&registry, &config, NOW)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(alerts(&pool).await, expected, "{held} held");
+    }
+    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
+        .execute(&admin)
+        .await
+        .unwrap();
+}
+
+/// A customer who paid and never got to a chat is flagged after a day, and no
+/// longer once a chat exists.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_customer_with_a_plan_and_no_chat_is_flagged_until_they_start_one() {
+    const DAY: i64 = 24 * HOUR;
+    let (admin, pool, schema) = fixture().await;
+    let control = control(&pool);
+    let registry = Registry::default();
+    for (account, status, since) in [
+        ("user-1", "active", 3 * DAY),
+        ("user-today", "active", HOUR),
+        ("user-gone", "canceled", 3 * DAY),
+    ] {
+        sqlx::query("INSERT INTO api_cloud_billing_periods(period_id,account_id,status,period_start,period_end,included_provider_cost_micros,markup_basis_points,overage_cap_micros,provider_subscription_id,base_price_micros,price_catalog_version,created_at,updated_at) VALUES('period-'||$1,$1,$2,$3,$4,100000,500,50000,'subscription-'||$1,0,'test',0,0)")
+            .bind(account).bind(status).bind(NOW - since).bind(NOW + 20 * DAY).execute(&pool).await.unwrap();
+    }
+    let check = async || {
+        schedule_due(&pool, 0).await;
+        control
+            .cost_anomalies_once(&registry, &config(Mode::Sleep), NOW)
+            .await
+            .unwrap()
+            .unwrap();
+        alerts(&pool).await
+    };
+    let flagged = |closed| vec![("customer:no-chat".to_owned(), "user-1".to_owned(), closed)];
+    assert_eq!(check().await, flagged(false));
+    workspace(
+        &pool,
+        "ws-1",
+        None,
+        "paused",
+        "paused",
+        NOW,
+        "offline",
+        json!({}),
+    )
+    .await;
+    assert_eq!(check().await, flagged(true));
+    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
+        .execute(&admin)
+        .await
+        .unwrap();
+}
+
 /// REGRESSION (2026-12-02, #512): five production and four staging archived
 /// computers ran for one to three weeks because their archive backup gave up
 /// (job failed) while its recovery row stayed `uploading`. facts.sql counted
