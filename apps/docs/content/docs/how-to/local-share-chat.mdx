@@ -1,0 +1,73 @@
+---
+title: "Share a link to a chat"
+icon: Link
+navTitle: "Share a chat"
+description: "Let someone watch a chat on your computer live in their browser, choose who can open the link, and stop when you want."
+section: how-to
+order: 11
+platforms: [desktop]
+providers: []
+prerequisites: [/start/install]
+related: [/how-to/remote-connect-device, /how-to/cloud-start-chat]
+lastVerified: "2026-12-30"
+---
+
+## Goal
+
+Send someone a link that shows a chat as it happens. They need only a browser, and they can't write in the chat.
+
+## Applicability
+
+Use this guide for a chat that runs on your computer or on one you connected. You need to be signed in to Zuse. Cloud chats are shared with people in your workspace from the same **Share** button.
+
+## Steps
+
+1. Open the chat and choose **Share** in its header.
+2. Choose who can watch:
+   - **Anyone with the link** enters a name and needs no account.
+   - **Only people you add** sign in with the email address you add.
+3. Choose how long the link works, from 1 hour to 30 days.
+4. Choose **Create link**, then **Copy link**, and send it to them.
+
+The Share button shows that the chat is shared and how many people are watching. Choose it to see their names, or to change who can watch. Names on a link for anyone are whatever people typed.
+
+## How long a link works
+
+A new link works for 24 hours unless you pick longer. To keep it open, choose **Share**, then **Add time**, and pick how much more it gets. That is added to what is left, up to 30 days from now.
+
+When a link runs out, nobody can open it. Within a week you can choose **Share**, pick a time and choose **Open link again**, and the same link works again. After that the link and its saved copy are deleted.
+
+## What people see
+
+| Shown | Not shown |
+| --- | --- |
+| The chat's title, and messages from you and the agent | Command output |
+| Paths of files the agent reads or changes | File contents and diffs |
+| Commands and searches, cut to one short line, and addresses of web pages it opens | Attachments, pictures and visuals |
+| Questions the agent asks | Your answers and approvals |
+| That a step failed | Error details and the agent's thoughts |
+
+Zuse hides things in commands that look like keys and passwords, but it can't know every secret. Messages are shown as written, so read the chat before you share it. New messages appear on the link too.
+
+The chat is encrypted on your computer with a key that is only in the link. Zuse's servers pass it on and keep the last copy, but can't read it. Anyone can open a link that is for anyone, so treat that link like a password. For a link that is for certain people, Zuse checks their email address when they sign in.
+
+## When your computer is offline
+
+After each finished reply your computer saves an encrypted copy of the chat. While your computer is off, the link shows that copy, with a note above the message box that says when it was last updated. It goes on live when your computer is back. Signing out of Zuse also pauses live updates.
+
+## Stop sharing
+
+Choose **Share**, then **Stop sharing**. The link stops working for everyone and the saved copy is deleted. Sharing the chat again makes a new link. Deleting the chat, or moving it to another computer or the cloud, stops its link too.
+
+Only the computer that made a link can stop it. If you lose that computer, the link stops opening when its time is up. Its saved copy is deleted the next time you share a chat.
+
+## Troubleshooting
+
+- **Sharing a link isn't available on this cloud service yet:** the service you're signed in to doesn't offer links.
+- **The link may still open until Zuse confirms it:** Zuse couldn't be reached. Your computer has stopped sending, and it keeps trying to finish. Choose **Try again** to try now.
+- **Another account shared this chat:** sign in with the account that made the link to change it.
+- **You've shared as many chats as you can:** an account can share 50 chats at a time. Stop one first.
+- **This link has run out:** choose **Share**, then **Open link again**. People can use the link they already have.
+- **This chat isn't shared with you:** the person signed in with another address. Add that address, or they can choose **Use another account**.
+- **This cloud service can't share with certain people yet:** choose **Anyone with the link** instead.
+- **This link doesn't work:** sharing was stopped, or part of the link is missing. Copy the whole link, including what comes after `#`.

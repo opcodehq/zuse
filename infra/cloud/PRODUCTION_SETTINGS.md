@@ -119,6 +119,7 @@ ZUSE_APNS_KEY_ID=...                                # the key's id at Apple
 ZUSE_APNS_TEAM_ID=...
 ZUSE_FCM_ACCOUNT_FILE=/run/zuse/phone-push/google-account.json    # optional, on Android phones
 ZUSE_FCM_CLIENT_FILE=/run/zuse/phone-push/google-services.json
+# ZUSE_CLOUD_SHARED_CHATS=1                         # links to local chats, after a staging run (internal-docs/shared-chats.md)
 ```
 
 The push files live in `<environment>/phone-push/` on the host, as Apple and

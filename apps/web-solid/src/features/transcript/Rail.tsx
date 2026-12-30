@@ -1,6 +1,7 @@
 // The transcript outline (desktop `rail.rs`): a fixed stack of prompt marks at the top right; hovering or
 // clicking opens every prompt as a list, and picking one scrolls the transcript there.
 import { messageLine } from "@/features/interns/messages";
+import { viewOnly } from "@/core/shared-view";
 import type { SessionMessageEntry } from "@/core/protocol";
 import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { parseAttachments, singleLine, userRawText } from "./model";
@@ -27,7 +28,7 @@ const prompts = new Map<string, string>();
 export function railTicks(messages: readonly SessionMessageEntry[]): Tick[] {
   const ticks: Tick[] = [];
   messages.forEach((entry, index) => {
-    if (entry.role !== "user") return;
+    if (entry.role !== "user" || (viewOnly() && !entry.parts.length)) return;
     let prompt = prompts.get(entry.id);
     if (prompt === undefined) {
       const parsed = parseAttachments(messageLine(userRawText(entry)));

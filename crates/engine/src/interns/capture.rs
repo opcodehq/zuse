@@ -55,13 +55,7 @@ struct Unread {
 /// The message without the blocks the composer puts ahead of it: a quoted
 /// reply or a pull request brief is not something the owner said.
 pub(super) fn own_words(text: &str) -> &str {
-    const CLOSE: &str = "\n</context>";
-    let mut rest = text.trim_start();
-    while rest.starts_with("<context label=\"") {
-        let Some(end) = rest.find(CLOSE) else { break };
-        rest = rest[end + CLOSE.len()..].trim_start();
-    }
-    rest.trim_end()
+    zuse_protocol::presentation::words::without_contexts(text).unwrap_or(text)
 }
 
 fn parse(raw: &str) -> Vec<Fact> {

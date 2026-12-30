@@ -23,7 +23,8 @@ import { ACCESS } from "./Controls";
 import { attachmentsFor, clearDraft, clearFailure, fail, focusComposer, restoreAttachments, setDraft, takeAttachments } from "./drafts";
 import { takeUpload } from "./launchUploads";
 import { SearchPicker } from "./Targets";
-import { AnnotationRow, AttachmentsRow, SendFailure, TrayPill } from "./Tray";
+import { AnnotationRow, AttachmentsRow, SendFailure } from "./Tray";
+import { TrayPill } from "./TrayPill";
 export { cloudChosen, cloudTarget, setCloudChosen } from "./cloudCatalog";
 
 type Mode = LaunchDraft["runtimeMode"];

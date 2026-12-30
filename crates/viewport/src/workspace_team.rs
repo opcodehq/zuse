@@ -11,6 +11,7 @@ use crate::settings_style as s;
 use gpui::{prelude::*, *};
 use serde_json::{Value, json};
 use zuse_protocol::methods;
+pub(crate) mod addresses;
 mod admin;
 mod defaults;
 mod dialogs;
@@ -23,7 +24,7 @@ mod view;
 pub use incoming::Invitation;
 pub use invite::InviteStatus;
 /// Monogram avatar shared with the chat Share popover.
-pub(crate) use style::avatar;
+pub(crate) use style::{avatar, person};
 pub use switcher::AccountMenu;
 
 /// Local host navigation, never forwarded to the engine or account API.

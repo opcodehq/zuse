@@ -512,6 +512,11 @@ pub const RESUME_RELAY_ACCESS: &str = "ResumeRelayAccess";
 pub const SET_RELAY_AUTO_START: &str = "SetRelayAutoStart";
 pub const START_RELAY_ACCESS: &str = "StartRelayAccess";
 pub const STOP_RELAY_ACCESS: &str = "StopRelayAccess";
+/// Whether a chat on this computer has a link others can watch it with.
+pub const CHAT_LINK_STATUS: &str = "ChatLinkStatus";
+/// Makes that link, or changes who the one there is opens for and how long.
+pub const SHARE_CHAT_LINK: &str = "ShareChatLink";
+pub const STOP_CHAT_LINK: &str = "StopChatLink";
 
 /// Explicit user selection for new agent plugin sessions; never retried as a read.
 pub const SELECT_PLUGIN_WORKSPACE: &str = "SelectPluginWorkspace";

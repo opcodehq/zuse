@@ -1466,7 +1466,7 @@ impl DocHost {
 
     /// The sessions engine, once wired. `None` before assembly or after
     /// `shutdown_workers` — callers treat both as "executor unavailable".
-    fn sessions(&self) -> Option<SessionsEngine> {
+    pub(crate) fn sessions(&self) -> Option<SessionsEngine> {
         if self.inner.shutdown.is_cancelled() {
             return None;
         }
@@ -7071,7 +7071,7 @@ impl DocHost {
                     sessions,
                     handle,
                     prompt,
-                    message_id.clone(),
+                    Some(message_id.clone().unwrap_or_else(|| entry.id.clone())),
                     entry.issued_at,
                 )
                 .await
@@ -8011,7 +8011,7 @@ pub fn respond_input_prompt(
     questions: &[UserInputQuestion],
     answers: &[UserInputAnswer],
 ) -> String {
-    let mut lines = vec!["Answering your earlier question:".to_string()];
+    let mut lines = vec![zuse_protocol::presentation::words::LATE_ANSWER.to_string()];
     for answer in &answer_files::for_agent(questions, answers) {
         let picked = answer.labels.join(", ");
         let question = questions

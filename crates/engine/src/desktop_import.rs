@@ -12,6 +12,7 @@ use std::{
     path::{Path, PathBuf},
 };
 use zuse_doc::{MessagePart, MessageRole, MessageStatus, SessionMessageEntry};
+use zuse_protocol::presentation::words::IMPORTED;
 use zuse_protocol::{Chat, ChatConfig, HarnessId, SandboxLevel, Space, ToolCall};
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -657,7 +658,7 @@ impl DesktopImport {
                                 parts.push(MessagePart::Text {
                                     id: id("attachment", &key),
                                     text: format!(
-                                        "[Imported attachment: {name}; {}]",
+                                        "{IMPORTED}attachment: {name}; {}]",
                                         attachments
                                             .get(&key)
                                             .map(String::as_str)
@@ -704,7 +705,7 @@ impl DesktopImport {
                     parts.push(MessagePart::Text {
                         id: part_id.clone(),
                         text: format!(
-                            "[Imported tool result]\n{}",
+                            "{IMPORTED}tool result]\n{}",
                             content["output"]
                                 .as_str()
                                 .map(str::to_owned)
@@ -723,7 +724,7 @@ impl DesktopImport {
                     parts.push(MessagePart::Text {
                         id: part_id.clone(),
                         text: format!(
-                            "[Imported {kind}]\n{}",
+                            "{IMPORTED}{kind}]\n{}",
                             text(&content, "text")
                                 .or_else(|| text(&content, "summary"))
                                 .map(str::to_owned)

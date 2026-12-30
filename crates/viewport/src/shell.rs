@@ -99,10 +99,10 @@ pub(super) fn agent_icon(id: &str, model: Option<&str>) -> &'static str {
 }
 
 impl WorkspaceView {
-    /// The Share control's chat: cloud conversations in an organization
-    /// workspace can be shared; local chats show it disabled.
+    /// The Share control's chat: cloud conversations are shared inside their
+    /// organization workspace, local chats by link.
     fn chat_sharing_subject(&self, cx: &App) -> crate::chat_sharing::Subject {
-        use crate::chat_sharing::{Subject, Target};
+        use crate::chat_sharing::{Subject, Target, link::LocalChat};
         if self.cloud.guest || self.cached_only {
             return Subject::Hidden;
         }
@@ -125,15 +125,15 @@ impl WorkspaceView {
                 chat_id: chat.to_owned(),
             });
         }
-        let organization = self
-            .team_card
-            .read(cx)
-            .scope()
-            .is_some_and(|(_, organization)| organization.is_some());
-        if organization && self.selected.is_some() {
-            Subject::Local
-        } else {
-            Subject::Hidden
+        // A link belongs to the person, so it needs a sign-in and no team.
+        let signed_in = self.team_card.read(cx).scope().is_some();
+        let chat = self.selected.as_ref().filter(|_| signed_in);
+        match chat.map(|chat| (chat["id"].as_str(), chat["deviceId"].as_str())) {
+            Some((Some(chat), Some(device))) => Subject::Local(LocalChat {
+                chat: chat.to_owned(),
+                device: device.to_owned(),
+            }),
+            _ => Subject::Hidden,
         }
     }
 

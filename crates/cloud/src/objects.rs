@@ -528,7 +528,9 @@ async fn bounded(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8
 /// Keys this server signs, deletes or purges: inside one workspace or one
 /// scope's Drive.
 fn scoped(key: &str) -> bool {
-    key.starts_with("workspaces/") || key.starts_with("drive/")
+    ["workspaces/", "drive/", "shared-chats/"]
+        .iter()
+        .any(|scope| key.starts_with(scope))
 }
 #[async_trait]
 impl Objects for R2 {
@@ -537,9 +539,9 @@ impl Objects for R2 {
     }
     async fn purge_prefix(&self, prefix: &str) -> Result<bool, ApiError> {
         use futures::{StreamExt, TryStreamExt};
-        // A directory inside one workspace or one scope's Drive:
-        // `workspaces/<id>/` or `drive/<scope>/`, or deeper. Never a
-        // bucket-wide or partial name.
+        // A directory inside one workspace, one scope's Drive or one shared
+        // chat: `workspaces/<id>/`, `drive/<scope>/` or `shared-chats/<id>/`,
+        // or deeper. Never a bucket-wide or partial name.
         let segments: Vec<_> = prefix.split('/').collect();
         let (last, dirs) = segments.split_last().unwrap_or((&"x", &[]));
         let workspace = dirs.len() >= 2

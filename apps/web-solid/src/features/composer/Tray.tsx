@@ -8,7 +8,6 @@ import { writeClipboard } from "@/ui/clipboard";
 import { Icon } from "@/ui/Icon";
 import { ImageViewer } from "@/ui/ImageViewer";
 import { Spinner, toast } from "@/ui/primitives";
-import { type JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
 import { deviceOnline, draftSpace, resolve, selectedChat } from "./catalog";
 import { attachmentsFor, clearFailure, composer, draftFor, fail, focusComposer, removeDraftAnnotation, removeAttachment, setComposer } from "./drafts";
@@ -19,70 +18,17 @@ import { goalPill, queueHeader } from "./cloudSend";
 import { act, conversation, reference, resumeQueue, unrunRecords } from "./messages";
 import { codeWords, heldLabel, needsPerson, notice, queuedRecords } from "./messages/contract";
 import { openCloud } from "./cloudCatalog";
+import { TrayPill } from "./TrayPill";
 import { useUsageResume } from "./usageResume";
 import { canGoBack, undoGoingBack, undoing } from "@/features/transcript/goBack";
 import { draftKey, hasContent, lastPrompt, queueAction, retry, runLive } from "./send";
 
-type Tone = "default" | "warning" | "danger" | "accent";
 
 /** One tray row: icon, medium title, muted subtitle, trailing actions, and optional details below. */
 /** What a person quotes to have a message found: its code and its reference. Wherever one is shown, it can be copied. */
 export function CopyReference(props: { from: string | undefined }) {
   const quote = () => props.from?.match(/\([^)]+\) Reference: [0-9A-Z]{8}/)?.[0];
   return <Show when={quote()}>{found => <button type="button" class="cmp-text-action" title="Copy this message's reference" onClick={() => void navigator.clipboard?.writeText(found())}>Copy reference</button>}</Show>;
-}
-
-export function TrayPill(props: {
-  tone?: Tone;
-  icon?: string;
-  iconElement?: JSX.Element;
-  title: string;
-  subtitle?: string;
-  details?: string;
-  role?: "status" | "alert";
-  children?: JSX.Element;
-}) {
-  const [expanded, setExpanded] = createSignal(false);
-  // The icon sits in the body so the subtitle can wrap back under it, to the left edge.
-  const icon = () => (
-    <span class="cmp-pill-icon">
-      <Show when={props.iconElement} fallback={<Icon name={props.icon ?? "info-circle"} size={14} />}>{props.iconElement}</Show>
-    </span>
-  );
-  return (
-    <div role={props.role ?? "status"}>
-      <div class="cmp-pill" data-tone={props.tone ?? "default"}>
-        <Show
-          when={props.details}
-          fallback={
-            <span class="cmp-pill-body">
-              {icon()}
-              <span class="cmp-pill-title">{props.title}</span>
-              <Show when={props.subtitle && props.subtitle !== props.title}><span class="cmp-pill-sub">{props.subtitle}</span></Show>
-            </span>
-          }
-        >
-          <button
-            type="button"
-            class="cmp-pill-body"
-            aria-expanded={(expanded()) ? "true" : "false"}
-            aria-label={`${expanded() ? "Collapse" : "Expand"} ${props.title}`}
-            onClick={() => setExpanded((v) => !v)}
-          >
-            {icon()}
-            <span class="cmp-pill-title">{props.title}</span>
-            <Show when={props.subtitle && props.subtitle !== props.title}><span class="cmp-pill-sub">{props.subtitle}</span></Show>
-          </button>
-        </Show>
-        <Show when={props.children}>
-          <span class="cmp-pill-actions">{props.children}</span>
-        </Show>
-      </div>
-      <Show when={expanded() && props.details}>
-        <div class="cmp-pill-details">{props.details}</div>
-      </Show>
-    </div>
-  );
 }
 
 function CopyDismiss(props: { copy: string; onDismiss: () => void }) {

@@ -8,7 +8,8 @@ import { setState, state } from "@/core/store";
 import "@/core/chat";
 import { navigate, view } from "@/core/view";
 import { PromptLinkScreen } from "@/features/prompt-links/PromptLinkScreen";
-import { signedIn } from "@/features/plugins-cloud/account";
+import { accountLoaded, signedIn, signIn } from "@/features/plugins-cloud/account";
+import { returnToSharedChat, sharedChatWaits } from "@/features/shared-chat/return";
 import { finishReturn, plugins } from "@/features/plugins-cloud/plugins/state";
 import { startAnalytics } from "@/core/analytics";
 import { App } from "@/shell/App";
@@ -39,6 +40,21 @@ if (pluginReturn) createRoot(dispose => {
     queueMicrotask(dispose);
     navigate({ kind: "plugins" });
     void finishReturn(pluginReturn);
+  });
+});
+
+// Someone came from a shared chat to sign in, and goes back to it.
+if (sharedChatWaits()) createRoot(dispose => {
+  let asked = !!callback;
+  createEffect(() => ({ loaded: hostedBrowser() && accountLoaded(), signedIn: signedIn() }), now => {
+    if (!now.loaded) return;
+    if (now.signedIn) {
+      queueMicrotask(dispose);
+      returnToSharedChat();
+    } else if (!asked) {
+      asked = true;
+      void signIn();
+    }
   });
 });
 

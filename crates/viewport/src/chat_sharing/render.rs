@@ -64,31 +64,38 @@ fn contain_activation(event: &KeyDownEvent, _: &mut Window, cx: &mut App) {
     }
 }
 
-type Choose = Rc<dyn Fn(&mut ChatSharing, &'static str, &mut Context<ChatSharing>)>;
-type Remove = Rc<dyn Fn(&mut ChatSharing, &mut Context<ChatSharing>)>;
+pub(super) type Choose = Rc<dyn Fn(&mut ChatSharing, &'static str, &mut Context<ChatSharing>)>;
+pub(super) type Remove = Rc<dyn Fn(&mut ChatSharing, &mut Context<ChatSharing>)>;
 
 /// One select's contents: what it's called, its options and, for a
 /// person, how to remove them.
-struct SelectSpec {
-    id: SharedString,
-    key: Menu,
-    current: String,
-    label: String,
-    width: f32,
-    options: Vec<(&'static str, String, &'static str)>,
-    choose: Choose,
-    remove: Option<Remove>,
+pub(super) struct SelectSpec {
+    pub id: SharedString,
+    pub key: Menu,
+    pub current: String,
+    pub label: String,
+    pub width: f32,
+    pub options: Vec<(&'static str, String, SharedString)>,
+    pub choose: Choose,
+    pub remove: Option<Remove>,
 }
 
 impl ChatSharing {
     fn button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let enabled = matches!(self.subject, Subject::Cloud(_));
-        let base = div()
+        let watching = self.watching();
+        let shared = watching.is_some();
+        let label: SharedString = match watching {
+            None => "Share".into(),
+            Some(0) => "Shared".into(),
+            Some(count) => format!("{count} watching").into(),
+        };
+        div()
             .id("chat-share-button")
             .role(Role::Button)
-            .aria_label("Share")
+            .aria_label(label.clone())
             .aria_expanded(self.open)
-            .w(px(BUTTON_WIDTH))
+            .min_w(px(BUTTON_WIDTH))
+            .px(px(8.))
             .h(px(26.))
             .flex_none()
             .flex()
@@ -98,16 +105,22 @@ impl ChatSharing {
             .rounded(px(7.))
             .text_size(px(12.))
             .text_color(rgb(TEXT))
-            .child(
+            .whitespace_nowrap()
+            .child(if shared {
+                div()
+                    .size(px(6.))
+                    .mx(px(3.))
+                    .rounded_full()
+                    .bg(kit::accent())
+                    .into_any_element()
+            } else {
                 crate::assets::icon("tool-agent")
                     .size(px(14.))
-                    .text_color(rgb(MUTED)),
-            )
-            .child("Share");
-        if !enabled {
-            return base.opacity(0.45).tip("Only cloud chats can be shared");
-        }
-        base.tab_index(0)
+                    .text_color(rgb(MUTED))
+                    .into_any_element()
+            })
+            .child(label)
+            .tab_index(0)
             .cursor_pointer()
             .when(self.open, |button| button.bg(s::frame_bg()))
             .hover(|button| button.bg(s::frame_bg()))
@@ -132,7 +145,12 @@ impl ChatSharing {
 
     /// The same select the Workspace page uses for member roles. Readers
     /// get plain text.
-    fn select(&self, spec: SelectSpec, enabled: bool, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn select(
+        &self,
+        spec: SelectSpec,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let SelectSpec {
             id,
             key,
@@ -148,11 +166,16 @@ impl ChatSharing {
         }
         let open = self.menu.as_ref() == Some(&key);
         let toggle = key.clone();
+        let saving = match self.pending {
+            Some((_, Kind::Link)) => self.changing.is_some(),
+            pending => pending.is_some(),
+        };
         let mut select = div().relative().flex_none().child(
             kit::select_trigger(id.clone(), label, open)
                 .w(px(width))
                 .on_key_down(contain_activation)
-                .when(self.pending.is_some(), |v| v.opacity(0.6))
+                // Asking a link's computer again and again isn't a change.
+                .when(saving, |v| v.opacity(0.6))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.menu = if this.menu.as_ref() == Some(&toggle) {
                         None
@@ -225,10 +248,10 @@ impl ChatSharing {
         select.into_any_element()
     }
 
-    fn access_options() -> Vec<(&'static str, String, &'static str)> {
+    fn access_options() -> Vec<(&'static str, String, SharedString)> {
         vec![
-            ("view", "Read".into(), "Can read the chat."),
-            ("edit", "Write".into(), "Can also send messages."),
+            ("view", "Read".into(), "Can read the chat.".into()),
+            ("edit", "Write".into(), "Can also send messages.".into()),
         ]
     }
 
@@ -476,9 +499,13 @@ impl ChatSharing {
                                 (
                                     "private",
                                     "Only people added".into(),
-                                    "Nobody else sees it.",
+                                    "Nobody else sees it.".into(),
                                 ),
-                                ("organization", everyone, "Everyone in the workspace."),
+                                (
+                                    "organization",
+                                    everyone,
+                                    "Everyone in the workspace.".into(),
+                                ),
                             ],
                             choose: choose_audience,
                             remove: None,
@@ -556,13 +583,15 @@ impl ChatSharing {
 }
 
 impl Render for ChatSharing {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.subject == Subject::Hidden {
             return div().into_any_element();
         }
         let button = self.button(cx);
         let mut root = div().relative().flex_none().child(button);
-        if self.open && self.target().is_some() {
+        if self.open && matches!(self.subject, Subject::Local(_)) {
+            root = root.child(self.link_dialog(window, cx));
+        } else if self.open {
             let dismiss = cx.entity().downgrade();
             let popover = self
                 .popover(cx)

@@ -14,6 +14,7 @@ use crate::{
     auth::Principal,
     error::ApiError,
     routes::AppState,
+    shared_chats::SharedChats,
 };
 use serde_json::Value;
 use sqlx::{PgPool, Postgres, Transaction};
@@ -210,6 +211,8 @@ const KEPT: &[&str] = &[
     // Removed by the publications step once their objects are purged.
     "zuse_rust_publications",
     "zuse_rust_publication_audit",
+    // Removed by the shared chats step once their copies are purged.
+    "zuse_rust_shared_chats",
     // Removed with their workspace's deletion, by `finish`, or with a listed
     // parent row.
     "zuse_rust_task_command_policies",
@@ -314,7 +317,16 @@ impl AccountDeletions {
             // request must not move that deadline forward indefinitely.
             sqlx::query("UPDATE zuse_rust_publications SET state='unpublished',revision=revision+CASE WHEN state<>'unpublished' THEN 1 ELSE 0 END,upload_expires_at=GREATEST(upload_expires_at,(SELECT requested_at FROM zuse_rust_account_deletions WHERE account_id=$1)+$2),updated_at=GREATEST(updated_at,$3) WHERE owner_id=$1").bind(account).bind(i64::from(zuse_protocol::cloud_assets::LINK_EXPIRES_SECS)*1000).bind(now).execute(&mut *tx).await?;
         }
+        // Nobody could stop these after signing out, so they don't wait.
+        let shares = if present(&mut tx, "zuse_rust_shared_chats").await? {
+            SharedChats::revoke_all(&mut *tx, account).await?
+        } else {
+            vec![]
+        };
         tx.commit().await?;
+        if let Some(shared) = &state.store.shared_chats {
+            shared.end_each(&shares);
+        }
         self.wake.notify_one();
         Ok(())
     }
@@ -446,12 +458,18 @@ impl AccountDeletions {
             "cloud-phones",
             "images",
             "publications",
+            "shared-chats",
             "drive",
         ] {
             // Steps that reach another company's service stay done once done.
             let external = !matches!(
                 step,
-                "cloud-computers" | "cloud-phones" | "images" | "publications" | "drive"
+                "cloud-computers"
+                    | "cloud-phones"
+                    | "images"
+                    | "publications"
+                    | "shared-chats"
+                    | "drive"
             );
             if (external || step == "drive") && claimed.done.iter().any(|d| d == step) {
                 continue;
@@ -473,6 +491,7 @@ impl AccountDeletions {
                 "cloud-computers" => self.delete_computers(state, account, now).await,
                 "cloud-phones" => self.remove_phones(state, account, now).await,
                 "publications" => self.remove_publications(state, account, now).await,
+                "shared-chats" => self.remove_shared_chats(state, account).await,
                 "drive" if waiting.contains(&"cloud-computers") => Ok(false),
                 "drive" => self.remove_drive(state, account).await,
                 // A computer may still be using its image.
@@ -756,6 +775,26 @@ impl AccountDeletions {
         .fetch_one(&self.pool)
         .await?;
         Ok(!remains)
+    }
+
+    /// Links to the account's chats, with the copies kept for them.
+    async fn remove_shared_chats(&self, state: &AppState, account: &str) -> Result<bool, ApiError> {
+        if let Some(shared) = &state.store.shared_chats {
+            return shared.stop_all(account).await.map(|()| true);
+        }
+        let mut tx = self.pool.begin().await?;
+        let remains = present(&mut tx, "zuse_rust_shared_chats").await?
+            && sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM zuse_rust_shared_chats WHERE account_id=$1)",
+            )
+            .bind(account)
+            .fetch_one(&mut *tx)
+            .await?;
+        tx.rollback().await?;
+        if remains {
+            return Err(ApiError::unavailable("shared_chats_disabled"));
+        }
+        Ok(true)
     }
 
     async fn record_done(&self, account: &str, step: &str) -> Result<(), ApiError> {

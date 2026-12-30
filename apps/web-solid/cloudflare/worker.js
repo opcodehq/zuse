@@ -18,6 +18,8 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     if (url.pathname === "/mcp-view.html") return viewPage(url, env);
+    // A chat link opens its own small page. Its secret is after the #, so it never reaches this code.
+    if (url.pathname.startsWith("/j/")) return env.ASSETS.fetch(new Request(new URL("/share", url), request));
     const unavailable = () => Response.json({ controllerUnavailable: true, message: "The cloud workspace service is unavailable. Please try again shortly." }, {
       status: 503,
       headers: { "cache-control": "no-store", "retry-after": "5" },

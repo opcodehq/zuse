@@ -78,6 +78,7 @@ pub mod rewind;
 pub mod rpc_probe;
 pub mod secret_reference;
 pub mod session_commands;
+pub mod shared_chats;
 pub mod sidebar_pins;
 pub mod skew;
 pub mod t3_import;

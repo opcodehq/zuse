@@ -5,6 +5,7 @@ import { shownReport } from "@/features/interns/state";
 import { registerShortcut } from "@/core/keys";
 import { type MessageTarget, messageTarget, setMessageTarget } from "@/core/messageTarget";
 import type { MessagePart, SessionMessageEntry } from "@/core/protocol";
+import { viewOnly } from "@/core/shared-view";
 import { state } from "@/core/store";
 import { view } from "@/core/view";
 import { Icon } from "@/ui/Icon";
@@ -22,7 +23,7 @@ registerShortcut({
   label: "Find in chat",
   inInputs: true,
   // Editors and the terminal keep their own find; elsewhere there is no transcript to search.
-  when: (event) => (view.route.kind === "chat" || view.route.kind === "interns") && !!state.transcript?.chatId && !(event.target as HTMLElement | null)?.closest(".cm-editor, .xterm"),
+  when: (event) => (viewOnly() || view.route.kind === "chat" || view.route.kind === "interns") && !!state.transcript?.chatId && !(event.target as HTMLElement | null)?.closest(".cm-editor, .xterm"),
   run: () => setRequests((n) => n + 1),
 });
 

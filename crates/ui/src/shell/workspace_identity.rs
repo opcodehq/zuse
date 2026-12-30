@@ -180,6 +180,30 @@ impl Shell {
         true
     }
 
+    /// A chat's link is made by the computer that runs the chat; everything
+    /// else about sharing is the workspace's.
+    fn call_for_sharing(
+        &self,
+        request: &zuse_viewport::chat_sharing::Request,
+        cx: &mut Context<Self>,
+    ) -> futures::future::BoxFuture<'static, Result<serde_json::Value, String>> {
+        use futures::FutureExt;
+        let (method, params) = (request.method, request.params.clone());
+        if !zuse_viewport::chat_sharing::link::handles(method) {
+            return self.call_open_workspace(method, params, cx).boxed();
+        }
+        let source = self.chat_surface.read(cx).source();
+        let engine = source.read(cx).engine().cloned();
+        async move {
+            let engine = engine.ok_or("This chat's computer is reconnecting.")?;
+            engine
+                .client()
+                .call(method, params)
+                .await
+                .map_err(|error| error.to_string())
+        }
+        .boxed()
+    }
     /// Call this computer's engine for the open workspace. While a switch
     /// attaches its foreground, the call waits for that connection.
     fn call_open_workspace(
@@ -330,7 +354,7 @@ impl Shell {
     }
     /// The conversation header's Share control follows the displayed chat.
     fn ensure_chat_sharing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        use zuse_viewport::chat_sharing::{ChatSharing, Request, Subject, Target};
+        use zuse_viewport::chat_sharing::{ChatSharing, Request, Subject, Target, link::LocalChat};
         if self.chat_sharing.is_none() {
             let card = cx.new(|cx| ChatSharing::new(window, cx));
             self.chat_sharing_events = Some(cx.subscribe(
@@ -338,7 +362,7 @@ impl Shell {
                 |this, emitting_card, request: &Request, cx| {
                     let card = emitting_card.downgrade();
                     let id = request.id;
-                    let call = this.call_open_workspace(request.method, request.params.clone(), cx);
+                    let call = this.call_for_sharing(request, cx);
                     cx.spawn(async move |this, cx| {
                         let result = call.await;
                         let _ = this.update(cx, |this, cx| {
@@ -359,6 +383,14 @@ impl Shell {
             ));
             self.chat_sharing = Some(card);
         }
+        let local = self.chat(cx).front.cloud().is_none().then(|| {
+            let source = self.chat_surface.read(cx).source();
+            let chat = source.read(cx).selected_chat_row()?;
+            Some(Subject::Local(LocalChat {
+                chat: chat.id.clone(),
+                device: chat.device_id.clone(),
+            }))
+        });
         let subject = {
             let state = self.state.read(cx);
             match (state.cloud_user_id(), state.cloud_organization_id()) {
@@ -377,12 +409,12 @@ impl Shell {
                         } else {
                             Subject::Hidden
                         }
-                    } else if state.selected_chat_row().is_some() {
-                        Subject::Local
                     } else {
-                        Subject::Hidden
+                        local.flatten().unwrap_or_default()
                     }
                 }
+                // A link belongs to the person, so it needs no team.
+                (Some(_), None) => local.flatten().unwrap_or_default(),
                 _ => Subject::Hidden,
             }
         };

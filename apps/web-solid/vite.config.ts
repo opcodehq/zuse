@@ -33,6 +33,10 @@ export default defineConfig({
     target: "es2022",
     // Hex hashes match the fingerprint check in crates/serve/src/assets.rs,
     // so the hosted server gives these files immutable caching.
-    rolldownOptions: { output: { hashCharacters: "hex" } },
+    rolldownOptions: {
+      // `share.html` is the page a chat link opens (see cloudflare/worker.js).
+      input: ["index.html", "share.html"].map(page => fileURLToPath(new URL(page, import.meta.url))),
+      output: { hashCharacters: "hex" },
+    },
   },
 });
