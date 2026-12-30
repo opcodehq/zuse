@@ -1341,18 +1341,18 @@ native-keep_awake_this_computer = Keeping this computer awake
 # Context: Tooltip of the cup in the sidebar and title of its card: the same for another computer. $computer (string): its name.
 native-keep_awake_computer = Keeping { $computer } awake
 
-# Context: Tooltip of the cup in the sidebar and title of its card: the same for several computers. $count (number): how many.
+# Context: Tooltip of the cup in the sidebar: the same for several computers. $count (number): how many.
 native-keep_awake_computers_plural =
     { $count ->
         [one] Keeping 1 computer awake
        *[other] Keeping { $count } computers awake
     }
 
-# Context: Card of the cup in the sidebar: label before the buttons "Plugged in", "Always" and "Never".
+# Context: Card of the cup in the sidebar: a switch. On keeps the computer awake while chats work, off never does.
 native-keep_awake_when = Keep awake
 
-# Context: The same choice as "While plugged in", as a short button in the card of the cup in the sidebar, beside "Always" and "Never".
-native-keep_awake_plugged_in_short = Plugged in
+# Context: Card of the cup in the sidebar: a switch under "Keep awake". On keeps the computer awake on battery too, off only while it is plugged in.
+native-keep_awake_also_on_battery = Also on battery
 
 # Context: Title of the card of the cup in the sidebar when this computer is no longer kept awake.
 native-keep_awake_can_sleep = This computer can sleep now

@@ -1681,7 +1681,7 @@ native-keep_awake_computers_plural =
 
 native-keep_awake_when = Garder éveillé
 
-native-keep_awake_plugged_in_short = Sur secteur
+native-keep_awake_also_on_battery = Aussi sur batterie
 
 native-keep_awake_can_sleep = Cet ordinateur peut se mettre en veille
 

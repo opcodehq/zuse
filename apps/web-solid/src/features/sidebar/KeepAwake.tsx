@@ -1,12 +1,11 @@
 // The footer's cup while Zuse keeps this computer awake, and its card: the chats it is for and the setting
 // (crates/ui/src/shell/keep_awake.rs).
 import { sessionFor, state } from "@/core/store";
-import { Segmented } from "@/features/plugins-cloud/ui";
 import { message } from "@/features/settings/data";
 import { t } from "@/features/settings/i18n";
-import { chooseKeepAwake, keepAwake, keepAwakeChoices, keepAwakeNow, type KeepAwakeWhen, keptAwakeFor } from "@/features/settings/keepAwake";
+import { chooseKeepAwake, keepAwake, keepAwakeNow, type KeepAwakeWhen, keptAwakeFor } from "@/features/settings/keepAwake";
 import { Icon } from "@/ui/Icon";
-import { toast } from "@/ui/primitives";
+import { toast, Toggle } from "@/ui/primitives";
 import { Popover } from "@kobalte/core/popover";
 import { createSignal, For, Show } from "solid-js";
 import { selectChat } from "./actions";
@@ -24,6 +23,7 @@ function Cup() {
   const startedAt = (id: string) => time(sessionFor(id)?.startedAt);
   /** Longest at work first, so a stuck one stands out. */
   const chats = () => (keepAwake()?.chats ?? []).flatMap((id) => state.chats[id] ?? []).sort((a, b) => (startedAt(a.id) || Infinity) - (startedAt(b.id) || Infinity) || 0);
+  const when = () => keepAwake()!.when;
   const choose = (when: KeepAwakeWhen) => { chooseKeepAwake(when).catch((cause) => toast(message(cause), "danger")); };
   return (
     <Show when={awake() || open()}>
@@ -52,9 +52,20 @@ function Cup() {
                 </For>
               </div>
             </Show>
-            <div class="sb-awake-when">
-              <span>{t("native-keep_awake_when", "Keep awake")}</span>
-              <Segmented label={t("native-keep_awake_when", "Keep awake")} value={keepAwake()!.when} items={keepAwakeChoices().map(({ value, label, short }) => ({ value, label: short ?? label }))} onChange={choose} />
+            <div class="sb-awake-setting">
+              <label>
+                <span>{t("native-keep_awake_when", "Keep awake")}</span>
+                <Toggle label={t("native-keep_awake_when", "Keep awake")} checked={when() !== "never"} onChange={(on) => choose(on ? "pluggedIn" : "never")} />
+              </label>
+              <label data-disabled={when() === "never" ? "true" : undefined}>
+                <span>{t("native-keep_awake_also_on_battery", "Also on battery")}</span>
+                <Toggle
+                  label={t("native-keep_awake_also_on_battery", "Also on battery")}
+                  checked={when() === "always"}
+                  disabled={when() === "never"}
+                  onChange={(on) => choose(on ? "always" : "pluggedIn")}
+                />
+              </label>
             </div>
           </Popover.Content>
         </Popover.Portal>

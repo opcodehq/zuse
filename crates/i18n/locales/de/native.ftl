@@ -1681,7 +1681,7 @@ native-keep_awake_computers_plural =
 
 native-keep_awake_when = Wach halten
 
-native-keep_awake_plugged_in_short = Am Strom
+native-keep_awake_also_on_battery = Auch im Akkubetrieb
 
 native-keep_awake_can_sleep = Dieser Computer darf jetzt schlafen
 

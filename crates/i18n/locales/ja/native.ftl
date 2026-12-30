@@ -1678,7 +1678,7 @@ native-keep_awake_computers_plural =
 
 native-keep_awake_when = スリープさせない
 
-native-keep_awake_plugged_in_short = 電源接続中
+native-keep_awake_also_on_battery = バッテリー使用時も
 
 native-keep_awake_can_sleep = このコンピューターはスリープできます
 

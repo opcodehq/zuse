@@ -1678,7 +1678,7 @@ native-keep_awake_computers_plural =
 
 native-keep_awake_when = 절전 방지
 
-native-keep_awake_plugged_in_short = 전원 연결 시
+native-keep_awake_also_on_battery = 배터리 사용 중에도
 
 native-keep_awake_can_sleep = 이제 이 컴퓨터가 절전 모드로 전환될 수 있음
 

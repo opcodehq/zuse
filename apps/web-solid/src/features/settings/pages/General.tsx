@@ -19,7 +19,7 @@ import { data, message } from "../data";
 import { browseFolders, closeFolders, general, joinPath, loadNaming, loadWorktrees, parentPath, saveNaming, saveWorktrees, setGeneral } from "../general";
 import { activeLocale, languageLoadError, LOCALES, t } from "../i18n";
 import { chooseCompactIdle, compactIdle, compactIdleNow, compactIdleOptions, type CompactIdleWhen } from "../compactIdle";
-import { chooseKeepAwake, keepAwake, keepAwakeChoices, keepAwakeNow, type KeepAwakeWhen } from "../keepAwake";
+import { chooseKeepAwake, keepAwake, keepAwakeNow, type KeepAwakeWhen } from "../keepAwake";
 import { ModelPicker } from "../ModelPicker";
 import { pref, PRESET_LABELS, PRESETS, setPref, type CompletionPreset } from "../prefs";
 import { playCompletion } from "../sound";
@@ -747,6 +747,11 @@ function About() {
 function KeepAwake() {
   const [error, setError] = createSignal<string | null>(null);
   const title = () => t("native-keep_awake", "Keep this computer awake");
+  const options = (): { value: KeepAwakeWhen; label: string }[] => [
+    { value: "pluggedIn", label: t("native-keep_awake_plugged_in", "While plugged in") },
+    { value: "always", label: t("native-keep_awake_always", "Always") },
+    { value: "never", label: t("native-keep_awake_never", "Never") },
+  ];
   const choose = (when: KeepAwakeWhen) => {
     setError(null);
     chooseKeepAwake(when).catch((cause) => setError(message(cause)));
@@ -765,7 +770,7 @@ function KeepAwake() {
                 </>
               }
             >
-              <Select value={status().when} options={keepAwakeChoices()} label={title()} width={160} disabled={!!status().unavailable} onChange={choose} />
+              <Select value={status().when} options={options()} label={title()} width={160} disabled={!!status().unavailable} onChange={choose} />
             </Row>
           </Card>
           <Show when={error()}>{(value) => <ErrorStrip>{value()}</ErrorStrip>}</Show>

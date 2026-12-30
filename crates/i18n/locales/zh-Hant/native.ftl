@@ -1678,7 +1678,7 @@ native-keep_awake_computers_plural =
 
 native-keep_awake_when = 保持喚醒
 
-native-keep_awake_plugged_in_short = 接上電源時
+native-keep_awake_also_on_battery = 使用電池時也保持
 
 native-keep_awake_can_sleep = 這台電腦現在可以睡眠
 

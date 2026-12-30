@@ -246,7 +246,7 @@
 /* Keep awake card */
 .menu.sb-awake { width: 312px; padding: 0; overflow: hidden; display: flex; flex-direction: column; font-size: var(--text-base); line-height: 18px; }
 .sb-awake-title { display: flex; align-items: center; gap: 8px; padding: 12px 12px 6px; font-weight: 500; color: var(--text-strong); }
-.sb-awake-title:has(+ .sb-awake-when) { padding-bottom: 12px; }
+.sb-awake-title:has(+ .sb-awake-setting) { padding-bottom: 10px; }
 .sb-awake-title > [data-icon] { flex: none; color: var(--text-muted); }
 .sb-awake-title[data-awake="true"] > [data-icon] { color: var(--accent); }
 .sb-awake-why { margin: 0; padding: 0 12px 12px 36px; color: var(--text-muted); font-size: var(--text-xs); }
@@ -264,14 +264,14 @@
 .sb-awake-chat .sb-avatar { width: 16px; height: 16px; }
 .sb-awake-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sb-awake-chat time { flex: none; color: var(--text-muted); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
-.sb-awake-when {
-  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 12px; padding: 8px 8px 8px 12px;
-  border-top: 1px solid var(--hairline); background: rgb(0 0 0 / 0.03); color: var(--text-muted); font-size: var(--text-xs);
-  --pc-frame: rgb(0 0 0 / 0.1);
+/* At the card's foot, which does not move when the chats above go. */
+.sb-awake-setting { padding: 4px; border-top: 1px solid var(--hairline); }
+.sb-awake-setting label {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; height: 32px; padding: 0 8px;
+  border-radius: var(--radius-popup-item); cursor: pointer;
 }
-[data-theme="dark"] .sb-awake-when { background: rgb(0 0 0 / 0.2); --pc-frame: rgb(0 0 0 / 0.55); --control-selected: rgb(255 255 255 / 0.12); }
-.sb-awake-when .pc-segmented { width: auto; }
-.sb-awake-when .pc-segment { flex: none; }
+.sb-awake-setting label:hover { background: var(--hover); }
+.sb-awake-setting label[data-disabled] { background: none; color: var(--text-muted); cursor: default; }
 
 /* Menus opened from the sidebar share the primitives' .menu surface. */
 .sb-menu-check { margin-left: auto; display: inline-flex; color: var(--text); }

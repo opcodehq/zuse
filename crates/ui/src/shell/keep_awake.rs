@@ -1,9 +1,10 @@
 //! The quiet mark in the sidebar while Zuse keeps a computer awake. Its card
 //! lists the chats it is for and has the setting.
 use super::*;
-use crate::settings::keep_awake::{Computer, choice};
+use crate::settings::keep_awake::Computer;
 use crate::settings::plugins::catalog_ui::{activate, segmented_tabs};
 use zuse_protocol::keep_awake::KeepAwakeWhen;
+use zuse_viewport::privacy::with_dots;
 
 const CARD_WIDTH: f32 = 312.0;
 /// Five chats and a half, so a longer list shows that it goes on.
@@ -18,32 +19,15 @@ pub(super) struct KeepAwakeMenu {
     scroll: gpui::ScrollHandle,
 }
 
-/// What the cup is lit for. With every computer free to sleep, it names
-/// `shown`.
-fn title(computers: &[Computer], shown: &Computer, cx: &App) -> String {
-    let mut awake = computers.iter().filter(|computer| is_awake(computer, cx));
-    let several = awake.clone().count();
-    match awake.next() {
-        Some(_) if several > 1 => tr(cx, |l| {
-            msg::native::keep_awake_computers_plural(l, several as i64)
-        }),
-        Some(only) if only.key == crate::computers::LOCAL => {
-            tr(cx, msg::native::keep_awake_this_computer)
-        }
-        Some(only) => tr(cx, |l| {
-            msg::native::keep_awake_computer(l, only.label.as_str())
-        }),
-        None => can_sleep(shown, cx),
-    }
-}
-
-fn can_sleep(computer: &Computer, cx: &App) -> String {
-    if computer.key == crate::computers::LOCAL {
-        tr(cx, msg::native::keep_awake_can_sleep)
-    } else {
-        tr(cx, |l| {
-            msg::native::keep_awake_computer_can_sleep(l, computer.label.as_str())
-        })
+/// Whether `computer` is awake, in words.
+fn title(computer: &Computer, cx: &App) -> String {
+    let local = computer.key == crate::computers::LOCAL;
+    let name = computer.label.as_str();
+    match (is_awake(computer, cx), local) {
+        (true, true) => tr(cx, msg::native::keep_awake_this_computer),
+        (true, false) => tr(cx, |l| msg::native::keep_awake_computer(l, name)),
+        (false, true) => tr(cx, msg::native::keep_awake_can_sleep),
+        (false, false) => tr(cx, |l| msg::native::keep_awake_computer_can_sleep(l, name)),
     }
 }
 
@@ -87,11 +71,16 @@ impl Shell {
             Some(menu) => computers.retain(|computer| menu.computers.contains(&computer.key)),
             None => computers.retain(|computer| is_awake(computer, cx)),
         }
-        let Some(first) = computers.first() else {
-            self.keep_awake_menu = Default::default();
-            return None;
-        };
-        let text = SharedString::from(title(&computers, first, cx));
+        let text = SharedString::from(match computers.as_slice() {
+            [] => {
+                self.keep_awake_menu = Default::default();
+                return None;
+            }
+            [only] => title(only, cx),
+            several => tr(cx, |l| {
+                msg::native::keep_awake_computers_plural(l, several.len() as i64)
+            }),
+        });
         let open = self.keep_awake_menu.is_open();
         let rail = self.rail_enabled();
         let keys: Vec<_> = computers.iter().map(|c| c.key.clone()).collect();
@@ -180,8 +169,8 @@ impl Shell {
         )
     }
 
-    /// What the computer is awake for, and the setting. Several computers are
-    /// tabs.
+    /// A switch between several computers, and below it all about the one it
+    /// shows: whether that is awake, for which chats, and its own setting.
     fn render_keep_awake_card(
         &self,
         computers: &[Computer],
@@ -195,13 +184,16 @@ impl Shell {
             .position(|computer| computer.key == menu.shown)
             .unwrap_or_default();
         let shown = computers.get(selected)?;
-        let awake = computers.iter().any(|computer| is_awake(computer, cx));
+        let cup = if is_awake(shown, cx) {
+            theme.accent
+        } else {
+            theme.text_muted
+        };
         let chats = self.keep_awake_chats(shown, &menu.scroll, theme, cx);
-        let why = chats.is_none().then(|| {
-            let why = shown.state.read(cx).keep_awake_now(cx);
-            // With no computer awake, the title says it.
-            why.or_else(|| awake.then(|| can_sleep(shown, cx)))
-        });
+        let why = match chats {
+            Some(_) => None,
+            None => shown.state.read(cx).keep_awake_now(cx),
+        };
         Some(
             popover::popover_card_flush(theme)
                 .w(px(CARD_WIDTH))
@@ -211,6 +203,9 @@ impl Shell {
                 .debug_selector(|| "keep-awake-menu".into())
                 .role(gpui::Role::Dialog)
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_keep_awake_menu(cx)))
+                .when(computers.len() > 1, |card| {
+                    card.child(self.keep_awake_computer_switch(computers, selected, theme, cx))
+                })
                 .child(
                     div()
                         .px(px(12.0))
@@ -219,13 +214,12 @@ impl Shell {
                         .flex()
                         .items_center()
                         .gap(px(8.0))
-                        .child(icon(icons::COFFEE).size(px(16.0)).flex_none().text_color(
-                            if awake {
-                                theme.accent
-                            } else {
-                                theme.text_muted
-                            },
-                        ))
+                        .child(
+                            icon(icons::COFFEE)
+                                .size(px(16.0))
+                                .flex_none()
+                                .text_color(cup),
+                        )
                         .child(
                             div()
                                 .flex_1()
@@ -234,18 +228,15 @@ impl Shell {
                                 .text_size(crate::typography::text_sm())
                                 .font_weight(gpui::FontWeight::MEDIUM)
                                 .text_color(theme.text_strong)
-                                .child(title(computers, shown, cx)),
+                                .child(title(shown, cx)),
                         ),
                 )
-                .when(computers.len() > 1, |card| {
-                    card.child(self.keep_awake_tabs(computers, selected, theme, cx))
-                })
                 .children(chats)
-                .children(why.flatten().map(|why| {
+                .children(why.map(|why| {
                     div()
                         .pl(px(36.0))
                         .pr(px(12.0))
-                        .pb(px(12.0))
+                        .pb(px(10.0))
                         .text_size(crate::typography::text_xs())
                         .text_color(theme.text_muted)
                         .child(why)
@@ -255,69 +246,68 @@ impl Shell {
         )
     }
 
-    fn keep_awake_tabs(
+    fn keep_awake_computer_switch(
         &self,
         computers: &[Computer],
         selected: usize,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        div()
-            .id("keep-awake-computers")
-            .role(gpui::Role::TabList)
-            .aria_label("Computers")
-            .px(px(4.0))
-            .pb(px(6.0))
-            .flex()
-            .flex_wrap()
-            .gap(px(2.0))
-            .children(computers.iter().enumerate().map(|(index, computer)| {
-                let active = index == selected;
-                let key = computer.key.clone();
-                let id = SharedString::from(format!("keep-awake-computer-{key}"));
-                let label = SharedString::from(computer.label.clone());
+        let tabs: Vec<_> = computers
+            .iter()
+            .map(|computer| {
                 let status = computer.state.read(cx).keep_awake();
                 let chats = status.map_or(0, |status| status.chats.len());
-                let color = if active { theme.text } else { theme.text_muted };
-                popover::menu_row(theme, active, id.clone())
-                    .id(id)
-                    .role(gpui::Role::Tab)
-                    .aria_label(label.clone())
-                    .aria_selected(active)
-                    .tab_index(0)
-                    .focus_visible(|s| s.bg(crate::theme::card_selected_bg()))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(menu) = this.keep_awake_menu.open_mut() {
-                            menu.shown = key.clone();
-                            menu.scroll = Default::default();
-                            cx.notify();
-                        }
-                    }))
-                    .max_w_full()
-                    .gap(px(6.0))
-                    .text_size(crate::typography::text_xs())
-                    .text_color(color)
-                    .when(active, |tab| tab.font_weight(gpui::FontWeight::MEDIUM))
-                    .child(
-                        icon(if computer.key == crate::computers::LOCAL {
-                            icons::MONITOR
-                        } else {
-                            icons::REMOTE_SERVER
+                let name = with_dots(&computer.label, cx);
+                (name, (chats > 0).then_some(chats))
+            })
+            .collect();
+        let tabs: Vec<_> = tabs
+            .iter()
+            .map(|(name, chats)| (name.as_str(), *chats))
+            .collect();
+        // The control's own fills are for a page. In dark the card is as bright
+        // as its selected segment.
+        let dark = theme.appearance.is_dark();
+        let track = gpui::black().opacity(if dark { 0.3 } else { 0.05 });
+        let shell = cx.weak_entity();
+        div()
+            .px(px(8.0))
+            .pt(px(8.0))
+            .child(
+                segmented_tabs(
+                    theme,
+                    "keep-awake-computer",
+                    &tabs,
+                    selected,
+                    |index, tab| {
+                        let (shell, key) = (shell.clone(), computers[index].key.clone());
+                        let tab = tab
+                            .flex_1()
+                            .justify_center()
+                            .whitespace_nowrap()
+                            .when(dark && index == selected, |tab| {
+                                tab.bg(crate::theme::card_selected_bg())
+                            });
+                        activate(tab, move |_, cx| {
+                            shell
+                                .update(cx, |shell, cx| {
+                                    if let Some(menu) = shell.keep_awake_menu.open_mut() {
+                                        menu.shown = key.clone();
+                                        menu.scroll = Default::default();
+                                        cx.notify();
+                                    }
+                                })
+                                .ok();
                         })
-                        .size(px(14.0))
-                        .flex_none()
-                        .text_color(color),
-                    )
-                    .child(div().min_w_0().truncate().child(SensitiveText::new(label)))
-                    .when(chats > 0, |tab| {
-                        tab.child(
-                            div()
-                                .flex_none()
-                                .text_color(theme.text_muted)
-                                .child(chats.to_string()),
-                        )
-                    })
-            }))
+                    },
+                )
+                .bg(track)
+                .id("keep-awake-computers")
+                .role(gpui::Role::TabList)
+                .aria_label("Computers")
+                .overflow_x_scroll(),
+            )
             .into_any_element()
     }
 
@@ -404,8 +394,8 @@ impl Shell {
         )
     }
 
-    /// The setting of `computer`. The card stays open, so its title shows what
-    /// a choice does.
+    /// The setting of `computer` as two switches. They stay at the card's foot,
+    /// which does not move when the chats above them go.
     fn keep_awake_setting(
         &self,
         computer: &Computer,
@@ -413,67 +403,72 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let status = computer.state.read(cx).keep_awake();
-        let chosen = status.map(|status| status.when).unwrap_or_default();
-        let choices = KeepAwakeWhen::ALL.map(|when| match when {
-            KeepAwakeWhen::PluggedIn => tr(cx, msg::native::keep_awake_plugged_in_short),
-            when => choice(when, cx),
-        });
-        let choices: Vec<_> = choices.iter().map(|label| (label.as_str(), None)).collect();
-        let selected = KeepAwakeWhen::ALL.iter().position(|when| *when == chosen);
-        let label = tr(cx, msg::native::keep_awake_when);
-        let shell = cx.weak_entity();
-        // The control's own fills are for a page. In dark the card is as bright
-        // as its selected segment.
-        let dark = theme.appearance.is_dark();
-        let track = gpui::black().opacity(if dark { 0.3 } else { 0.05 });
+        let when = status.map(|status| status.when).unwrap_or_default();
+        let on = when != KeepAwakeWhen::Never;
+        let on_battery = when == KeepAwakeWhen::Always;
+        let switches = [
+            (
+                tr(cx, msg::native::keep_awake_when),
+                on,
+                true,
+                if on {
+                    KeepAwakeWhen::Never
+                } else {
+                    KeepAwakeWhen::PluggedIn
+                },
+            ),
+            (
+                tr(cx, msg::native::keep_awake_also_on_battery),
+                on_battery,
+                on,
+                if on_battery {
+                    KeepAwakeWhen::PluggedIn
+                } else {
+                    KeepAwakeWhen::Always
+                },
+            ),
+        ];
         div()
-            .pl(px(12.0))
-            .pr(px(8.0))
-            .py(px(8.0))
-            .rounded_b(px(popover::CARD_RADIUS - 1.0))
+            .mt(px(2.0))
+            .p(px(4.0))
             .border_t_1()
             .border_color(crate::theme::hairline(0.08))
-            .bg(popover::dialog_footer_fill(theme))
             .flex()
-            .flex_wrap()
-            .items_center()
-            .justify_between()
-            .gap_x(px(12.0))
-            .gap_y(px(6.0))
-            .child(
-                div()
-                    .flex_none()
-                    .text_size(crate::typography::text_xs())
-                    .text_color(theme.text_muted)
-                    .child(label.clone()),
-            )
-            .child(
-                segmented_tabs(
-                    theme,
-                    "keep-awake-when",
-                    &choices,
-                    selected.unwrap_or_default(),
-                    |index, tab| {
-                        let (shell, state) = (shell.clone(), computer.state.clone());
-                        let tab = tab
-                            .role(gpui::Role::RadioButton)
-                            .when(dark && Some(index) == selected, |tab| {
-                                tab.bg(crate::theme::card_selected_bg())
-                            });
-                        activate(tab, move |_, cx| {
-                            shell
-                                .update(cx, |shell, cx| {
-                                    shell.choose_keep_awake(&state, KeepAwakeWhen::ALL[index], cx)
-                                })
-                                .ok();
+            .flex_col()
+            .children(switches.into_iter().enumerate().map(
+                |(index, (label, on, enabled, next))| {
+                    // One key per computer, so a switch doesn't slide when
+                    // the card turns to another.
+                    let id =
+                        SharedString::from(format!("keep-awake-switch-{index}-{}", computer.key));
+                    let label = SharedString::from(label);
+                    let state = computer.state.clone();
+                    let row = popover::menu_row(theme, false, id.clone())
+                        .id(id.clone())
+                        .h(px(30.0))
+                        .py(px(0.0))
+                        .role(gpui::Role::Switch)
+                        .aria_label(label.clone())
+                        .aria_toggled(if on {
+                            gpui::Toggled::True
+                        } else {
+                            gpui::Toggled::False
                         })
-                    },
-                )
-                .bg(track)
-                .id("keep-awake-setting")
-                .role(gpui::Role::RadioGroup)
-                .aria_label(label),
-            )
+                        .child(div().flex_1().min_w_0().truncate().child(label))
+                        .child(crate::settings::widgets::toggle_switch(theme, on, id));
+                    if enabled {
+                        row.tab_index(0)
+                            .focus_visible(|s| s.bg(crate::theme::card_selected_bg()))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.choose_keep_awake(&state, next, cx)
+                            }))
+                    } else {
+                        row.bg(crate::theme::wash(0.0))
+                            .cursor_default()
+                            .opacity(0.4)
+                    }
+                },
+            ))
             .into_any_element()
     }
 

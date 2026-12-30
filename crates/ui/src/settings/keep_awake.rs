@@ -30,7 +30,7 @@ pub(crate) struct KeepAwakeCard {
     saving: Option<Task<()>>,
 }
 
-pub(crate) fn choice(when: KeepAwakeWhen, cx: &App) -> String {
+fn choice(when: KeepAwakeWhen, cx: &App) -> String {
     match when {
         KeepAwakeWhen::PluggedIn => tr(cx, msg::native::keep_awake_plugged_in),
         KeepAwakeWhen::Always => tr(cx, msg::native::keep_awake_always),
