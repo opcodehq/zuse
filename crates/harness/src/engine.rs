@@ -305,7 +305,7 @@ impl Engine {
                 *role = Message::text(Role::System, format!("{text} {EVERY_MESSAGE}"));
             }
         }
-        state.model = options.model.clone();
+        state.set_model(&options.model);
         state.reasoning = options.reasoning.clone();
         for agent in &mut state.agents {
             if agent.status == Status::Running {
@@ -402,11 +402,7 @@ impl Engine {
             return Ok(());
         }
         let previous = (state.model.clone(), state.reasoning.clone());
-        if state.model != options.model {
-            // The next model has read none of it.
-            state.agents.iter_mut().for_each(|a| a.cached_until = None);
-        }
-        state.model = options.model.clone();
+        state.set_model(&options.model);
         state.reasoning = options.reasoning.clone();
         if let Err(error) = self.persist(&state).await {
             (state.model, state.reasoning) = previous;
