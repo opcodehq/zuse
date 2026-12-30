@@ -194,7 +194,7 @@ function ItemView(props: { item: Item; entry: SessionMessageEntry; ctx: EntryCon
         </Match>
         <Match when={props.item.kind === "fold" && props.item}>
           {(it) => (
-            <FoldHeader id={it().key} tools={it().tools} live={it().live}>
+            <FoldHeader id={it().key} tools={it().tools} compactions={it().compactions} live={it().live}>
               <ItemList items={it().body} entry={props.entry} ctx={props.ctx} />
             </FoldHeader>
           )}

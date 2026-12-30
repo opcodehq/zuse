@@ -1843,6 +1843,9 @@ chat-tool_activity_summary_fetches = 페이지 { $count }개 가져옴
 chat-tool_activity_summary_tools = 도구 { $count }개 사용
 # Variables: count
 chat-tool_group_failed = { $count }개 실패
+# Successful context compactions inside a turn's folded work, after "12 tool calls · 3 messages".
+# Variables: count
+chat-tool_group_compacted = { $count }회 압축
 # Variables: count
 chat-tool_group_agents_done = { $count }개 완료
 # Variables: count

@@ -8,7 +8,7 @@ import type { ToolPart } from "./model";
 // The transcript model re-exports a harness icon helper, whose module needs the Solid JSX compiler; bun has none.
 mock.module("@/ui/harness", () => ({ harnessIcon: () => "" }));
 const { buildItems, foldedText, foldsTurn } = await import("./layout");
-const { compactionOf } = await import("./compaction");
+const { compactedText, compactionOf } = await import("./compaction");
 const { turnsOf, turnText } = await import("./turn");
 
 const filledOf = (parts: readonly MessagePart[]) =>
@@ -69,11 +69,15 @@ test("a settled turn folds its compactions with the work", () => {
   const [fold, ...rest] = build(work, false, true);
   assert.deepEqual(rest, []);
   assert.deepEqual(fold?.kind === "fold" && fold.tools.map((tool) => tool.key), ["t1", "t2"]);
+  assert.equal(fold?.kind === "fold" && compactedText(fold.compactions), "compacted");
   assert.deepEqual(fold?.kind === "fold" && fold.body.map((item) => item.kind), ["group", "compaction", "group"]);
   // Nothing else to fold: it is what the turn did.
   assert.deepEqual(kinds([compaction("c1", true)], false, true), ["compaction"]);
   // In compact mode the one still running stays in sight.
   assert.deepEqual(kinds([compaction("c0", true), ...work, compaction("c2", false)], true, true), ["fold", "compaction"]);
+  // One that never finished is a failure to see, not a step to fold.
+  const [stopped, failed] = build([...work, compaction("c2", false)], false, true);
+  assert.deepEqual([stopped?.kind === "fold" && stopped.compactions, failed?.kind], [1, "compaction"]);
 });
 
 test("a turn split by a limit closes once, with its whole time and every reply it shows", () => {

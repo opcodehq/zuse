@@ -1347,9 +1347,11 @@ pub enum RowKind {
         /// Compact-mode work header. Expanded content is sibling rows tagged
         /// [`Row::compact_fold`], not chips.
         compact_shell: bool,
+        /// Compactions inside a work fold, which its header names.
+        compactions: usize,
     },
     /// A context compaction: a divider between the history it folded and
-    /// what follows. A work fold holds it like any other step, uncounted.
+    /// what follows. A work fold holds the ones that succeeded.
     Compaction(Compaction),
     /// A native workflow run: its own board row (phases × agent tiles),
     /// never folded into a tool group.
@@ -1987,6 +1989,7 @@ pub fn rows_for_entry(
                     tools: Arc::new(tools),
                     live,
                     compact_shell: false,
+                    compactions: 0,
                 },
                 entry_id: entry.id.clone().into(),
                 timestamp: None,
@@ -2523,10 +2526,9 @@ pub fn rows_for_entry(
         // would emit for the work parts, tagged so the fold can hide them.
         // With nothing else to fold, a compaction keeps its own row.
         if !pending_group.is_empty() {
-            let folded = |row: &Row| match row.kind {
-                RowKind::Compaction(state) => state != Compaction::Running,
-                _ => false,
-            };
+            let folded =
+                |row: &Row| matches!(row.kind, RowKind::Compaction(Compaction::Done { .. }));
+            let compactions = rows.iter().filter(|row| folded(row)).count();
             let pos = compact_group_pos.unwrap_or(rows.len());
             let pos = pos - rows[..pos].iter().filter(|row| folded(row)).count();
             rows.retain(|row| !folded(row));
@@ -2536,7 +2538,7 @@ pub fn rows_for_entry(
                 .parts
                 .iter()
                 .enumerate()
-                .filter(|(ix, part)| is_compact_work_part(*ix, part, reply_start, streaming))
+                .filter(|(ix, part)| is_compact_work_part(*ix, part, reply_start))
                 .map(|(_, part)| part.clone())
                 .collect();
             let mut inner = if work_parts.is_empty() {
@@ -2560,7 +2562,7 @@ pub fn rows_for_entry(
             }
             let header = Row {
                 id: work_id,
-                version: tool_fingerprint(&tools, streaming),
+                version: tool_fingerprint(&tools, streaming).wrapping_add(compactions as u64),
                 turn_start: false,
                 kind: RowKind::ToolGroup {
                     summary: if streaming {
@@ -2571,6 +2573,7 @@ pub fn rows_for_entry(
                     tools: Arc::new(tools),
                     live: false,
                     compact_shell: true,
+                    compactions,
                 },
                 entry_id: entry.id.clone().into(),
                 timestamp: None,
@@ -2675,19 +2678,19 @@ pub(crate) fn folds_turn(entry: &SessionMessageEntry, compact_mode: bool) -> boo
         || (entry.role == MessageRole::Assistant && entry.status != Some(MessageStatus::Streaming))
 }
 
-fn is_compact_work_part(
-    ix: usize,
-    part: &MessagePart,
-    reply_start: Option<usize>,
-    streaming: bool,
-) -> bool {
+fn is_compact_work_part(ix: usize, part: &MessagePart, reply_start: Option<usize>) -> bool {
     match part {
-        // Workflow runs, and a compaction while it runs, keep their own row
-        // outside the work fold.
-        MessagePart::Tool { call, resolved, .. } => {
+        // Workflow runs, and a compaction that is running or failed, keep
+        // their own row outside the work fold.
+        MessagePart::Tool {
+            call,
+            resolved,
+            is_error,
+            ..
+        } => {
             !call.is_workflow_run()
                 && !image_generation::is_generation_call(call)
-                && !(streaming && !resolved && zuse_model::is_compaction(call))
+                && (!zuse_model::is_compaction(call) || (*resolved && !is_error))
         }
         MessagePart::Reasoning { text, .. } => !text.trim().is_empty(),
         MessagePart::Text { text, .. } => {
@@ -11673,8 +11676,17 @@ impl Transcript {
                 live,
                 summary,
                 compact_shell,
-                ..
-            } => self.render_tool_group(&row.id, tools, summary, *live, *compact_shell, &theme, cx),
+                compactions,
+            } => self.render_tool_group(
+                &row.id,
+                tools,
+                summary,
+                *live,
+                *compact_shell,
+                *compactions,
+                &theme,
+                cx,
+            ),
             RowKind::WorkflowRun { tool } => self.render_workflow_run(&row.id, tool, &theme, cx),
             RowKind::Compaction(state) => {
                 let shimmer_started =
@@ -12279,6 +12291,7 @@ impl Transcript {
         summary: &ToolGroupSummary,
         live: bool,
         compact_shell: bool,
+        compactions: usize,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -12422,6 +12435,14 @@ impl Transcript {
         let (summary, device_icon) = match computer {
             Some((text, icon)) => (SharedString::from(text), Some(icon)),
             None => (summary, None),
+        };
+        let summary = if compactions > 0 {
+            let l10n = crate::localization::localizer(cx);
+            let separator = msg::chat::tool_group_status_separator(&l10n);
+            let compacted = msg::chat::tool_group_compacted(&l10n, compactions);
+            format!("{summary}{separator}{compacted}").into()
+        } else {
+            summary
         };
 
         // A settled collapsed group has no visible body. Do not construct or
@@ -17181,35 +17202,45 @@ mod tests {
         let done = Compaction::Done {
             tokens: Some((182_000, 24_000)),
         };
-        // Compactions left standing, and those that show once the fold opens.
+        // Compactions left standing, those that show once the fold opens, the
+        // calls the header counts and the compactions it names.
         let shown = |status, compact, parts| {
             let rows = compaction_rows(&assistant("a", status, parts), compact);
-            let calls: usize = rows
+            let (calls, named) = rows
                 .iter()
                 .filter(|row| row.compact_fold.is_none())
-                .map(|row| match &row.kind {
-                    RowKind::ToolGroup { tools, .. } => tools.len(),
-                    _ => 0,
+                .filter_map(|row| match &row.kind {
+                    RowKind::ToolGroup {
+                        tools, compactions, ..
+                    } => Some((tools.len(), *compactions)),
+                    _ => None,
                 })
-                .sum();
+                .fold((0, 0), |sum, group| (sum.0 + group.0, sum.1 + group.1));
             let (folded, standing): (Vec<_>, Vec<_>) =
                 rows.into_iter().partition(|row| row.compact_fold.is_some());
-            (compactions(&standing), compactions(&folded), calls)
+            (compactions(&standing), compactions(&folded), calls, named)
         };
         let work = || vec![tool_part("t1", "ls"), compacted(), tool_part("t2", "pwd")];
         let live = MessageStatus::Streaming;
         let settled = MessageStatus::Complete;
-        assert_eq!(shown(live, false, work()), (vec![done], vec![], 2));
-        assert_eq!(shown(settled, true, work()), (vec![], vec![done], 2));
+        assert_eq!(shown(live, false, work()), (vec![done], vec![], 2, 0));
+        assert_eq!(shown(settled, true, work()), (vec![], vec![done], 2, 1));
         // Nothing else to fold: it is what the turn did.
         let alone = shown(settled, true, vec![compacted()]);
-        assert_eq!(alone, (vec![done], vec![], 0));
+        assert_eq!(alone, (vec![done], vec![], 0, 0));
         // In compact mode the one still running stays in sight.
         let mut running = work();
         running.push(compaction_part("c2", false, None));
         assert_eq!(
             shown(live, true, running),
-            (vec![Compaction::Running], vec![done], 2)
+            (vec![Compaction::Running], vec![done], 2, 1)
+        );
+        // One that never finished is a failure to see, not a step to fold.
+        let mut stopped = work();
+        stopped.push(compaction_part("c2", false, None));
+        assert_eq!(
+            shown(settled, true, stopped),
+            (vec![Compaction::Failed], vec![done], 2, 1)
         );
     }
 

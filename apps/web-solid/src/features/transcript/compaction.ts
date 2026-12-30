@@ -17,3 +17,6 @@ export function compactionOf(part: ToolPart, streaming: boolean): Compaction {
   const [before, after] = (part.output ?? "").match(/\d+/g)?.map(Number) ?? [];
   return { state: "done", tokens: before !== undefined && after !== undefined ? [before, after] : null };
 }
+
+/** What a fold's header says about the compactions inside it. */
+export const compactedText = (count: number) => (count > 1 ? `compacted ${count} times` : count ? "compacted" : "");

@@ -11,6 +11,7 @@ import { Markdown } from "./Markdown";
 import { agentStatus, callBlock, callOf, chipDiffStats, chipLabel, fileBadgeName, filePathOf, formatKb, FULL_OUTPUT_MAX_LINES, groupCollapses, isAgentItem, outputDetail, type OutputDetail, protocolGroupSummary, type ReasoningPart, type TextPart, type TodoItem, type ToolDiff, type ToolDiffStat, toolGroupSummary, toolIcon, type ToolItem, type ToolPart, turnSummary, } from "./model";
 import { FileIcon } from "@/features/workspace/parts";
 import { blobState, fetchBlob, isOpen, toggleOpen } from "./resources";
+import { compactedText } from "./compaction";
 import { internResults } from "./model";
 
 export interface GroupContext {
@@ -66,8 +67,8 @@ export function ToolGroup(props: { id: string; tools: ToolItem[]; live: boolean;
   );
 }
 
-/** A settled turn's single fold header ("12 tool calls · 3 messages") and, when open, its work. */
-export function FoldHeader(props: { id: string; tools: ToolItem[]; live: boolean; children: JSX.Element }) {
+/** A settled turn's single fold header ("12 tool calls · 3 messages · compacted") and, when open, its work. */
+export function FoldHeader(props: { id: string; tools: ToolItem[]; compactions: number; live: boolean; children: JSX.Element }) {
   const open = () => isOpen(props.id);
   const icons = createMemo(() => {
     const seen: string[] = [];
@@ -80,7 +81,8 @@ export function FoldHeader(props: { id: string; tools: ToolItem[]; live: boolean
     return seen;
   });
   const intern = () => view.route.kind === "interns";
-  const text = () => intern() ? internResults(props.tools) : props.live ? toolGroupSummary(props.tools, true).text : turnSummary(props.tools);
+  const work = () => intern() ? internResults(props.tools) : props.live ? toolGroupSummary(props.tools, true).text : turnSummary(props.tools);
+  const text = () => [work(), compactedText(props.compactions)].filter(Boolean).join(" · ");
   return (
     <div class="tool-fold">
       <button type="button" class="tool-group-head" aria-expanded={(open()) ? "true" : "false"} onClick={() => toggleOpen(props.id)}>

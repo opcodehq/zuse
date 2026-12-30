@@ -7,7 +7,7 @@ type Part<K extends MessagePart["kind"]> = Extract<MessagePart, { kind: K }>;
 
 export type Item =
   | { kind: "group"; key: string; tools: ToolItem[]; live: boolean }
-  | { kind: "fold"; key: string; tools: ToolItem[]; body: Item[]; live: boolean }
+  | { kind: "fold"; key: string; tools: ToolItem[]; compactions: number; body: Item[]; live: boolean }
   | { kind: "text"; key: string; part: Part<"text"> }
   | { kind: "image"; key: string; part: Part<"image"> }
   | { kind: "visual"; key: string; part: Part<"visual"> }
@@ -152,9 +152,9 @@ export function buildItems(
     }
   });
   if (compact) {
-    // With nothing else to fold, a compaction keeps its own line. So does one still running.
+    // With nothing else to fold, a compaction keeps its own line. So does one that is running or failed.
     const foldedCompaction = (part: MessagePart): part is ToolPart =>
-      part.kind === "tool" && isCompaction(part) && compactionOf(part, streaming).state !== "running";
+      part.kind === "tool" && isCompaction(part) && compactionOf(part, streaming).state === "done";
     if (group.length) {
       const work: MessagePart[] = [];
       const workFilled: boolean[] = [];
@@ -172,7 +172,7 @@ export function buildItems(
       const folded = (item: Item) => item.kind === "compaction" && foldedCompaction(item.part);
       const at = items.slice(0, foldAt ?? items.length).filter((item) => !folded(item)).length;
       const shown = items.filter((item) => !folded(item));
-      shown.splice(at, 0, { kind: "fold", key: `${id}#work`, tools: group, body, live: streaming });
+      shown.splice(at, 0, { kind: "fold", key: `${id}#work`, tools: group, compactions: items.length - shown.length, body, live: streaming });
       return shown;
     }
   } else flush();

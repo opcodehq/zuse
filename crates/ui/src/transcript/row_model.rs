@@ -89,6 +89,7 @@ fn fold_messages(rows: &mut Vec<Row>, stretch: Vec<(Range<usize>, ToolItem)>) {
         tools: Arc::new(tools),
         live: false,
         compact_shell: false,
+        compactions: 0,
     };
     for run in runs.into_iter().rev() {
         rows.drain(run);
