@@ -22,10 +22,11 @@ async fn key(
     key: &str,
     cx: &mut AsyncApp,
 ) -> anyhow::Result<()> {
+    let keystroke = gpui::Keystroke::parse_with_os(key, gpui::OperatingSystem::Unknown)?;
     dispatch(
         window,
         PlatformInput::KeyDown(gpui::KeyDownEvent {
-            keystroke: gpui::Keystroke::parse(key)?,
+            keystroke: keystroke.clone(),
             is_held: false,
             prefer_character_input: false,
         }),
@@ -33,9 +34,7 @@ async fn key(
     )?;
     dispatch(
         window,
-        PlatformInput::KeyUp(gpui::KeyUpEvent {
-            keystroke: gpui::Keystroke::parse(key)?,
-        }),
+        PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke }),
         cx,
     )?;
     pause(cx, 100).await;

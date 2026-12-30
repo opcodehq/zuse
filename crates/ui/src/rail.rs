@@ -781,7 +781,7 @@ impl Transcript {
                         }
                         "escape" => {
                             this.close_outline(cx);
-                            window.blur();
+                            window.blur(cx);
                         }
                         _ => return,
                     }

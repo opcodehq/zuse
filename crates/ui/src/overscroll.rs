@@ -478,11 +478,3 @@ impl Element for Overscroll {
         }
     }
 }
-
-impl IntoElement for Overscroll {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}

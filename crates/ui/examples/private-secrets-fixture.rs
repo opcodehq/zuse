@@ -81,7 +81,7 @@ fn main() -> anyhow::Result<()> {
                 cx.update(|cx|appearance::set_mode(mode,cx));
                 window.update(cx,|view,_,cx|{ if filled { view.composer.update(cx,|c,cx|if name.contains("reference") {c.fixture_private_secret("op://Work/Example API/credential",cx)} else if name.starts_with("secret") {c.fixture_private_secret("synthetic-demo-token-not-a-credential",cx)} else if name == "question-request-picked.png" {c.fixture_question_pick(cx)} else {c.fixture_question_answer(cx)}); } cx.notify(); }).unwrap();
                 pause(cx).await;
-                gpui::AnyWindowHandle::from(window).update(cx,|_,w,_cx|{w.refresh();let arena=w.draw(_cx);w.present_if_needed();arena.clear();}).unwrap();
+                gpui::AnyWindowHandle::from(window).update(cx,|_,w,_cx|{w.refresh();let arena=w.draw(_cx);w.present_if_needed();arena.clear(_cx);}).unwrap();
                 pause(cx).await;
                 let status = std::process::Command::new("python3")
                     .arg(concat!(env!("CARGO_MANIFEST_DIR"),"/examples/private-secrets-fixture/capture.py"))

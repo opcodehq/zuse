@@ -23,7 +23,7 @@ async fn capture(
 ) -> anyhow::Result<()> {
     window.update(cx, |_, w, cx| {
         w.refresh();
-        w.draw(cx).clear();
+        w.draw(cx).clear(cx);
     })?;
     pause(cx, 400).await;
     let status = std::process::Command::new("python3")

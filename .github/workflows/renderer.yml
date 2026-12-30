@@ -1,0 +1,27 @@
+name: Desktop renderer
+on:
+  pull_request:
+    paths:
+      - .github/workflows/renderer.yml
+      - Cargo.toml
+      - apps/desktop/Cargo.toml
+      - crates/ui/Cargo.toml
+      - crates/viewport/Cargo.toml
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: renderer-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --locked --profile ci -p zuse

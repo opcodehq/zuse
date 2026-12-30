@@ -276,8 +276,12 @@ pub(crate) fn paint_favicon(
         Favicon::Mark(path) => path,
         Favicon::Remote(uri) => match remote_favicon(&uri, window, cx) {
             Some(image) => {
-                let _ =
-                    window.paint_image(bounds, gpui::Corners::all(gpui::px(2.0)), image, 0, false);
+                let _ = zuse_viewport::assets::paint_image(
+                    window,
+                    bounds,
+                    gpui::Corners::all(gpui::px(2.0)),
+                    image,
+                );
                 return;
             }
             None => crate::icons::GLOBE,

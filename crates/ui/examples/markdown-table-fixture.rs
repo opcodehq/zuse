@@ -108,7 +108,7 @@ fn main() -> anyhow::Result<()> {
                         gpui::AnyWindowHandle::from(window).update(
                             cx,
                             |_, w, cx| -> anyhow::Result<()> {
-                                w.draw(cx).clear();
+                                w.draw(cx).clear(cx);
                                 w.render_to_image()?
                                     .save(output.join(format!("table-{name}.png")))?;
                                 Ok(())
@@ -117,7 +117,7 @@ fn main() -> anyhow::Result<()> {
                         if name == "narrow" {
                             gpui::AnyWindowHandle::from(window).update(cx, |_, w, cx| {
                                 w.dispatch_event(
-                                    gpui::PlatformInput::ScrollWheel(gpui::ScrollWheelEvent {
+                                    gpui::PlatformInput::Scroll(gpui::ScrollEvent {
                                         position: gpui::point(px(200.), px(725.)),
                                         delta: gpui::ScrollDelta::Pixels(gpui::point(
                                             px(-350.),
@@ -134,7 +134,7 @@ fn main() -> anyhow::Result<()> {
                             gpui::AnyWindowHandle::from(window).update(
                                 cx,
                                 |_, w, cx| -> anyhow::Result<()> {
-                                    w.draw(cx).clear();
+                                    w.draw(cx).clear(cx);
                                     w.render_to_image()?
                                         .save(output.join("table-narrow-scrolled.png"))?;
                                     Ok(())

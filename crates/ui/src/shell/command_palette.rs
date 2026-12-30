@@ -1500,7 +1500,7 @@ impl Shell {
             | Command::CopyPromptLink { .. } => return None,
         };
         let combo = self.settings.keymap.get(id);
-        let valid = Keystroke::parse(&platform_combo(combo)).is_ok();
+        let valid = parse_keystroke(&platform_combo(combo)).is_ok();
         Some(crate::settings::badge_combo(if valid {
             combo
         } else {

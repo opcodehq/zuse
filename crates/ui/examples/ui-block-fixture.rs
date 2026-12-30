@@ -239,7 +239,7 @@ fn capture(
     name: &str,
 ) -> anyhow::Result<()> {
     window.update(cx, |_, w, cx| {
-        w.draw(cx).clear();
+        w.draw(cx).clear(cx);
         w.present_if_needed();
         let path = dir.join(format!("{name}.png"));
         match w.render_to_image() {

@@ -21,6 +21,7 @@ Zuse uses the following editor foundations. The component base is maintained in 
 
 | Component | Version | License | Source |
 | --- | --- | --- | --- |
+| GPUI Fast and native platform crates | 0.1.16 | Apache-2.0 | https://github.com/longbridge/gpui-fast |
 | gpui-base | 0.5.2 (Zkit snapshot) | Apache-2.0 | https://github.com/opcodehq/zkit |
 | mermaid-rs-renderer | 0.3.1 | MIT | https://github.com/1jehuang/mermaid-rs-renderer |
 | Ropey | 2.0.0-beta.1 | MIT | https://github.com/cessen/ropey |

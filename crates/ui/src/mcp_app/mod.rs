@@ -522,7 +522,7 @@ impl McpApp {
         });
         match focused {
             Some(focused) => window.focus(&focused, cx),
-            None => window.blur(),
+            None => window.blur(cx),
         }
         self.page = Some(Page {
             host,

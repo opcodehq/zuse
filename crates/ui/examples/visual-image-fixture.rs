@@ -110,7 +110,7 @@ fn main() -> anyhow::Result<()> {
                 let any: gpui::AnyWindowHandle = window.into();
                 let result = any.update(cx, |_, window, cx| -> anyhow::Result<()> {
                     window.refresh();
-                    window.draw(cx).clear();
+                    window.draw(cx).clear(cx);
                     window.present_if_needed();
                     match window.render_to_image() {
                         Ok(image) => image.save(&output)?,
