@@ -5,6 +5,9 @@ services:
     environment:
       PRODUCTION_DOMAIN: ${PRODUCTION_DOMAIN:?}
       STAGING_DOMAIN: ${STAGING_DOMAIN:?}
+      # An environment without a relay keeps a name nobody can ask for.
+      PRODUCTION_RELAY: ${PRODUCTION_RELAY_DOMAIN:-http://production-relay.invalid}
+      STAGING_RELAY: ${STAGING_RELAY_DOMAIN:-http://staging-relay.invalid}
     ports:
       - "80:80"
       - "443:443"

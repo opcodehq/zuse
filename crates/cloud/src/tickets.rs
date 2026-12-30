@@ -140,6 +140,23 @@ impl TicketSigner {
         .map_err(|_| ApiError::unavailable("device_token_sign_failed"))
     }
 
+    /// Admits one of the account's computers to Zuse Relay, which checks it
+    /// with this service's public key and asks nobody.
+    pub(crate) fn relay_host(&self, account: &str, now: i64) -> Result<String, ApiError> {
+        use zuse_protocol::phone_relay::{Claims, TICKET_AUDIENCE, TICKET_MS, TICKET_TYPE};
+        let mut header = Header::new(Algorithm::EdDSA);
+        header.typ = Some(TICKET_TYPE.into());
+        let claims = Claims {
+            iss: self.issuer(),
+            aud: TICKET_AUDIENCE.into(),
+            sub: account.into(),
+            iat: now / 1000,
+            exp: (now + TICKET_MS) / 1000,
+        };
+        jsonwebtoken::encode(&header, &claims, &self.key)
+            .map_err(|_| ApiError::unavailable("relay_ticket_sign_failed"))
+    }
+
     pub fn verify_device_access(
         &self,
         token: &str,

@@ -1,7 +1,8 @@
 //! Remote access review fixture: the real Shell and Settings → Devices over a
 //! scripted engine. Nothing here touches a real network or Tailscale.
 //! `FIXTURE_SCENE` picks the state: `missing`, `signin`, `on`, `request`,
-//! `serve-problem`. `ZUSE_OPEN_ROUTE=settings/devices` opens the page;
+//! `serve-problem`, or one of Zuse Relay's: `relay-off`, `relay-signin`,
+//! `relay-soon`, `relay-on`, `relay-paused`, `relay-only`. `ZUSE_OPEN_ROUTE=settings/devices` opens the page;
 //! `FIXTURE_CLICKS="x,y;x,y"` clicks window points before `FIXTURE_OUT` is saved.
 use gpui::{AppContext, Bounds, WindowBounds, WindowOptions, point, px, size};
 use serde_json::{Value, json};
@@ -12,10 +13,34 @@ use zuse_ui::*;
 
 struct Engine {
     scene: String,
+    relay_turned_on: std::sync::atomic::AtomicBool,
 }
 
 impl Engine {
+    fn relay(&self) -> Value {
+        let on = self
+            .relay_turned_on
+            .load(std::sync::atomic::Ordering::Relaxed)
+            || matches!(self.scene.as_str(), "relay-on" | "relay-paused");
+        let problem = match self.scene.as_str() {
+            "relay-signin" => Some("signedOut"),
+            "relay-soon" => Some("unavailable"),
+            _ => None,
+        };
+        let midnight = chrono::Utc::now().timestamp_millis() / 86_400_000 * 86_400_000 + 86_400_000;
+        json!({
+            "running": on, "configured": on, "autoStart": on, "account": true,
+            "origin": on.then_some("https://relay.example.com"),
+            "connected": on, "sessions": usize::from(self.scene == "relay-on"),
+            "problem": problem,
+            "pausedUntil": (self.scene == "relay-paused").then_some(midnight),
+        })
+    }
     fn direct(&self) -> Value {
+        // A computer nothing can reach yet.
+        if self.scene == "relay-only" {
+            return json!({"running": false, "enabled": false, "routes": [], "hostOs": "macos"});
+        }
         let tailnet_on = matches!(self.scene.as_str(), "on" | "request" | "serve-problem");
         let mut routes = vec![json!({"kind": "lan", "origin": "http://192.168.0.108:27657"})];
         if tailnet_on {
@@ -124,7 +149,12 @@ impl RpcService for Engine {
                     RpcReply::value(&json!([]))
                 }
             }
-            methods::RELAY_ACCESS_STATUS => RpcReply::value(&json!({"running": false})),
+            methods::RELAY_ACCESS_STATUS => RpcReply::value(&self.relay()),
+            methods::START_RELAY_ACCESS => {
+                self.relay_turned_on
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                RpcReply::value(&self.relay())
+            }
             methods::LIST_PAIRINGS => RpcReply::value(&json!([
                 {"id": "p1", "label": "Swaraj's iPhone", "createdAt": now - 86_400 * 9, "expiresAt": null, "pairedAt": now - 86_400 * 9},
                 {"id": "p2", "label": "MacBook Air · Tailscale", "createdAt": now - 86_400 * 2, "expiresAt": null, "pairedAt": now - 86_400 * 2},
@@ -180,7 +210,10 @@ fn main() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let _enter = runtime.enter();
     let scene = std::env::var("FIXTURE_SCENE").unwrap_or_else(|_| "on".into());
-    let client = zuse_rpc::memory_client(Arc::new(Engine { scene }));
+    let client = zuse_rpc::memory_client(Arc::new(Engine {
+        scene,
+        relay_turned_on: Default::default(),
+    }));
     let temp = tempfile::tempdir().unwrap();
     let data = temp.path().to_path_buf();
     gpui_platform::application().with_assets(icons::Assets).run(move |cx| {

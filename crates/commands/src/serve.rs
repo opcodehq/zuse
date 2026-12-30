@@ -265,15 +265,15 @@ async fn serve(
     let relayed = relay.is_some();
     if let Some((origin, host_token_file)) = relay {
         // Explicit command-line configuration replaces saved startup settings.
-        runtime.core().relay_access.control().stop().await;
+        let _ = runtime.core().relay_access.control().stop().await;
         if let Err(error) = runtime
             .core()
             .relay_access
             .control()
             .start(
                 zuse_engine::relay_access::Start {
-                    origin,
-                    host_token_file,
+                    origin: Some(origin),
+                    host_token_file: Some(host_token_file),
                 },
                 host.clone(),
             )

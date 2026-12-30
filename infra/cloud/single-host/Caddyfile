@@ -21,3 +21,15 @@
 		lb_try_interval 250ms
 	}
 }
+
+{$PRODUCTION_RELAY} {
+	reverse_proxy zuse-production-relay:8080 {
+		flush_interval -1
+	}
+}
+
+{$STAGING_RELAY} {
+	reverse_proxy zuse-staging-relay:8080 {
+		flush_interval -1
+	}
+}

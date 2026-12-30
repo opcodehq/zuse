@@ -1,0 +1,48 @@
+# Zuse Relay: phones reach computers through it. A project of its own, so
+# deploying the API never ends the sessions passing through here.
+services:
+  relay:
+    image: ${ZUSE_RELAY_IMAGE:?Set an immutable relay image tag or digest}
+    command:
+      - --listen=0.0.0.0:8080
+      - --public-origin=https://${ZUSE_RELAY_DOMAIN:?}
+      - --account-key-file=/etc/zuse/relay-key.json
+      - --account-issuer=${ZUSE_RELAY_ISSUER:?}
+      - --account-daily-gb=${ZUSE_RELAY_DAILY_GB:-5}
+    volumes:
+      - type: bind
+        source: ${ZUSE_CONFIG_DIR:?}/relay-key.json
+        target: /etc/zuse/relay-key.json
+        read_only: true
+        bind:
+          create_host_path: false
+    restart: unless-stopped
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    cpus: ${ZUSE_RELAY_CPUS:-0.5}
+    mem_limit: ${ZUSE_RELAY_MEMORY:-512m}
+    pids_limit: 64
+    # Two sockets per session and one per computer.
+    ulimits:
+      nofile: 32768
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks:
+      edge:
+        aliases: ["zuse-${ZUSE_ENV:?}-relay"]
+    healthcheck:
+      test: [CMD, curl, --fail, --silent, --max-time, "5", http://127.0.0.1:8080/health]
+      interval: 30s
+      timeout: 6s
+      retries: 3
+      start_period: 5s
+
+networks:
+  edge:
+    external: true
+    name: zuse-${ZUSE_ENV:?}-edge

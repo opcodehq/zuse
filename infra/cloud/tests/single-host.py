@@ -185,6 +185,25 @@ class SingleHostTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "staging base pin"):
             deploy.compose(self.root, "production")
 
+    def test_the_relay_is_its_own_project_and_never_gets_the_private_key(self):
+        path = self.root / "staging" / "runtime.env"
+        lines = [line for line in path.read_text().splitlines()
+                 if not line.startswith(("API_ISSUER=", "RELAY_MINT_PRIVATE_JWK="))]
+        key = {"kty": "OKP", "crv": "Ed25519", "x": "public-half", "d": "private-half"}
+        path.write_text("\n".join([*lines, "API_ISSUER=https://stage.example.com",
+                                   "RELAY_MINT_PRIVATE_JWK=" + json.dumps(key)]) + "\n")
+        settings = self.root / "staging" / "relay.env"
+        settings.write_text("ZUSE_RELAY_IMAGE=example/relay:commit\nZUSE_RELAY_DOMAIN=relay.example.com\n")
+        command, env = deploy.relay_compose(self.root, "staging")
+        self.assertIn("zuse-relay-staging", command)
+        written = json.loads((self.root / "staging" / "relay-key.json").read_text())
+        self.assertEqual(written, {"kty": "OKP", "crv": "Ed25519", "x": "public-half"})
+        self.assertNotIn("private-half", json.dumps(env))
+        self.assertEqual(env["ZUSE_RELAY_ISSUER"], "https://stage.example.com")
+        settings.write_text("ZUSE_RELAY_IMAGE=example/relay:commit\nZUSE_RELAY_DOMAIN=https://relay\n")
+        with self.assertRaises(ValueError):
+            deploy.relay_compose(self.root, "staging")
+
     def test_automations_flag_runs_the_automation_worker(self):
         # 2026-12-17: hosts never ran the worker, so no automation ever fired.
         path = self.root / "staging" / "runtime.env"

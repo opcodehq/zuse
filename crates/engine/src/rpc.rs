@@ -3333,7 +3333,11 @@ impl EngineRpc {
             // Admitted control operations finish even if their caller disconnects.
             return tokio::spawn(async move { match method.as_str() {
             methods::RELAY_ACCESS_STATUS => RpcReply::value(&access.status().await),
-            methods::STOP_RELAY_ACCESS => RpcReply::value(&access.stop().await),
+            methods::STOP_RELAY_ACCESS => {
+                let status = access.stop().await
+                    .map_err(|_| RpcError::Failed("Could not save that the relay is off.".into()))?;
+                RpcReply::value(&status)
+            }
             methods::RESUME_RELAY_ACCESS => {
                 let status = access.resume(service.clone()).await
                     .map_err(|_| RpcError::Failed("Could not resume relay access. Check the saved configuration and private credential file.".into()))?;
@@ -3455,7 +3459,10 @@ impl EngineRpc {
                         RpcError::Failed("Could not encode pairing invitation".into())
                     })?;
                     let relay_origin = match &self.relay_access {
-                        Some(access) => access.status().await.origin,
+                        Some(access) => {
+                            let status = access.status().await;
+                            status.origin.filter(|_| status.running)
+                        }
                         None => None,
                     };
                     let managed_origin = self
@@ -3464,8 +3471,8 @@ impl EngineRpc {
                         .map(|host| host.status())
                         .filter(|status| status.enabled && status.account_matches)
                         .and_then(|status| status.endpoint.map(|endpoint| endpoint.http_base_url));
-                    let origin = managed_origin
-                        .or(relay_origin)
+                    let origin = relay_origin
+                        .or(managed_origin)
                         .or(match &self.browser_access {
                             Some(access) => access.status().await.origin,
                             None => None,

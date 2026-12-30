@@ -3830,9 +3830,9 @@ pub(crate) async fn account_request(
         .await
 }
 
-/// Making and stopping links to this account's chats. A link belongs to the
-/// person, so no organization is named.
-pub(crate) async fn chat_link_request(
+/// A request about what belongs to the person, so no organization is named:
+/// links to their chats, and this computer's place on Zuse Relay.
+pub(crate) async fn own_account_request(
     auth: &Auth,
     account: &str,
     verb: reqwest::Method,

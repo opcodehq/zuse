@@ -890,12 +890,30 @@ impl DirectAccess {
     }
     async fn advertise(&self) {
         let mut network = zuse_sync::wake::subscribe_network_changed();
+        let relay = self
+            .0
+            .other
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .relay
+            .as_ref()
+            .map(|relay| relay.watch());
         loop {
             self.refresh_routes().await;
+            let relay_moved = async {
+                let Some(mut relay) = relay.clone() else {
+                    return std::future::pending().await;
+                };
+                let known = relay.borrow_and_update().origin.clone();
+                if relay.wait_for(|now| now.origin != known).await.is_err() {
+                    std::future::pending::<()>().await;
+                }
+            };
             tokio::select! {
                 _ = self.0.closed.cancelled() => return,
                 _ = self.0.refresh.notified() => {},
                 _ = network.recv() => {},
+                _ = relay_moved => {},
                 _ = tokio::time::sleep(REFRESH) => {},
             }
         }

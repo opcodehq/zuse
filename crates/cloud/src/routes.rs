@@ -282,6 +282,7 @@ pub fn router(state: AppState, origins: Vec<HeaderValue>) -> Router {
         .merge(drive::routes())
         .merge(interns::routes())
         .merge(crate::shared_chats::routes())
+        .merge(crate::phone_relay::routes())
         .route("/healthz", get(health))
         .route("/readyz", get(ready))
         .route(

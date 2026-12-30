@@ -1091,6 +1091,10 @@ impl EngineCore {
                 cloud::identity::CloudIdentity::workspace(auth.clone())
                     .with_account(Some(self.account.clone())),
             );
+            self.relay_access.control().attach(
+                cloud::identity::CloudIdentity::workspace(auth.clone())
+                    .with_account(Some(self.account.clone())),
+            );
             *task = Some(cloud::start_mirror_reconciliation(
                 cloud::identity::CloudIdentity::workspace(auth.clone())
                     .with_account(Some(self.account.clone())),

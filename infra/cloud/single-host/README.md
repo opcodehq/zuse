@@ -179,6 +179,29 @@ The Supabase direct endpoint is IPv6-only. The Compose networks enable IPv6;
 verified container connectivity was established. Compose mounts the Supabase CA
 read-only at `/etc/zuse/cloud/database-ca.crt`, and URLs require `verify-full`.
 Do not replace this with the administrator login or disable certificate checks.
+### Zuse Relay
+
+Phones reach people's own computers through it ([how it works](../../../internal-docs/remote.md#zuse-relay)).
+It has no database and is a Compose project of its own, so `up production` never
+ends the sessions passing through it. Restarting the relay does end them; apps
+reconnect within seconds.
+
+1. Point a DNS name at this host and put it in `edge.env` as
+   `PRODUCTION_RELAY_DOMAIN` or `STAGING_RELAY_DOMAIN`.
+2. Build the image from [`relay.Dockerfile`](../relay.Dockerfile) with the
+   `zuse-relay` binary and `dist/web` as `web`.
+3. Write `<environment>/relay.env` with `ZUSE_RELAY_IMAGE` and
+   `ZUSE_RELAY_DOMAIN`. Optional: `ZUSE_RELAY_DAILY_GB` (5 per account),
+   `ZUSE_RELAY_CPUS` and `ZUSE_RELAY_MEMORY`.
+4. `deploy.py up relay-staging`, then `deploy.py up edge`. The latter restarts
+   the ingress and interrupts both environments for a moment.
+5. Check `https://<domain>/health`, set `ZUSE_CLOUD_RELAY_ORIGIN=https://<domain>`
+   in `runtime.env` and `deploy.py up staging`. Only now do apps offer it; without
+   this setting they show "Coming soon".
+
+`deploy.py` gives the relay the public half of `RELAY_MINT_PRIVATE_JWK`. After
+rotating that key, run `up relay-<environment>` again and restart the relay.
+
 See [database bootstrap](../DATABASE.md) for the underlying migration tool.
 
 ## What this enables and what remains

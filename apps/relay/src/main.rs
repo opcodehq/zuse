@@ -1,4 +1,6 @@
-//! Standalone opaque relay; it never starts an agent engine or sees pairing keys.
+//! Zuse Relay as a program. It starts no agents, has no database and never sees
+//! pairing keys.
+mod accounts;
 use clap::Parser;
 use std::{net::SocketAddr, path::PathBuf};
 use zuse_serve::{
@@ -13,8 +15,22 @@ use zuse_serve::{
 struct Args {
     #[arg(long, default_value = "127.0.0.1:27657")]
     listen: SocketAddr,
-    #[arg(long)]
-    host_token_file: PathBuf,
+    /// Admit computers that know this token: a relay for your own.
+    #[arg(
+        long,
+        required_unless_present = "account_key_file",
+        conflicts_with = "account_key_file"
+    )]
+    host_token_file: Option<PathBuf>,
+    /// Admit computers of accounts, with the public key their API signs with.
+    #[arg(long, requires = "account_issuer")]
+    account_key_file: Option<PathBuf>,
+    /// Origin of that API.
+    #[arg(long, requires = "account_key_file")]
+    account_issuer: Option<String>,
+    /// Gigabytes one account may pass through per day.
+    #[arg(long, default_value_t = 5, requires = "account_key_file")]
+    account_daily_gb: u64,
     #[arg(long, default_value = "dist/web")]
     assets: PathBuf,
     #[arg(long, requires = "tls_key")]
@@ -28,7 +44,18 @@ struct Args {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
-    let token = HostToken::read_file(&args.host_token_file)?;
+    let broker = match (
+        &args.host_token_file,
+        &args.account_key_file,
+        &args.account_issuer,
+    ) {
+        (Some(token), ..) => RelayBroker::for_operator(HostToken::read_file(token)?),
+        (None, Some(key), Some(issuer)) => RelayBroker::new(
+            accounts::admit(&std::fs::read_to_string(key)?, issuer)?,
+            Some(args.account_daily_gb.saturating_mul(1_000_000_000)),
+        ),
+        _ => anyhow::bail!("Choose who may use this relay"),
+    };
     let tls = match (args.tls_cert, args.tls_key) {
         (Some(cert), Some(key)) => Some(TlsConfig::from_pem_files(&cert, &key)?),
         (None, None) => None,
@@ -52,7 +79,7 @@ async fn main() -> anyhow::Result<()> {
     );
     let listener = tokio::net::TcpListener::bind(args.listen).await?;
     println!("Zuse relay listening on {}", listener.local_addr()?);
-    RelayBroker::new(token)
+    broker
         .serve_with_shutdown(listener, args.assets, tls, async {
             #[cfg(unix)]
             {

@@ -359,8 +359,8 @@ impl Render for DevicesPage {
                 state.workspace_scope,
             )
         };
-        // Reaching this computer through the account is the relay under another name; the relay
-        // row ("Coming soon") stands for both until it ships.
+        // Reaching this computer through the account is the relay under another name, so the
+        // relay row stands for both.
         let pairing = self.pairing.update(cx, |card, cx| card.parts(None, cx));
         let paired = pairing.device_rows.len();
         let computer_rows = self

@@ -76,7 +76,7 @@ impl Server for CloudIdentity {
         self.user_id()
     }
     async fn create(&self, account: &str, request: Create) -> Result<Created> {
-        let value = crate::cloud::chat_link_request(
+        let value = crate::cloud::own_account_request(
             self,
             account,
             reqwest::Method::POST,
@@ -87,7 +87,7 @@ impl Server for CloudIdentity {
         Ok(serde_json::from_value(value)?)
     }
     async fn update(&self, account: &str, share: Uuid, update: Update) -> Result<Updated> {
-        let value = crate::cloud::chat_link_request(
+        let value = crate::cloud::own_account_request(
             self,
             account,
             reqwest::Method::PATCH,
@@ -98,7 +98,7 @@ impl Server for CloudIdentity {
         Ok(serde_json::from_value(value)?)
     }
     async fn stop(&self, account: &str, share: Uuid) -> Result<()> {
-        crate::cloud::chat_link_request(
+        crate::cloud::own_account_request(
             self,
             account,
             reqwest::Method::DELETE,

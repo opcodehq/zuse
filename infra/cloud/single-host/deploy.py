@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Operate isolated staging/production projects on one Docker host; never source env files."""
 import argparse
+import json
 import os
 from pathlib import Path
 import re
@@ -10,6 +11,8 @@ from urllib.parse import urlsplit, unquote, parse_qs
 
 HERE = Path(__file__).resolve().parent
 ENVIRONMENTS = ("staging", "production")
+# Zuse Relay runs beside each environment and is deployed on its own.
+RELAYS = tuple(f"relay-{name}" for name in ENVIRONMENTS)
 # Worker-only cloud-computer provider keys; mirrors ProviderId::api_key_env.
 PROVIDER_KEYS = ("BOXD_API_KEY", "BOAT_API_KEY", "E2B_API_KEY", "DAYTONA_API_KEY", "PRIZED_API_KEY")
 # What decides whether a message on one of the service's own models may run.
@@ -235,6 +238,36 @@ def verification_scratch(root, name, settings):
     return scratch.inspect(root, name, settings)
 
 
+def relay(root, name):
+    """What the relay needs of its environment: whose tickets it accepts."""
+    settings = read_env(root / name / "relay.env")
+    if not settings.get("ZUSE_RELAY_IMAGE", "").strip():
+        raise ValueError("Set ZUSE_RELAY_IMAGE in relay.env")
+    domain(settings.get("ZUSE_RELAY_DOMAIN", ""))
+    runtime = read_env(root / name / "runtime.env")
+    issuer = runtime.get("API_ISSUER", "").rstrip("/")
+    if urlsplit(issuer).scheme != "https":
+        raise ValueError("Configure API_ISSUER before the relay")
+    key = json.loads(runtime.get("RELAY_MINT_PRIVATE_JWK") or "{}")
+    if key.get("kty") != "OKP" or key.get("crv") != "Ed25519" or not key.get("x"):
+        raise ValueError("Configure RELAY_MINT_PRIVATE_JWK before the relay")
+    public = {part: key[part] for part in ("kty", "crv", "x")}
+    return {**settings, "ZUSE_ENV": name, "ZUSE_CONFIG_DIR": str(root / name),
+            "ZUSE_RELAY_ISSUER": issuer}, public
+
+
+def relay_compose(root, name):
+    settings, public = relay(root, name)
+    process_env = {k: v for k, v in os.environ.items()
+                   if not k.startswith(("COMPOSE_", "ZUSE_"))} | settings
+    # The public half only: the relay checks tickets and signs none.
+    path = root / name / "relay-key.json"
+    path.write_text(json.dumps(public))
+    path.chmod(0o644)
+    return ["docker", "compose", "--project-name", f"zuse-relay-{name}",
+            "--file", str(HERE / "relay.yaml")], process_env
+
+
 def compose(root, name):
     # Do not inherit caller variables that can override --env-file or Docker context.
     # DOCKER_HOST/context remain explicit Docker operator choices; Compose settings do not.
@@ -242,6 +275,9 @@ def compose(root, name):
                    if not k.startswith(("COMPOSE_", "ZUSE_"))}
     if name == "edge":
         settings = read_env(root / "edge.env")
+        for key in ("PRODUCTION_RELAY_DOMAIN", "STAGING_RELAY_DOMAIN"):
+            if settings.get(key):
+                domain(settings[key])
         domain(settings["PRODUCTION_DOMAIN"])
         domain(settings["STAGING_DOMAIN"])
         if settings["PRODUCTION_DOMAIN"] == settings["STAGING_DOMAIN"]:
@@ -303,16 +339,20 @@ def main():
     init.add_argument("--image", required=True)
     for action in ("check", "up", "stop", "status", "logs"):
         cmd = commands.add_parser(action)
-        cmd.add_argument("environment", choices=(*ENVIRONMENTS, "edge"))
+        cmd.add_argument("environment", choices=(*ENVIRONMENTS, "edge", *RELAYS))
     args = parser.parse_args()
     root = args.config_root.resolve()
     if args.command == "init":
         initialize(root, args.production_domain, args.staging_domain, args.image)
         print(f"Created private environment files under {root}. Configure external DB, auth and keys before starting services.")
         return
-    if args.command in ("check", "up") and args.environment != "edge":
-        require_shared_model_settings(root, args.environment)
-    command, process_env = compose(root, args.environment)
+    is_relay = args.environment in RELAYS
+    if is_relay:
+        command, process_env = relay_compose(root, args.environment.removeprefix("relay-"))
+    else:
+        if args.command in ("check", "up") and args.environment != "edge":
+            require_shared_model_settings(root, args.environment)
+        command, process_env = compose(root, args.environment)
     operations = {
         "check": ["config", "--quiet"],
         "up": ["up", "--detach", "--wait", "--wait-timeout", "180"],
@@ -320,7 +360,7 @@ def main():
         "status": ["ps"],
         "logs": ["logs", "--tail", "100", "--follow"],
     }
-    if args.command == "up" and args.environment != "edge":
+    if args.command == "up" and args.environment in ENVIRONMENTS:
         runtime = read_env(root / args.environment / "runtime.env")
         if not runtime.get("ZUSE_CLOUD_DATABASE_URL"):
             raise ValueError("Configure the external Postgres URL before starting services")
@@ -330,7 +370,7 @@ def main():
             raise ValueError("Configure runtime encryption and signing keys before starting services")
         if runtime.get("API_ISSUER", "").startswith("REPLACE_"):
             raise ValueError("Configure the matching control-plane ticket issuer before starting services")
-    if args.command == "up" and args.environment != "edge":
+    if args.command == "up" and args.environment in ENVIRONMENTS:
         worker = read_env(root / args.environment / "worker.env")
         if not any(worker.get(key) for key in PROVIDER_KEYS):
             raise ValueError("Configure at least one worker provider key before starting services")

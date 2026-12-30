@@ -27,6 +27,8 @@ Remote devices control a computer; they do not become it. Repositories, agent pr
 
 Every paired connection is end-to-end encrypted between the device and the computer, whichever route it takes: Wi-Fi, Tailscale, your account, or a relay. A route is only a pipe. If an old address now leads to a different machine, the connection fails instead of talking to it. There is no unencrypted fallback.
 
+Zuse Relay passes encrypted data between your device and your computer and cannot read it. It sees which computer and pairing are talking, how much and when, and stores none of it. It carries up to 5 GB per account per day; after that, Wi-Fi and Tailscale keep working and the relay continues the next day.
+
 Direct connections on the local network accept only peers in private address space.
 
 ## Browsers on the local network

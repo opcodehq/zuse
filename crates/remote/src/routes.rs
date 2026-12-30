@@ -262,7 +262,9 @@ impl RouteTable {
         let mut index = 0;
         self.entries.retain(|entry| {
             let keep = !entry.learned
-                || reported.contains(&entry.route)
+                || reported
+                    .iter()
+                    .any(|route| route.origin == entry.route.origin)
                 || remembered[index]
                 || (entry.route.kind == RouteKind::Tailnet
                     && !reported.iter().any(|route| {
@@ -277,13 +279,24 @@ impl RouteTable {
             {
                 continue;
             }
-            if self.entries.len() < MAX_ROUTES
-                && !self.entries.iter().any(|e| e.route.origin == route.origin)
-            {
+            let known = self
+                .entries
+                .iter_mut()
+                .find(|entry| entry.route.origin == route.origin);
+            if let Some(entry) = known {
+                // A link has only the address, which doesn't tell a relay from
+                // the computer itself.
+                entry.route.kind = route.kind;
+            } else if self.entries.len() < MAX_ROUTES {
                 self.entries.push(Entry::new(route, true));
             }
         }
         before != self.routes()
+    }
+    /// The kind an address has turned out to be.
+    pub fn kind(&self, origin: &str) -> Option<RouteKind> {
+        let entry = self.entries.iter().find(|e| e.route.origin == origin)?;
+        Some(entry.route.kind)
     }
     fn entry_mut(&mut self, route: &Route) -> Option<&mut Entry> {
         self.entries.iter_mut().find(|e| e.route == *route)
@@ -470,6 +483,15 @@ mod tests {
         let mut table = RouteTable::new(relay());
         table.learn(vec![lan(), tailnet()]);
         table
+    }
+
+    #[test]
+    fn the_host_says_which_address_is_a_relay() {
+        let origin = "https://relay.example.com";
+        let mut table = RouteTable::new(route(classify_origin(origin), origin));
+        assert!(table.learn(vec![relay()]));
+        assert_eq!(table.routes(), vec![relay()]);
+        assert!(!table.learn(vec![relay()]));
     }
 
     #[test]

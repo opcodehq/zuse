@@ -13,7 +13,8 @@ import { openAccountComputer, returnToController } from "./account";
 import { addComputer } from "./add";
 import { forget, forgetCurrent, linkFor, openInThisTab, savedComputers } from "./computers";
 import { accountUser, act, clearInvitation, createInvitation, refresh, remote, setRemote, type Peer } from "./remote";
-import { AccountSignIn } from "./signin";
+import { relayOffer, relayReachable, relayText, type Relay } from "./relay-text";
+import { AccountSignIn, signInToAccount } from "./signin";
 import { area, routeLine } from "./status";
 import { Btn, copyText, Details, ErrorStrip, Frame, Glyph, MethodRow, RemoteDialog } from "./ui";
 
@@ -49,6 +50,7 @@ export function DevicesSettings() {
       <div class="cx-stack">
         <Show when={!hostedBrowser()} fallback={<><LinkedComputers open={open} /><BrowserCards /></>}>
         <Frame title="Remote access to this computer" help="Choose how other Zuse apps and browsers can reach this computer." first>
+          <RelayMethod />
           <ServeMethod open={open} />
           <NetworkMethod open={open} />
         </Frame>
@@ -98,6 +100,38 @@ function LinkedComputers(props: { open: (kind: DialogKind) => void }) {
 
 /* Access methods */
 
+/** Zuse's relay with the account signed in on this computer. One people run themselves is under Advanced. */
+function RelayMethod() {
+  const relay = () => (remote.relay ?? {}) as Relay;
+  const offer = () => relayOffer(relay());
+  const time = (at: number) => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const busy = () => remote.busy === M.START_RELAY_ACCESS || remote.busy === M.STOP_RELAY_ACCESS;
+  // Connecting takes a moment after it was turned on.
+  const settling = () => relay().account === true && relay().running === true && !relay().connected && !relay().idle && !relay().problem;
+  createEffect(settling, (now) => {
+    if (!now) return;
+    const timer = setInterval(() => void refresh(), 2000);
+    return () => clearInterval(timer);
+  });
+  const signIn = async () => {
+    const error = await signInToAccount();
+    if (error) toast(error);
+  };
+  return (
+    <Show when={remote.relay && relay().account !== false}>
+      <MethodRow glyph="cloud" title="Zuse Relay" text={relayText(relay(), time)}>
+        <Show when={offer() === "comingSoon"}><span class="cx-note">Coming soon</span></Show>
+        <Show when={offer() === "signIn"}><Btn size="method" onClick={() => void signIn()}>Sign in</Btn></Show>
+        <Show when={offer() === "switch" || relay().running}>
+          <Btn size="method" disabled={remote.busy !== null} onClick={() => void act(relay().running ? M.STOP_RELAY_ACCESS : M.START_RELAY_ACCESS)}>
+            {busy() ? "Updating…" : relay().running ? "Turn off" : "Turn on"}
+          </Btn>
+        </Show>
+      </MethodRow>
+    </Show>
+  );
+}
+
 function ServeMethod(props: { open: (kind: DialogKind) => void }) {
   const host = () => remote.host ?? {};
   const configured = () => host().configured === true;
@@ -142,7 +176,7 @@ function NetworkMethod(props: { open: (kind: DialogKind) => void }) {
 }
 
 function ConnectCard(props: { open: (kind: DialogKind) => void }) {
-  const ready = () => remote.network?.running === true || remote.relay?.running === true || remote.direct?.running === true || remote.host?.tunnelRunning === true;
+  const ready = () => remote.network?.running === true || relayReachable(remote.relay) || remote.direct?.running === true || remote.host?.tunnelRunning === true;
   return (
     <Frame title="Connect another device" help="Create a temporary link that authorizes another Zuse app or browser to use this computer.">
       <div class="cx-row" data-size="method">
@@ -343,11 +377,12 @@ function DirectRows() {
 function RelayCard() {
   const [origin, setOrigin] = createSignal("");
   const [credential, setCredential] = createSignal("");
-  const running = () => remote.relay?.running === true;
-  const auto = () => remote.relay?.autoStart === true;
+  const own = () => remote.relay?.account !== true;
+  const running = () => own() && remote.relay?.running === true;
+  const auto = () => own() && remote.relay?.autoStart === true;
   const change = async () => {
     if (running()) return void (await act(M.STOP_RELAY_ACCESS));
-    if (remote.relay?.configured === true && !origin().trim() && !credential().trim()) return void (await act(M.RESUME_RELAY_ACCESS));
+    if (own() && remote.relay?.configured === true && !origin().trim() && !credential().trim()) return void (await act(M.RESUME_RELAY_ACCESS));
     const reply = await act(M.START_RELAY_ACCESS, { origin: origin().trim(), hostTokenFile: credential().trim() });
     if (reply) {
       setOrigin("");
@@ -355,7 +390,7 @@ function RelayCard() {
     }
   };
   return (
-    <Frame title="Relay access" help="Configure an outbound relay for connections across networks.">
+    <Frame title="Your own relay" help="Connect through a relay you run instead of Zuse Relay.">
       <Show when={remote.relay} fallback={<div class="cx-empty">This computer does not offer relay access.</div>}>
         <div class="cx-row">
           <Details title="Relay" text={running() ? (str(remote.relay?.origin) ?? "Running") : "Stopped"} />

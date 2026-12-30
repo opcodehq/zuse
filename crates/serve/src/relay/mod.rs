@@ -1,9 +1,12 @@
-//! Opaque rendezvous for outbound hosts. Pairing keys never reach the broker.
+//! Zuse Relay, both ends of it. Pairing keys never reach the relay.
+mod accounts;
 mod broker;
 mod host;
-pub use broker::RelayBroker;
-pub use host::{HostStatus, serve_host, serve_host_with_status};
-use std::{io::Read, path::Path, sync::Arc};
+mod standby;
+use axum::extract::ws::{Message, WebSocket};
+pub use broker::{Admit, RelayBroker};
+pub use host::{Admission, HostStatus, Login, Operator, Report, serve_host};
+use std::{io::Read, path::Path, sync::Arc, time::Duration};
 use subtle::ConstantTimeEq;
 pub use zuse_remote::normalized_origin as validate_origin;
 /// Operator-issued routing credential, independent of every Noise pairing key.
@@ -35,7 +38,24 @@ impl HostToken {
     fn matches(&self, candidate: &str) -> bool {
         bool::from(self.0.as_bytes().ct_eq(candidate.as_bytes()))
     }
-    fn header(&self) -> String {
-        format!("Bearer {}", self.0)
+    /// Admits this token's holders, all as one account.
+    pub fn admit(self) -> Admit {
+        Arc::new(move |candidate| self.matches(candidate).then(|| "operator".to_owned()))
     }
+    fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |time| time.as_millis() as i64)
+}
+/// `None` when the other end is gone or takes nothing.
+async fn send(socket: &mut WebSocket, message: Message) -> Option<()> {
+    tokio::time::timeout(Duration::from_secs(10), socket.send(message))
+        .await
+        .ok()?
+        .ok()
 }

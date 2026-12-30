@@ -727,6 +727,11 @@ impl Link {
 
     fn learn(&mut self, routes: Vec<Route>) {
         if self.table.learn(routes) {
+            for socket in self.sockets.values_mut() {
+                if let Some(kind) = self.table.kind(&socket.route.origin) {
+                    socket.route.kind = kind;
+                }
+            }
             self.effects.saved = Some(self.table.saved());
         }
     }

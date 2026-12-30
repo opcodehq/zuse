@@ -18,7 +18,7 @@ Remote access lets another device use a computer that is already running Zuse. T
 
 In the desktop app, open **Settings → Remote access**. The page has three parts:
 
-- **This computer** shows whether other devices can reach it, the **Connect device** button, and a switch for each way to connect: **Wi-Fi** and **Tailscale**. **Zuse Relay** is listed as coming soon.
+- **This computer** shows whether other devices can reach it, the **Connect device** button, and a switch for each way to connect: **Zuse Relay**, **Wi-Fi** and **Tailscale**.
 - **Devices** lists every paired phone, browser, and computer with a **Revoke** button, plus computers linked to your Zuse account. The **+** button adds another computer to this app.
 - **Advanced settings** holds browser access at an address and certificate you choose, Tailscale HTTPS, and the device registry for your workspace.
 
@@ -28,6 +28,7 @@ On a computer without a display, the same options are flags on [`zuse serve`](/s
 
 | Way | Reaches the computer from | Turn it on |
 | --- | --- | --- |
+| **Zuse Relay** | Paired devices on any network. You need to be signed in to Zuse on the computer, not on the phone. | The **Zuse Relay** switch |
 | **Wi-Fi** | Devices on the same network | The **Wi-Fi** switch, or `zuse serve --lan` |
 | **Tailscale** | Devices on your tailnet, at home or away. Headscale works too. | The **Tailscale** switch, or `zuse serve --lan` |
 | **Zuse account** | Devices signed in to your account, from any network | `zuse link`, or `zuse serve --account` |

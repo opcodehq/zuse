@@ -8,6 +8,7 @@ use crate::{
 };
 use gpui::{prelude::*, *};
 use serde_json::{Value, json};
+use zuse_protocol::presentation::phone_relay::{Offer, Relay};
 use zuse_rpc::methods;
 use zuse_viewport::privacy::{self, SensitiveText};
 
@@ -18,8 +19,8 @@ pub struct PairingCard {
     relay_status: Value,
     direct_status: Value,
     tailscale_status: Value,
-    relay_origin: Entity<ComposerInput>,
-    relay_credential: Entity<ComposerInput>,
+    /// Looks again while turning on or signing in settles.
+    relay_poll: Option<Task<()>>,
     peers: Vec<zuse_remote::PeerMetadata>,
     invitation: Option<zuse_remote::PairedTarget>,
     browser_link: Option<String>,
@@ -113,10 +114,7 @@ impl PairingCard {
             this.relay_status = Value::Null;
             this.direct_status = Value::Null;
             this.tailscale_status = Value::Null;
-            this.relay_origin
-                .update(cx, |input, cx| input.set_text("", cx));
-            this.relay_credential
-                .update(cx, |input, cx| input.set_text("", cx));
+            this.relay_poll = None;
             this.busy = false;
             this.error = None;
             this.refresh(cx);
@@ -130,15 +128,11 @@ impl PairingCard {
         let key = cx.new(|cx| ComposerInput::new("Private key file path", cx));
         let destination = cx
             .new(|cx| ComposerInput::new("Paste a private pairing link", cx).with_sensitive_text());
-        let relay_origin = cx.new(|cx| ComposerInput::new("https://relay.example.com", cx));
-        let relay_credential =
-            cx.new(|cx| ComposerInput::new("Private host credential file on this computer", cx));
         let mut card = Self {
             relay_status: Value::Null,
             direct_status: Value::Null,
             tailscale_status: Value::Null,
-            relay_origin,
-            relay_credential,
+            relay_poll: None,
             state,
             engine,
             status: Value::Null,
@@ -255,6 +249,52 @@ impl PairingCard {
             });
         }));
     }
+    fn relay(&self) -> Relay {
+        serde_json::from_value(self.relay_status.clone()).unwrap_or_default()
+    }
+    fn relay_text(&self) -> String {
+        self.relay().text(|until| {
+            chrono::DateTime::from_timestamp_millis(until)
+                .map(|at| at.with_timezone(&chrono::Local).format("%H:%M").to_string())
+                .unwrap_or_default()
+        })
+    }
+    /// Follows the relay for a few minutes after it was turned on or someone
+    /// went to sign in, until it is connected.
+    fn follow_relay(&mut self, cx: &mut Context<Self>) {
+        let Some(engine) = self.engine.clone() else {
+            return;
+        };
+        let epoch = self.epoch;
+        self.relay_poll = Some(cx.spawn(async move |this, cx| {
+            for _ in 0..90 {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(2))
+                    .await;
+                let Ok(status) = engine
+                    .client()
+                    .call(methods::RELAY_ACCESS_STATUS, json!({}))
+                    .await
+                else {
+                    return;
+                };
+                let settled = this.update(cx, |card, cx| {
+                    if card.epoch != epoch {
+                        return true;
+                    }
+                    card.relay_status = status;
+                    cx.notify();
+                    let relay = card.relay();
+                    relay.connected
+                        || relay.idle
+                        || (!relay.running && relay.offer() != Offer::SignIn)
+                });
+                if settled.unwrap_or(true) {
+                    return;
+                }
+            }
+        }));
+    }
     fn schedule_tailscale_poll(&mut self, cx: &mut Context<Self>) {
         let Some(engine) = self.engine.clone() else {
             return;
@@ -316,6 +356,11 @@ impl PairingCard {
         let Some(engine) = self.engine.clone() else {
             return;
         };
+        let params = if method == methods::CLOUD_ACCOUNT_SIGN_IN {
+            engine.account_sign_in_params()
+        } else {
+            params
+        };
         self.busy = true;
         self.error = None;
         let epoch = self.epoch;
@@ -344,7 +389,26 @@ impl PairingCard {
                             card.browser_link=value["browserOrigin"].as_str().filter(|origin|value["origin"].as_str()!=Some(*origin)).zip(value["fragment"].as_str()).map(|(origin,fragment)|format!("{origin}/{fragment}"));
                             if card.invitation.is_none(){card.error=Some("The code was created, but no address can reach this computer yet. Turn on access first.".into());}
                         }else if matches!(method, methods::REVOKE_PAIRING | methods::START_DIRECT_ACCESS | methods::STOP_DIRECT_ACCESS | methods::START_RELAY_ACCESS | methods::STOP_RELAY_ACCESS | methods::RESUME_RELAY_ACCESS | methods::SET_RELAY_AUTO_START){card.invitation=None;}
-                        if method != methods::CREATE_PAIRING && !matches!(card.dialog, Some(Dialog::Mcp)) {
+                        if method == methods::CLOUD_ACCOUNT_SIGN_IN {
+                            if let Some(url) = zuse_viewport::onboarding::sign_in_url(&value) {
+                                cx.open_url(url);
+                            }
+                            card.follow_relay(cx);
+                        }
+                        // The pair dialog turns the relay on for a computer nothing else can reach.
+                        let for_code = method == methods::START_RELAY_ACCESS
+                            && matches!(card.dialog, Some(Dialog::Pair));
+                        if method == methods::START_RELAY_ACCESS {
+                            card.relay_status = value;
+                            card.follow_relay(cx);
+                        }
+                        if for_code {
+                            if card.relay().reachable() {
+                                card.create(cx);
+                            } else {
+                                card.error = Some(card.relay_text());
+                            }
+                        } else if method != methods::CREATE_PAIRING && !matches!(card.dialog, Some(Dialog::Mcp)) {
                             card.dialog = None;
                         }
                         card.refresh(cx);
@@ -862,10 +926,19 @@ impl PairingCard {
             });
         }));
     }
-    /// Shows a fresh code and watches for the device that scans it.
+    /// Whether another device can get to this computer at all.
+    fn reachable(&self) -> bool {
+        self.direct_status["running"] == true
+            || self.relay().reachable()
+            || self.status["running"] == true
+    }
+    /// Shows a fresh code and watches for the device that scans it. A computer
+    /// nothing can reach yet turns on Zuse Relay for it.
     fn open_pair(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_dialog(Dialog::Pair, window, cx);
-        if self.invitation.is_none() || self.paired_code().is_some() {
+        if !self.reachable() {
+            self.request(methods::START_RELAY_ACCESS, json!({}), cx);
+        } else if self.invitation.is_none() || self.paired_code().is_some() {
             self.create(cx);
         }
         self.poll = Some(cx.spawn(async move |this, cx| {
@@ -936,12 +1009,13 @@ impl PairingCard {
         let busy = self.busy;
         let browser_running = self.status["running"] == true;
         let managed = self.status["managed"] == true;
-        let relay_running = self.relay_status["running"] == true;
+        let relay = self.relay();
+        let relay_ready = relay.offer() == Offer::Switch && relay.problem.is_none();
         let direct_running = self.direct_status["running"] == true;
         let direct_serve = self.direct_status["tailscaleServe"] == true;
         let tailscale_available = self.direct_status["tailscaleAvailable"] == true;
         // Any listener another device can reach makes a pairing code useful.
-        let reachable = direct_running || relay_running || browser_running;
+        let reachable = self.reachable();
         let routes = route_labels(&self.direct_status);
 
         // ---- Status, and every way another device can reach this computer ----
@@ -978,6 +1052,15 @@ impl PairingCard {
                 )
             });
         let (headline, detail) = match (lan_on, tailnet_on, reachable) {
+            _ if relay.reachable() => (
+                "Reachable from any network",
+                routes
+                    .iter()
+                    .cloned()
+                    .chain(["Zuse Relay".to_owned()])
+                    .collect::<Vec<_>>()
+                    .join("  ·  "),
+            ),
             (_, true, _) => ("Reachable at home and away", routes.join("  ·  ")),
             (true, false, _) => ("Reachable on your Wi-Fi", routes.join("  ·  ")),
             (false, false, true) => ("Reachable", "Through browser access.".to_owned()),
@@ -1221,13 +1304,44 @@ impl PairingCard {
                 _ => row,
             }
         });
-        let relay = way(
-            "cloud",
-            "Zuse Relay",
-            "Reach it from any network without setting anything up.".into(),
-        )
-        .opacity(0.55)
-        .child(widgets::badge(&theme, "Coming soon"));
+        let relay_on = relay.running;
+        let relay_row = way("cloud", "Zuse Relay", self.relay_text());
+        let relay_row = match relay.offer() {
+            Offer::ComingSoon => relay_row
+                .opacity(0.55)
+                .child(widgets::badge(&theme, "Coming soon")),
+            Offer::SignIn => relay_row.child(
+                row_button(
+                    &theme,
+                    widgets::ActionTone::Outlined,
+                    "native-relay-sign-in",
+                )
+                .child(crate::localization::text("settings-acp_agents_sign_in", cx))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.request(methods::CLOUD_ACCOUNT_SIGN_IN, json!({}), cx)
+                })),
+            ),
+            Offer::Switch => relay_row,
+        }
+        // One that is on can always be turned off.
+        .when(relay_on || relay.offer() == Offer::Switch, |row| {
+            row.child(
+                switch(
+                    "native-route-relay",
+                    relay_on,
+                    "Allow connections through Zuse Relay",
+                    !busy,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let method = if relay_on {
+                        methods::STOP_RELAY_ACCESS
+                    } else {
+                        methods::START_RELAY_ACCESS
+                    };
+                    this.request(method, json!({}), cx)
+                })),
+            )
+        });
         let status = widgets::card_row(&theme, true)
             .flex_nowrap()
             .child(
@@ -1249,9 +1363,11 @@ impl PairingCard {
                             )),
                     )
                     .child("Connect device")
-                    .when(!reachable || busy, |v| v.opacity(0.5).cursor_default())
+                    .when(!(reachable || relay_ready) || busy, |v| {
+                        v.opacity(0.5).cursor_default()
+                    })
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        if reachable && !this.busy {
+                        if (reachable || relay_ready) && !this.busy {
                             this.open_pair(window, cx)
                         }
                     })),
@@ -1319,6 +1435,7 @@ impl PairingCard {
         let hero = widgets::section_card(&theme)
             .mt_0()
             .child(status)
+            .child(relay_row)
             .child(wifi)
             .child(tailscale)
             .children(browser_row)
@@ -1328,7 +1445,6 @@ impl PairingCard {
                     .border_color(widgets::row_divider(&theme))
                     .child(row)
             }))
-            .child(relay)
             .child(mcp_row)
             .when_some(connected_through, |v, line| {
                 v.child(
@@ -1865,7 +1981,7 @@ impl PairingCard {
                         .text_center()
                         .child("Open Zuse on your phone, tap Add computer, and scan."),
                 )
-                .when(tailnet_ready, |v| {
+                .when(tailnet_ready && !self.relay().reachable(), |v| {
                     v.child(
                         div()
                             .text_size(px(12.))

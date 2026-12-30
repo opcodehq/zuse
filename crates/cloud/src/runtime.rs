@@ -384,6 +384,10 @@ impl RuntimeControl {
             .map_err(|error| anyhow::anyhow!(error.code))?;
         Ok(Arc::new(control))
     }
+    pub(crate) fn relay_ticket(&self, account: &str) -> Result<String, ApiError> {
+        self.signer
+            .relay_host(account, chrono::Utc::now().timestamp_millis())
+    }
     pub fn from_pool(pool: PgPool, master: MasterKey, signer: TicketSigner) -> Self {
         Self {
             preview_provider: None,
