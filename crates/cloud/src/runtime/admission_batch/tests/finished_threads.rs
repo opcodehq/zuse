@@ -63,7 +63,10 @@ async fn asleep(f: &Fixture, name: &str, at: i64) {
         WORKER,
         "paused",
         "paused",
-        json!({"rustLifecycleOperation":{"id":op,"action":"pause","phase":"paused"}}),
+        json!({
+            "rustLifecycleOperation":{"id":op,"action":"pause","phase":"paused"},
+            "runtimeBootstrapReceipt":{"workspaceId":WORKER,"generation":1,"gatewayEpoch":1},
+        }),
     )
     .await;
 }
@@ -92,6 +95,8 @@ async fn follow_up(f: &Fixture, command: &str, at: i64) -> Result<(), &'static s
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
 async fn a_finished_thread_gives_its_computer_back_and_its_interns_message_returns_it() {
+    // A thread that can't be archived is only logged: a failure here says why.
+    let _ = tracing_subscriber::fmt().with_test_writer().try_init();
     let f = a_thread_asleep().await;
     // The Intern's credential is short-lived; this test looks two days ahead.
     sqlx::query(
