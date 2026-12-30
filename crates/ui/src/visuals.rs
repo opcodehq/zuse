@@ -35,6 +35,11 @@ use crate::markdown::render::LinkUi;
 use crate::state::{AppState, EngineHandle};
 use crate::theme::Theme;
 
+mod pictures;
+
+pub(crate) use pictures::OpenPictures;
+use pictures::Pictures;
+
 /// The visual's tree changed shape; the transcript remeasures its row.
 pub struct VisualLayoutChanged;
 
@@ -181,9 +186,7 @@ pub struct VisualFrame {
     /// The read in flight, and the wait before the next automatic one.
     read_task: Option<Task<()>>,
     retry_task: Option<Task<()>>,
-    /// `ui.image` assets, decoded once per script with their pixel size;
-    /// `None` for one that isn't a displayable image.
-    images: HashMap<String, Option<(Arc<gpui::Image>, u32, u32)>>,
+    pictures: Pictures,
     /// The reader clicked the asleep placeholder to wake the computer.
     wake_requested: bool,
     _watch: gpui::Subscription,
@@ -223,7 +226,7 @@ impl VisualFrame {
             attempts: 0,
             read_task: None,
             retry_task: None,
-            images: HashMap::new(),
+            pictures: Pictures::default(),
             wake_requested: false,
             _watch: watch,
         };
@@ -242,32 +245,6 @@ impl VisualFrame {
         };
         Self::new("fixture#v:1".into(), "Visual".into(), source, cx)
     }
-}
-
-impl VisualFrame {
-    /// Drop the `ui.image` assets this frame decoded, from gpui's asset
-    /// cache and every window's sprite atlas too. Another frame showing the
-    /// same bytes decodes them again on its next paint.
-    fn evict_decoded_images(&mut self, cx: &mut App) {
-        for (image, _, _) in self.images.drain().filter_map(|(_, decoded)| decoded) {
-            gpui::ImageSource::Image(image).evict(None, cx);
-        }
-    }
-}
-
-/// An asset `ui.image` can show, ready for `img`, with its pixel size.
-fn decode_image(bytes: &[u8]) -> Option<(Arc<gpui::Image>, u32, u32)> {
-    let (width, height) = zuse_visual::image::displayable_dimensions(bytes).ok()?;
-    let format = match ::image::guess_format(bytes).ok()? {
-        ::image::ImageFormat::Jpeg => gpui::ImageFormat::Jpeg,
-        ::image::ImageFormat::WebP => gpui::ImageFormat::Webp,
-        _ => gpui::ImageFormat::Png,
-    };
-    Some((
-        Arc::new(gpui::Image::from_bytes(format, bytes.to_vec())),
-        width,
-        height,
-    ))
 }
 
 /// View-local state the script doesn't own, keyed by node key or tree path.
@@ -391,7 +368,7 @@ impl VisualFrame {
         cx.on_release(|this, cx| {
             let images = this.local.borrow_mut().prune(None);
             free_images(images, cx);
-            this.evict_decoded_images(cx);
+            this.pictures.evict(cx);
         })
         .detach();
         // A frame made before its computer connected (or across a
@@ -423,7 +400,7 @@ impl VisualFrame {
             attempts: 0,
             read_task: None,
             retry_task: None,
-            images: HashMap::new(),
+            pictures: Pictures::default(),
             wake_requested: false,
             _watch: watch,
         };
@@ -545,7 +522,7 @@ impl VisualFrame {
         match zuse_visual::Visual::load(script, seed) {
             Ok(visual) => {
                 let visual = visual.with_assets(assets);
-                self.evict_decoded_images(cx);
+                self.pictures.evict(cx);
                 self.wake_requested = false;
                 self.runtime = Some(Rc::new(RefCell::new(visual)));
                 self.load = Load::Ready;
@@ -615,6 +592,11 @@ impl VisualFrame {
             window,
             cx,
         );
+    }
+
+    /// Where a click on one of the visual's images opens it full size.
+    pub(crate) fn set_open_pictures(&mut self, open: OpenPictures) {
+        self.pictures.open = Some(open);
     }
 
     fn element_id(&self, path: &str) -> SharedString {
@@ -817,6 +799,7 @@ impl Render for VisualFrame {
             (Load::Ready, Some(tree)) => {
                 let palette = Palette::new(&theme);
                 let root = self.id.to_string();
+                self.pictures.begin_frame();
                 self.node(&tree, &root, &theme, &palette, window, cx)
             }
             _ => status_line("Loading visual…".into(), theme.text_faint),
@@ -1159,57 +1142,9 @@ impl VisualFrame {
                     .into_any_element()
             }
             NodeKind::Image { asset, alt, height } => {
-                self.image(asset, alt.as_deref(), *height, theme)
+                self.picture(asset, alt.as_deref(), *height, path, theme, cx)
             }
         }
-    }
-
-    /// An image asset at its own proportions: as wide as the column allows,
-    /// never wider than its pixels or taller than `height`.
-    fn image(
-        &mut self,
-        asset: &str,
-        alt: Option<&str>,
-        height: Option<f32>,
-        theme: &Theme,
-    ) -> AnyElement {
-        let runtime = self.runtime.clone();
-        let decoded = self
-            .images
-            .entry(asset.to_owned())
-            .or_insert_with(|| decode_image(&runtime?.borrow().assets().get(asset)?))
-            .clone();
-        let Some((image, width, pixel_height)) = decoded else {
-            return div()
-                .text_size(crate::typography::text_sm())
-                .text_color(theme.text_muted)
-                .child(format!("Couldn't show {asset}"))
-                .into_any_element();
-        };
-        let aspect = width as f32 / pixel_height as f32;
-        let tallest = height.unwrap_or(zuse_visual::MAX_HEIGHT);
-        let widest = (width as f32).min(tallest * aspect);
-        div()
-            .w_full()
-            .max_w(px(widest))
-            .id(SharedString::from(format!("visual-image-{asset}")))
-            .role(gpui::Role::Image)
-            .when_some(alt, |el, alt| el.aria_label(alt.to_owned()))
-            .child(
-                // The box takes the proportions and the image fills it:
-                // `img` alone falls back to its pixel height whenever its
-                // width is relative to the column.
-                div()
-                    .relative()
-                    .w_full()
-                    .aspect_ratio(aspect)
-                    .rounded(px(6.0))
-                    .border_1()
-                    .border_color(theme.border)
-                    .overflow_hidden()
-                    .child(gpui::img(image).absolute().inset_0().size_full()),
-            )
-            .into_any_element()
     }
 
     fn stack(
@@ -1243,6 +1178,9 @@ impl VisualFrame {
         if horizontal {
             el = el.w_full();
         }
+        // Everything inside a clickable stack is one button of the script's.
+        let in_button = self.pictures.in_button;
+        self.pictures.in_button |= stack.on_click.is_some();
         for (ix, child) in stack.children.iter().enumerate() {
             let child_path = format!("{path}.{ix}");
             let rendered = self.node(child, &child_path, theme, palette, window, cx);
@@ -1268,6 +1206,7 @@ impl VisualFrame {
             };
             el = el.child(wrapper.child(rendered));
         }
+        self.pictures.in_button = in_button;
         if stack.on_click.is_none() && !stack.hover {
             return el.into_any_element();
         }
