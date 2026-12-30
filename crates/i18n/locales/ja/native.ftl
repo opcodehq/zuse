@@ -1620,9 +1620,9 @@ native-window_covered = 機密テキストを隠している間、このウィ�
 
 native-compact_idle_group = 長いチャット
 
-native-compact_idle = Claude の長いチャットを圧縮
+native-compact_idle = 長いチャットを圧縮
 
-native-compact_idle_detail = しばらく間が空くと、Claude は長いチャットを読み直す必要があり、時間がかかってプランの使用量も増えます。圧縮するとチャットが要約に置き換わります。圧縮にもプランの使用量が少しかかります。
+native-compact_idle_detail = しばらく間が空くと、モデルは長いチャットを読み直す必要があり、時間がかかってプランやクレジットの使用量も増えます。圧縮するとチャットが要約に置き換わります。圧縮にも使用量が少しかかります。
 
 native-compact_idle_on_return = 戻ったとき
 
@@ -1630,9 +1630,9 @@ native-compact_idle_before_expiry = キャッシュの期限が切れる前
 
 native-compact_idle_never = しない
 
-native-compact_idle_on_return_detail = Claude のキャッシュからチャットが消えると、入力欄に「圧縮」が表示されます。
+native-compact_idle_on_return_detail = チャットがキャッシュから消えると、入力欄に「圧縮」が表示されます。
 
-native-compact_idle_before_expiry_detail = キャッシュの期限が切れる少し前に、使われていないチャットを Zuse が圧縮します。最後のターンから、サブスクリプションでは約 1 時間、API キーでは 5 分です。
+native-compact_idle_before_expiry_detail = キャッシュの期限が切れる少し前に、使われていないチャットを Zuse が圧縮します。モデルとアカウントによって、最後のターンから 5 分から 1 時間後です。
 
 native-compact_offer = 圧縮
 

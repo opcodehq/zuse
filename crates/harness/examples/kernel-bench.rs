@@ -52,7 +52,7 @@ impl Host for Fixture {
         Ok("Complete the deterministic fixture.".into())
     }
     async fn model(&self, input: ModelInput) -> Result<ModelOutput, Error> {
-        if input.tools.is_empty() {
+        if input.purpose == zuse_harness::RequestPurpose::Summary {
             self.requests.fetch_add(1, Ordering::SeqCst);
             return Ok(output(
                 "Original task and tool receipts retained. Continue with recent work.",

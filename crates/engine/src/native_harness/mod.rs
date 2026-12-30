@@ -302,6 +302,13 @@ impl Harness for NativeHarness {
     fn reconfigures_in_place(&self, live: &RunRequest, next: &RunRequest) -> bool {
         live.cwd == next.cwd && live.mcp == next.mcp
     }
+    async fn commands(&self) -> Result<Vec<zuse_protocol::SlashCommand>, HarnessError> {
+        Ok(vec![zuse_protocol::SlashCommand {
+            name: "compact".into(),
+            description: "Compact this conversation's context".into(),
+            input_hint: None,
+        }])
+    }
     async fn models(&self) -> Result<Vec<Model>, HarnessError> {
         Ok(self.model_catalog(false).await?.models)
     }

@@ -1265,11 +1265,11 @@ native-window_covered = This window is covered while sensitive text is hidden.
 # Context: Settings, General: heading of the setting about long chats.
 native-compact_idle_group = Long chats
 
-# Context: Settings, General: when a long Claude chat that sits idle is replaced by a summary (compacted).
-native-compact_idle = Compact long Claude chats
+# Context: Settings, General: when a long chat that sits idle is replaced by a summary (compacted).
+native-compact_idle = Compact long chats
 
 # Context: Settings, General: under "Compact long Claude chats". The plan is the person's subscription with the provider.
-native-compact_idle_detail = After a break, Claude has to read a long chat again, which is slow and uses more of your plan. Compacting replaces it with a summary, which uses some of your plan too.
+native-compact_idle_detail = After a break, the model has to read a long chat again, which is slow and uses more of your plan or credits. Compacting replaces it with a summary, which uses some of them too.
 
 # Context: Choice of "Compact long Claude chats": offered when the person comes back to the chat.
 native-compact_idle_on_return = When I return
@@ -1281,10 +1281,10 @@ native-compact_idle_before_expiry = Before the cache expires
 native-compact_idle_never = Never
 
 # Context: Settings, General: what "When I return" does.
-native-compact_idle_on_return_detail = A Compact button appears in the message box once Claude no longer has the chat cached.
+native-compact_idle_on_return_detail = A Compact button appears in the message box once the chat is no longer cached.
 
 # Context: Settings, General: what "Before the cache expires" does.
-native-compact_idle_before_expiry_detail = Zuse compacts an idle chat shortly before the cache expires. That is about an hour after its last turn on a subscription, and five minutes with an API key.
+native-compact_idle_before_expiry_detail = Zuse compacts an idle chat shortly before the cache expires. That is five minutes to an hour after its last turn, depending on the model and account.
 
 # Context: Button in the message box, beside the context ring: replaces the long chat by a summary for the agent.
 native-compact_offer = Compact

@@ -269,6 +269,14 @@ async fn other_agents_and_messages_that_wait_get_no_offer() {
     assert!(!world.offered());
     world.core.shutdown().await;
 
+    let world = World::new(CompactIdleWhen::OnReturn, |asked| Claude {
+        id: HarnessId::Zuse,
+        ..cached(LONG, -1)(asked)
+    })
+    .await;
+    assert!(world.offered());
+    world.core.shutdown().await;
+
     let world = World::new(CompactIdleWhen::OnReturn, cached(LONG, -1)).await;
     assert!(world.offered());
     world.core.doc_host.pause_chat_queue(CHAT).unwrap();

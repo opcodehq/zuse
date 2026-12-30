@@ -1621,9 +1621,9 @@ native-window_covered = Cette fenêtre est recouverte tant que le texte sensible
 
 native-compact_idle_group = Longues discussions
 
-native-compact_idle = Compacter les longues discussions Claude
+native-compact_idle = Compacter les longues discussions
 
-native-compact_idle_detail = Après une pause, Claude doit relire une longue discussion, ce qui est lent et consomme davantage de votre forfait. La compacter la remplace par un résumé, ce qui consomme aussi une partie de votre forfait.
+native-compact_idle_detail = Après une pause, le modèle doit relire une longue discussion, ce qui est lent et consomme davantage de votre forfait ou de vos crédits. La compacter la remplace par un résumé, ce qui en consomme aussi une partie.
 
 native-compact_idle_on_return = À mon retour
 
@@ -1631,9 +1631,9 @@ native-compact_idle_before_expiry = Avant l'expiration du cache
 
 native-compact_idle_never = Jamais
 
-native-compact_idle_on_return_detail = Un bouton Compacter apparaît dans la zone de message dès que Claude n'a plus la discussion en cache.
+native-compact_idle_on_return_detail = Un bouton Compacter apparaît dans la zone de message dès que la discussion n'est plus en cache.
 
-native-compact_idle_before_expiry_detail = Zuse compacte une discussion inactive peu avant l'expiration du cache. C'est environ une heure après son dernier tour avec un abonnement, et cinq minutes avec une clé API.
+native-compact_idle_before_expiry_detail = Zuse compacte une discussion inactive peu avant l'expiration du cache. C'est de cinq minutes à une heure après son dernier tour, selon le modèle et le compte.
 
 native-compact_offer = Compacter
 
