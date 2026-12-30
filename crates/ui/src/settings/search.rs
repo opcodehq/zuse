@@ -66,6 +66,20 @@ pub const ENTRIES: &[SettingEntry] = &[
     SettingEntry {
         section: SettingsSection::General,
         group: "Composer",
+        title: "Check spelling",
+        description: "Underline misspelled English words in your message.",
+        keywords: &["spellcheck", "spelling", "typo", "dictionary", "words"],
+    },
+    SettingEntry {
+        section: SettingsSection::General,
+        group: "Composer",
+        title: "Auto-correct",
+        description: "Fix common English typos when you finish a word.",
+        keywords: &["autocorrect", "spelling", "typo", "fix"],
+    },
+    SettingEntry {
+        section: SettingsSection::General,
+        group: "Composer",
         title: "Compact mode",
         description: "Use a denser layout for sidebar rows and lists.",
         keywords: &["density", "sidebar", "compact", "spacing"],

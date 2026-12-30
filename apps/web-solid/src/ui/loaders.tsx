@@ -45,7 +45,7 @@ function gspinOpacity(t: number, dim: number) {
 }
 
 /** Viewport dither threshold (crates/viewport/src/dither.rs `threshold`). */
-const viewportThreshold = (x: number, y: number) => (BAYER_4[(y & 3) * 4 + (x & 3)] ?? 0) / 16 + 0.5 / 16;
+export const viewportThreshold = (x: number, y: number) => (BAYER_4[(y & 3) * 4 + (x & 3)] ?? 0) / 16 + 0.5 / 16;
 
 /** zkit-dither `Matrix::Bayer4.threshold`. */
 function zkitBayer4(x: number, y: number) {
@@ -76,7 +76,7 @@ function ringTone(size: number, x: number, y: number, t: number) {
 type Motion = "full" | "subtle" | "still";
 const systemReduced = typeof matchMedia === "function" ? matchMedia("(prefers-reduced-motion: reduce)") : null;
 /** `subtle`: the system asks for less motion and the app follows it. `still`: the user turned motion off outright. */
-function motion(): Motion {
+export function motion(): Motion {
   if (document.documentElement.dataset.reduceMotion !== "on") return "full";
   return systemReduced?.matches ? "subtle" : "still";
 }
@@ -149,7 +149,7 @@ function resolveColor(css: string) {
 }
 
 /** Drive one loader: repaint on its clock, on theme changes and when it scrolls back into view. */
-function useLoader(el: () => HTMLElement | undefined, step: () => number, animated: () => boolean, paint: (seconds: number | null) => void) {
+export function useLoader(el: () => HTMLElement | undefined, step: () => number, animated: () => boolean, paint: (seconds: number | null) => void) {
   let sync: (() => void) | undefined;
   createEffect(() => [step(), animated()], () => sync?.());
   onSettled(() => {

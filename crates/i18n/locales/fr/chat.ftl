@@ -1894,6 +1894,13 @@ chat-tool_group_failed =
        [one] { $count } en échec
        *[other] { $count } en échec
     }
+# Successful context compactions inside a turn's folded work, after "12 tool calls · 3 messages".
+# Variables: count
+chat-tool_group_compacted =
+    { $count ->
+       [one] compressé
+       *[other] compressé { $count } fois
+    }
 # Variables: count
 chat-tool_group_agents_done =
     { $count ->

@@ -500,6 +500,7 @@ pub fn init(settings: UiSettings, data_dir: impl Into<PathBuf>, cx: &mut App) {
     let data_dir = data_dir.into();
     crate::localization::init(settings.language, cx);
     crate::dictation::init(data_dir.clone(), cx);
+    crate::spelling_dictionary::init(data_dir.clone(), cx);
     cx.set_global(SettingsStore {
         current: settings,
         data_dir: data_dir.into(),
@@ -581,6 +582,11 @@ pub fn runner_game_enabled(cx: &App) -> bool {
     cx.try_global::<SettingsStore>()
         .map(|store| store.current.runner_game_enabled)
         .unwrap_or(true)
+}
+
+pub(crate) fn spelling(cx: &App) -> Option<&SpellingSettings> {
+    cx.try_global::<SettingsStore>()
+        .map(|store| &store.current.spelling)
 }
 
 pub fn quit_gesture(cx: &App) -> QuitGesture {
@@ -1179,6 +1185,18 @@ impl WindowGeometry {
     }
 }
 
+/// Help with spelling in the message composer. Both parts are opt-in.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SpellingSettings {
+    /// Underline misspelled words.
+    pub check: bool,
+    /// Fix common typos once a word is finished.
+    pub auto_correct: bool,
+    /// Words the person added, as `zuse_spelling::personal_form` writes them.
+    pub words: std::collections::BTreeSet<String>,
+}
+
 /// Trigger preferences belong to each harness, not the currently selected model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1379,6 +1397,7 @@ pub struct UiSettings {
     /// Show predicted next prompts as Tab-complete ghost text in an empty composer
     /// after a turn completes. On by default.
     pub prompt_suggestions_enabled: bool,
+    pub spelling: SpellingSettings,
     /// Sensitive text stays covered on this computer's screen, for sharing or
     /// recording it. Set through [`crate::sensitive_text`].
     pub hide_sensitive_text: bool,
@@ -1608,6 +1627,7 @@ impl Default for UiSettings {
             files_panel_width: FILES_PANEL_DEFAULT,
             agent_update_notifications: false,
             prompt_suggestions_enabled: true,
+            spelling: SpellingSettings::default(),
             hide_sensitive_text: false,
             pr_auto_fix: Default::default(),
             pull_requests: Default::default(),
@@ -2568,6 +2588,7 @@ impl UiSettings {
             files_panel_width,
             agent_update_notifications,
             prompt_suggestions_enabled,
+            spelling,
             hide_sensitive_text,
             pr_auto_fix,
             pull_requests,

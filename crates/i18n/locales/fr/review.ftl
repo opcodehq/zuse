@@ -149,3 +149,43 @@ review-sent_count_plural =
     }
 
 review-write_another = En écrire une autre
+
+review-address = Faire traiter
+
+review-address_detail = Ajoute ce commentaire à votre message pour que l’agent le traite
+
+review-outdated = Obsolète
+
+review-comment_on = Commentaire sur { $place }
+
+review-comment_from = Commentaire de { $author }
+
+review-open_plural =
+    { $count ->
+        [one] 1 ouvert
+       *[other] { $count } ouverts
+    }
+
+review-open_comments_plural =
+    { $count ->
+        [one] 1 commentaire ouvert
+       *[other] { $count } commentaires ouverts
+    }
+
+review-add_open_plural =
+    { $count ->
+        [one] Ajouter 1 ouvert au chat
+       *[other] Ajouter { $count } ouverts au chat
+    }
+
+review-outdated_plural =
+    { $count ->
+        [one] 1 obsolète
+       *[other] { $count } obsolètes
+    }
+
+review-resolved_plural =
+    { $count ->
+        [one] 1 résolu
+       *[other] { $count } résolus
+    }

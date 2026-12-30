@@ -29,6 +29,10 @@ export interface SettingsPrefs {
   mascotStyle: MascotStyle;
   enterKey: EnterKeyMode;
   promptSuggestions: boolean;
+  /** The browser underlines misspelled words in the composer. */
+  spellCheck: boolean;
+  /** The browser or touch keyboard corrects typos in the composer. */
+  autoCorrect: boolean;
   /** Who turns speech into text (features/dictation/sources.ts). */
   dictation: DictationChoice;
 }
@@ -46,6 +50,8 @@ const DEFAULTS: SettingsPrefs = {
   mascotStyle: "flat",
   enterKey: "auto",
   promptSuggestions: true,
+  spellCheck: true,
+  autoCorrect: true,
   dictation: "auto",
 };
 

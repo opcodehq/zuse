@@ -1313,17 +1313,17 @@ native-keep_awake_always = Always
 # Context: Choice of "Keep this computer awake".
 native-keep_awake_never = Never
 
-# Context: Settings and sidebar tooltip: the computer does not sleep because of this chat. $chat (string): its title.
+# Context: Settings and the card of the cup in the sidebar: the computer does not sleep because of this chat. $chat (string): its title.
 native-keep_awake_for_chat = Kept awake for "{ $chat }"
 
-# Context: Settings and sidebar tooltip: the computer does not sleep because of these chats. $count (number): chats at work.
+# Context: Settings and the card of the cup in the sidebar: the computer does not sleep because of these chats. $count (number): chats at work.
 native-keep_awake_for_chats_plural =
     { $count ->
         [one] Kept awake for 1 chat
        *[other] Kept awake for { $count } chats
     }
 
-# Context: Settings and sidebar tooltip: the computer does not sleep because of a chat in a Zuse workspace that is not on screen.
+# Context: Settings and the card of the cup in the sidebar: the computer does not sleep because of a chat in a Zuse workspace that is not on screen.
 native-keep_awake_elsewhere = Kept awake for a chat in another workspace
 
 # Context: Settings: under "Keep this computer awake" when it is set to "While plugged in".
@@ -1334,6 +1334,37 @@ native-keep_awake_no_login_session = Not available here. Linux offers it only in
 
 # Context: Settings: under "Keep this computer awake".
 native-keep_awake_unsupported = Not available here. This computer's system doesn't offer it.
+
+# Context: Tooltip of the cup in the sidebar and title of its card: Zuse stops this computer from sleeping while chats work.
+native-keep_awake_this_computer = Keeping this computer awake
+
+# Context: Tooltip of the cup in the sidebar and title of its card: the same for another computer. $computer (string): its name.
+native-keep_awake_computer = Keeping { $computer } awake
+
+# Context: Tooltip of the cup in the sidebar: the same for several computers. $count (number): how many.
+native-keep_awake_computers_plural =
+    { $count ->
+        [one] Keeping 1 computer awake
+       *[other] Keeping { $count } computers awake
+    }
+
+# Context: Card of the cup in the sidebar: a switch. On keeps the computer awake while chats work, off never does.
+native-keep_awake_when = Keep awake
+
+# Context: Card of the cup in the sidebar: what "Keep awake" does, behind a small info icon beside it. It is about the computer the card shows.
+native-keep_awake_when_detail = Won't sleep while a chat works. Closing the lid still puts it to sleep.
+
+# Context: Card of the cup in the sidebar: a switch under "Keep awake". On keeps the computer awake on battery too, off only while it is plugged in.
+native-keep_awake_also_on_battery = Also on battery
+
+# Context: Card of the cup in the sidebar: what "Also on battery" does, behind a small info icon beside it.
+native-keep_awake_also_on_battery_detail = Stays awake unplugged too. Uses more battery.
+
+# Context: Title of the card of the cup in the sidebar when this computer is no longer kept awake.
+native-keep_awake_can_sleep = This computer can sleep now
+
+# Context: The same for another computer. $computer (string): its name.
+native-keep_awake_computer_can_sleep = { $computer } can sleep now
 
 # Context: Approval card, a short button next to "Allow once": allow it for the whole chat.
 native-permission_this_chat = This chat
@@ -1655,3 +1686,48 @@ native-dictation_web_insecure = Your browser only shares the microphone over HTT
 
 # Context: Web: the transcription failed without a reason.
 native-dictation_web_failed = Dictation didn't work. Your message is unchanged.
+
+# Context: Settings switch: underline misspelled words in the message composer.
+native-spelling_check = Check spelling
+
+# Context: Settings: what the spelling switch does on desktop.
+native-spelling_check_detail = Underline misspelled English words in your message. Right-click one for suggestions. Code, paths and commands are left alone.
+
+# Context: Settings switch: fix typos while typing.
+native-spelling_auto_correct = Auto-correct
+
+# Context: Settings: what the auto-correct switch does on desktop.
+native-spelling_auto_correct_detail = Fix common English typos when you finish a word. Undo brings back what you typed.
+
+# Context: Settings: the person's own dictionary.
+native-spelling_words = Words you added
+
+# Context: Settings: what being in the person's own dictionary means.
+native-spelling_words_detail = Never underlined or corrected.
+
+# Context: Right-click menu of a misspelled word: accept it from now on.
+native-spelling_add_word = Add to dictionary
+
+# Context: Right-click menu of a misspelled word nothing is close to.
+native-spelling_no_suggestions = No suggestions
+
+# Context: Web settings: the browser itself checks the spelling.
+native-spelling_check_web_detail = Let your browser underline misspelled words in your message.
+
+# Context: Web settings: the browser or touch keyboard itself corrects.
+native-spelling_auto_correct_web_detail = Let your browser or keyboard fix typos in your message.
+
+# Context: Settings, before the dictionary is downloaded: what spelling does and that it needs a download, offered by the button beside it.
+native-spelling_install_detail = Underline misspelled English words and fix typos in your messages. This needs a dictionary. Messages are checked on this computer.
+
+# Context: Settings: the spelling dictionary is being downloaded.
+native-spelling_downloading = Downloading the dictionary…
+
+# Context: Settings: saving the downloaded spelling dictionary failed.
+native-spelling_download_failed = The dictionary couldn't be saved. Try again.
+
+# Context: Settings: the downloaded dictionary, with a button to remove it.
+native-spelling_dictionary = English dictionary
+
+# Context: Settings: the space the dictionary takes, such as 1 MB, and where checking happens.
+native-spelling_dictionary_detail = Takes { $size }. Your messages are checked on this computer.

@@ -59,10 +59,11 @@ export function TextField(props: JSX.InputHTMLAttributes<HTMLInputElement>) {
   return <input {...rest} class={`field ${props.class ?? ""}`} />;
 }
 
-export function Toggle(props: { checked: boolean; label: string; onChange: (value: boolean) => void; disabled?: boolean }) {
+export function Toggle(props: { id?: string; checked: boolean; label: string; onChange: (value: boolean) => void; disabled?: boolean }) {
   return (
     <button
       type="button"
+      id={props.id}
       role="switch"
       class="toggle"
       aria-checked={(props.checked) ? "true" : "false"}
@@ -149,14 +150,23 @@ export function Dialog(props: { open: boolean; onOpenChange: (open: boolean) => 
   );
 }
 
-export function Tooltip(props: { content: string; children: JSX.Element }) {
+export function Tooltip(props: { content: string; placement?: "top" | "bottom"; children: JSX.Element }) {
   return (
-    <KTooltip openDelay={400} gutter={6}>
+    <KTooltip openDelay={400} gutter={6} placement={props.placement}>
       <KTooltip.Trigger as="span" style={{ display: "inline-flex" }}>{props.children}</KTooltip.Trigger>
       <KTooltip.Portal>
         <KTooltip.Content class="tooltip">{props.content}</KTooltip.Content>
       </KTooltip.Portal>
     </KTooltip>
+  );
+}
+
+/** What the setting beside it does, for those who ask. Desktop's `info_tip` (crates/viewport/src/cloud_settings/kit.rs). */
+export function InfoTip(props: { label: string; text: string; placement?: "top" | "bottom" }) {
+  return (
+    <Tooltip content={props.text} placement={props.placement}>
+      <button type="button" class="info-tip" aria-label={`${props.label}: ${props.text}`}><Icon name="info-circle" size={12} /></button>
+    </Tooltip>
   );
 }
 

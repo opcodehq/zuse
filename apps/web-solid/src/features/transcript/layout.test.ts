@@ -8,7 +8,8 @@ import type { ToolPart } from "./model";
 // The transcript model re-exports a harness icon helper, whose module needs the Solid JSX compiler; bun has none.
 mock.module("@/ui/harness", () => ({ harnessIcon: () => "" }));
 const { buildItems, foldedText, foldsTurn } = await import("./layout");
-const { compactionOf } = await import("./compaction");
+const { compactedText, compactionOf } = await import("./compaction");
+const { turnsOf, turnText } = await import("./turn");
 
 const filledOf = (parts: readonly MessagePart[]) =>
   parts.map((part) => (part.kind === "text" || part.kind === "reasoning" ? part.text.trim().length > 0 : true));
@@ -54,18 +55,43 @@ test("text before the closing reply is folded once its turn settles", () => {
   assert.equal(foldedText({ ...settled, status: "streaming" }, "note"), false);
 });
 
-test("a compaction is a line of its own, outside the tool fold", () => {
-  const compaction = { id: "c1", kind: "tool", call: { kind: "unknown", name: "Compact context" }, resolved: true, output: "Context reduced from 182000 to 24000 tokens." } as MessagePart;
-  const parts: MessagePart[] = [
+const compaction = (id: string, resolved: boolean) => ({ id, kind: "tool", call: { kind: "unknown", name: "Compact context" }, resolved }) as MessagePart;
+
+test("a settled turn folds its compactions with the work", () => {
+  const work: MessagePart[] = [
     { id: "t1", kind: "tool", call: { kind: "exec", name: "exec", command: "ls" }, resolved: true },
-    compaction,
+    compaction("c1", true),
     { id: "t2", kind: "tool", call: { kind: "exec", name: "exec", command: "pwd" }, resolved: true },
   ];
-  const kinds = (streaming: boolean, compact: boolean) => buildItems("m1", parts, filledOf(parts), streaming, compact).map((item) => item.kind);
-  assert.deepEqual(kinds(true, false), ["group", "compaction", "group"]);
-  assert.deepEqual(kinds(false, true), ["fold", "compaction"]);
-  const [fold] = buildItems("m1", parts, filledOf(parts), false, true);
+  const build = (parts: MessagePart[], streaming: boolean, compact: boolean) => buildItems("m1", parts, filledOf(parts), streaming, compact);
+  const kinds = (...args: Parameters<typeof build>) => build(...args).map((item) => item.kind);
+  assert.deepEqual(kinds(work, true, false), ["group", "compaction", "group"]);
+  const [fold, ...rest] = build(work, false, true);
+  assert.deepEqual(rest, []);
   assert.deepEqual(fold?.kind === "fold" && fold.tools.map((tool) => tool.key), ["t1", "t2"]);
+  assert.equal(fold?.kind === "fold" && compactedText(fold.compactions), "compacted");
+  assert.deepEqual(fold?.kind === "fold" && fold.body.map((item) => item.kind), ["group", "compaction", "group"]);
+  // Nothing else to fold: it is what the turn did.
+  assert.deepEqual(kinds([compaction("c1", true)], false, true), ["compaction"]);
+  // In compact mode the one still running stays in sight.
+  assert.deepEqual(kinds([compaction("c0", true), ...work, compaction("c2", false)], true, true), ["fold", "compaction"]);
+  // One that never finished is a failure to see, not a step to fold.
+  const [stopped, failed] = build([...work, compaction("c2", false)], false, true);
+  assert.deepEqual([stopped?.kind === "fold" && stopped.compactions, failed?.kind], [1, "compaction"]);
+});
+
+test("a turn split by a limit closes once, with its whole time and every reply it shows", () => {
+  const entry = (id: string, durationMs: number | undefined, parts: MessagePart[], over: Partial<SessionMessageEntry> = {}): SessionMessageEntry =>
+    ({ id, role: "assistant", deviceId: "local", createdAt: 0, status: "complete", durationMs, parts, ...over });
+  const text = (id: string, text: string): MessagePart => ({ id, kind: "text", text });
+  const answer = (reply: string): MessagePart[] => [text("note", "Looking."), { id: "t", kind: "tool", call: { kind: "exec", name: "exec", command: "ls" }, resolved: true }, text("reply", reply)];
+  const ask = (id: string) => entry(id, undefined, [text("p", "Go on")], { role: "user" });
+  const messages = [ask("u1"), entry("a", 8_040_000, answer("First.")), entry("b", 3_600_000, answer("Second.")), ask("u2"), entry("c", 120_000, answer("Third.")), entry("d", 0, [])];
+  const footers = () => [...turnsOf(messages)].map(([id, turn]) => [id, turn.workedMs, turnText(turn)]);
+  assert.deepEqual(footers(), [["b", 11_640_000, "First.\n\nSecond."], ["c", 120_000, "Third."]]);
+  // Picked up again: the entry that streams is the one that will close the turn.
+  messages.push(entry("e", undefined, [text("p", "Still going")], { status: "streaming" }));
+  assert.deepEqual(footers().map(([id]) => id), ["b", "e"]);
 });
 
 test("a compaction says how it stands, and its sizes when the agent reports them", () => {

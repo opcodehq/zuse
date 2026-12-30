@@ -2902,6 +2902,7 @@ pub struct Shell {
     harness_update_scroll: settings::widgets::PageScroll,
     user_menu: popover::Popup<()>,
     help_menu: popover::Popup<()>,
+    keep_awake_menu: popover::Popup<keep_awake::KeepAwakeMenu>,
     bug_report: Option<bug_report::BugReport>,
     /// Inline sidebar error strip (mutation failures); click dismisses.
     sidebar_notice: Option<SharedString>,
@@ -3780,6 +3781,7 @@ impl Shell {
             harness_update_scroll: settings::widgets::PageScroll::default(),
             user_menu: popover::Popup::default(),
             help_menu: popover::Popup::default(),
+            keep_awake_menu: popover::Popup::default(),
             bug_report: None,
             sidebar_notice: None,
             update_restart: None,
@@ -13993,6 +13995,10 @@ impl Shell {
             self.close_help_menu(cx);
             return true;
         }
+        if self.keep_awake_menu.is_open() {
+            self.close_keep_awake_menu(cx);
+            return true;
+        }
         if self.delete_space_confirm.is_some()
             || self.chat_menu.get().is_some()
             || self.space_menu.get().is_some()
@@ -17960,12 +17966,6 @@ impl Render for Shell {
                 },
             ))
             .on_action(cx.listener(
-                |this, action: &crate::pull_request_detail::AddPullRequestContext, _, cx| {
-                    this.set_route(Route::Chat, cx);
-                    stage_prompt(this.chat(cx).composer().clone(), action.0.clone(), None, cx);
-                },
-            ))
-            .on_action(cx.listener(
                 |this, action: &crate::pull_request_detail::StagePullRequestContext, _, cx| {
                     this.set_route(Route::Chat, cx);
                     // An archived chat's footer has no chip row: the brief
@@ -19099,8 +19099,12 @@ mod exit_regressions {
         window
             .update(cx, |_, window, cx| {
                 window.dispatch_action(
-                    Box::new(crate::pull_request_detail::AddPullRequestContext(
-                        "Review feedback snapshot".into(),
+                    Box::new(crate::pull_request_detail::StagePullRequestContext(
+                        crate::context_items::ContextItem::new(
+                            "feedback",
+                            "2 open comments",
+                            "Review feedback snapshot",
+                        ),
                     )),
                     cx,
                 )
@@ -19124,9 +19128,12 @@ mod exit_regressions {
                 let composer = shell.chat(cx).composer().read(cx);
                 assert_eq!(
                     composer.input.read(cx).text(),
-                    "half-written reply\n\nReview feedback snapshot",
-                    "a draft already on the canvas stays above the prompt"
+                    "half-written reply",
+                    "a draft already on the canvas stays"
                 );
+                let staged = shell.state.read(cx).context_items(&composer.current_key);
+                assert_eq!(staged.len(), 1);
+                assert_eq!(staged[0].body, "Review feedback snapshot");
                 assert!(composer.focus_pending);
             })
             .unwrap();
@@ -20519,6 +20526,10 @@ impl Shell {
         self.chat(cx).composer().clone()
     }
 
+    pub fn fixture_transcript(&self, cx: &App) -> Entity<crate::transcript::Transcript> {
+        self.chat(cx).transcript().clone()
+    }
+
     pub fn fixture_appshots_sidebar(&mut self, collapsed: bool, cx: &mut Context<Self>) {
         self.settings.sidebar_collapsed = collapsed;
         cx.notify();
@@ -20529,13 +20540,6 @@ impl Shell {
             .transcript()
             .clone()
             .update(cx, |t, cx| t.fixture_appshots_start(cx));
-    }
-}
-
-#[cfg(feature = "appshots-fixture")]
-impl ChatSurface {
-    pub fn fixture_transcript(&self) -> Entity<crate::transcript::Transcript> {
-        self.chat.transcript().clone()
     }
 }
 

@@ -4,6 +4,7 @@
 //! rows through the same [`RowCache`], so an entry is built once per content
 //! and mode wherever it is first needed.
 
+use super::turn::{Turn, take_footer};
 use super::*;
 
 /// Progress messages a reply shows before the rest fold together.
@@ -87,8 +88,8 @@ fn fold_messages(rows: &mut Vec<Row>, stretch: Vec<(Range<usize>, ToolItem)>) {
         summary: tool_group_summary(&tools, false),
         tools: Arc::new(tools),
         live: false,
-        worked_secs: None,
         compact_shell: false,
+        compactions: 0,
     };
     for run in runs.into_iter().rev() {
         rows.drain(run);
@@ -562,7 +563,8 @@ pub(super) struct RowModel {
     /// frame, not the attach-time update, whose transcript is still empty.
     awaiting_replay: bool,
     live_markdown: HashSet<SharedString>,
-    /// Settled turns' worked duration in seconds, by entry id.
+    /// Settled turns' worked duration in seconds, by entry id: each
+    /// counts its whole turn up to there.
     worked_secs: HashMap<SharedString, i64>,
 }
 
@@ -864,8 +866,12 @@ impl RowModel {
             shown.insert(at, (*entry, false));
         }
         shown.extend(echoes.map(|echo| (echo, true)));
+        let mut turn = Turn::default();
         let mut rows = Vec::new();
         for (entry, pending) in shown {
+            if entry.role == MessageRole::User {
+                turn = Turn::default();
+            }
             let prepared = source
                 .prepared
                 .filter(|_| !pending)
@@ -894,28 +900,23 @@ impl RowModel {
             if let Some(open) = &open_question {
                 hide_open_question(&mut entry_rows, open, source.answer_in_flight);
             }
-            if let Some(secs) = worked_secs(entry, source.last_elapsed) {
-                // A settled turn's duration rides on its fold header and the
-                // reply's timestamp strip.
-                self.worked_secs.insert(entry.id.clone().into(), secs);
-                for row in &mut entry_rows {
-                    if let RowKind::ToolGroup {
-                        worked_secs,
-                        compact_shell: true,
-                        ..
-                    } = &mut row.kind
-                    {
-                        *worked_secs = Some(secs);
-                    }
-                }
-            }
             if source.coordinator {
                 coordinator_rows(&mut entry_rows);
                 if attach_agent_reaction(rows.last_mut(), entry, &entry_rows) {
                     continue;
                 }
             } else {
+                let answers = entry.role == MessageRole::Assistant;
+                let footer = answers.then(|| take_footer(&mut entry_rows)).flatten();
                 entry_rows.retain(|row| row.compact_fold.as_ref().is_none_or(source.fold_open));
+                if answers {
+                    let worked = worked_ms(entry, source.last_elapsed);
+                    turn.push(&mut rows, entry_rows, footer, worked);
+                    if let Some(secs) = turn.worked_secs() {
+                        self.worked_secs.insert(entry.id.clone().into(), secs);
+                    }
+                    continue;
+                }
             }
             rows.extend(entry_rows);
         }
@@ -936,17 +937,16 @@ impl RowModel {
     }
 }
 
-fn worked_secs(entry: &SessionMessageEntry, last_elapsed: &HashMap<String, i64>) -> Option<i64> {
-    if entry.role != MessageRole::Assistant || entry.status == Some(MessageStatus::Streaming) {
-        return None;
+/// How long a settled assistant entry worked.
+fn worked_ms(entry: &SessionMessageEntry, last_elapsed: &HashMap<String, i64>) -> i64 {
+    if entry.status == Some(MessageStatus::Streaming) {
+        return 0;
     }
-    if let Some(ms) = entry.duration_ms {
-        return (ms > 0).then_some((ms / 1000).max(1));
-    }
-    last_elapsed
-        .get(&entry.id)
-        .copied()
-        .filter(|&secs| secs > 0)
+    entry
+        .duration_ms
+        .or_else(|| last_elapsed.get(&entry.id).map(|secs| secs * 1000))
+        .unwrap_or(0)
+        .max(0)
 }
 
 #[cfg(test)]

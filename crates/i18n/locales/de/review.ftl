@@ -149,3 +149,43 @@ review-sent_count_plural =
     }
 
 review-write_another = Noch eins schreiben
+
+review-address = An Agent geben
+
+review-address_detail = Fügt diesen Kommentar Ihrer Nachricht hinzu, damit der Agent ihn umsetzt
+
+review-outdated = Veraltet
+
+review-comment_on = Kommentar zu { $place }
+
+review-comment_from = Kommentar von { $author }
+
+review-open_plural =
+    { $count ->
+        [one] 1 offen
+       *[other] { $count } offen
+    }
+
+review-open_comments_plural =
+    { $count ->
+        [one] 1 offener Kommentar
+       *[other] { $count } offene Kommentare
+    }
+
+review-add_open_plural =
+    { $count ->
+        [one] 1 offenen zum Chat hinzufügen
+       *[other] { $count } offene zum Chat hinzufügen
+    }
+
+review-outdated_plural =
+    { $count ->
+        [one] 1 veraltet
+       *[other] { $count } veraltet
+    }
+
+review-resolved_plural =
+    { $count ->
+        [one] 1 gelöst
+       *[other] { $count } gelöst
+    }

@@ -47,6 +47,8 @@ export interface ReviewActions {
   desk: Accessor<ReviewDesk>;
   /** Post one comment, or the whole review for `null`. */
   post: (id: string | null) => void;
+  /** Put a thread in the chat's message box, for the agent to fix. */
+  address: (thread: DiffThread) => void;
 }
 
 const isDraftOnGithub = (comment?: DiffThread["comments"][number]) => comment?.state === "PENDING";
@@ -91,25 +93,37 @@ export function ThreadCard(props: { thread: DiffThread } & ReviewActions) {
   );
 }
 
-function ResolveButton(props: { thread: DiffThread; desk: Accessor<ReviewDesk> }) {
+/** Resolve or reopen, for who may; `compact` is only its icon. */
+export function ResolveButton(props: { thread: DiffThread; desk: Accessor<ReviewDesk>; compact?: boolean }) {
   const resolved = () => props.desk().resolved(props.thread.id) ?? props.thread.isResolved;
   const can = () => !!props.desk().review && (resolved() ? props.thread.viewerCanUnresolve : props.thread.viewerCanResolve) === true;
-  return <Show when={can()}><Button size="sm" variant="ghost" onClick={() => void props.desk().resolve(props.thread.id, !resolved())}>{resolved() ? "Reopen" : "Resolve"}</Button></Show>;
+  const label = () => (resolved() ? "Reopen" : "Resolve");
+  const press = () => void props.desk().resolve(props.thread.id, !resolved());
+  return (
+    <Show when={can()}>
+      <Show when={props.compact} fallback={<Button size="sm" onClick={press}>{label()}</Button>}>
+        <IconButton icon={resolved() ? "refresh" : "check-circle"} label={label()} size="sm" iconSize={14} onClick={press} />
+      </Show>
+    </Show>
+  );
 }
 
-/** What can be done with a thread: the reply being written, or the buttons to reply, resolve and reopen. */
+/** What can be done with a thread: the reply being written, or the buttons to reply, hand it to the agent, resolve and reopen. */
 export function ThreadActions(props: { thread: DiffThread } & ReviewActions) {
   const desk = () => props.desk();
   const canReply = () => desk().canComment && props.thread.viewerCanReply !== false;
-  const draft = () => desk().replyTo(props.thread.id);
+  const answerable = () => !!desk().review && !!props.thread.id;
+  const resolved = () => desk().resolved(props.thread.id) ?? props.thread.isResolved;
+  const draft = () => answerable() && desk().replyTo(props.thread.id);
   return (
-    <Show when={desk().review && props.thread.id && !isDraftOnGithub(props.thread.comments[0])}>
+    <Show when={!isDraftOnGithub(props.thread.comments[0])}>
       <Show
         when={draft()}
         keyed
         fallback={
           <div class="ws-thread-actions">
-            <Show when={canReply()}><button type="button" class="ws-thread-reply" onClick={() => desk().reply(props.thread.id)}>Reply…</button></Show>
+            <Show when={answerable() && canReply()}><button type="button" class="ws-thread-reply" onClick={() => desk().reply(props.thread.id)}>Reply…</button></Show>
+            <Show when={!resolved()}><Button size="sm" title="Adds this comment to your message for the agent to fix" onClick={() => props.address(props.thread)}>Address</Button></Show>
             <ResolveButton thread={props.thread} desk={props.desk} />
           </div>
         }
@@ -125,7 +139,7 @@ function DraftBadge(props: { label: string }) {
 }
 
 /** A comment being written, or waiting to be sent. It says it is a draft for as long as it is one. */
-export function DraftCard(props: { id: string } & ReviewActions) {
+export function DraftCard(props: { id: string } & Pick<ReviewActions, "desk" | "post">) {
   const desk = () => props.desk();
   const sending = () => desk().isSending(props.id);
   const open = () => desk().isOpen(props.id) && !sending();

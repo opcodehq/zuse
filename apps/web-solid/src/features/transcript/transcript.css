@@ -117,9 +117,6 @@ button.t-report:hover { color: var(--text); }
   border: 1px solid var(--border); background: var(--t-ink-1); color: var(--text-muted);
 }
 .t-thumb img { width: 100%; height: 100%; object-fit: cover; }
-.t-lightbox { display: grid; place-items: center; min-height: 120px; }
-.t-lightbox img { max-width: 100%; max-height: 70vh; border-radius: var(--radius); }
-.dialog:has(.t-lightbox) { width: min(960px, calc(100vw - 32px)); }
 
 .t-agent-switch { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 14px 0; min-width: 0; color: var(--text-muted); }
 .t-agent-switch-rule { display: flex; align-items: center; gap: 12px; width: 100%; min-width: 0; font-size: var(--text-sm); font-weight: 500; line-height: 20px; }
@@ -160,16 +157,15 @@ button.t-report:hover { color: var(--text); }
 .t-notice-tile { flex: none; width: 20px; height: 20px; display: grid; place-items: center; border-radius: 6px; background: var(--t-ink-3); color: var(--text-muted); }
 .t-notice-label { flex: none; font-weight: 500; color: var(--text-muted); }
 .t-notice-value { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
-.t-error {
-  display: flex; flex-direction: column; gap: 6px; margin: 4px 0; padding: 8px 10px; border-radius: 10px; font-size: var(--text-sm);
-  border: 1px solid color-mix(in srgb, var(--danger) 16%, transparent); background: color-mix(in srgb, var(--danger) 5%, transparent);
-}
-.t-error-head { display: flex; align-items: center; gap: 8px; color: color-mix(in srgb, var(--danger) 80%, transparent); }
-.t-error-tile { flex: none; width: 20px; height: 20px; display: grid; place-items: center; border-radius: 6px; background: color-mix(in srgb, var(--danger) 12%, transparent); }
-.t-error-label { flex: 1; font-weight: 500; }
-.t-error-copy { flex: none; width: 20px; height: 20px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 6px; background: none; color: inherit; }
-.t-error-copy:hover { background: color-mix(in srgb, var(--danger) 12%, transparent); }
-.t-error-message { min-width: 0; color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; line-height: 18px; }
+.t-error { display: flex; align-items: flex-start; gap: 8px; min-width: 0; padding: 4px 0; font-size: var(--text-md); line-height: 20px; color: var(--text-muted); }
+.t-error-icon { flex: none; height: 20px; display: grid; place-items: center; color: color-mix(in srgb, var(--danger) 85%, transparent); }
+.t-error[data-kind="usage"] .t-error-icon { color: color-mix(in srgb, var(--warning) 85%, transparent); }
+.t-error[data-kind="reconnecting"] .t-error-icon { color: color-mix(in srgb, var(--text-muted) 85%, transparent); }
+.t-error-message { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.t-error-copy { flex: none; width: 20px; height: 20px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 6px; background: none; color: inherit; opacity: 0; }
+.t-error:hover .t-error-copy, .t-error-copy:focus-visible { opacity: 1; }
+@media (hover: none), (pointer: coarse) { .t-error-copy { opacity: 1; } }
+.t-error-copy:hover { background: color-mix(in srgb, var(--text) 8%, transparent); }
 .t-notice-action {
   flex: none; height: 24px; display: inline-flex; align-items: center; gap: 4px; padding: 0 8px; border: 0;
   border-radius: var(--radius-sm); background: var(--t-ink-2); color: var(--text); font-size: var(--text-xs);

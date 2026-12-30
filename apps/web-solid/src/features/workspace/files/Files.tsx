@@ -5,6 +5,7 @@ import { M } from "@/core/methods";
 import { state } from "@/core/store";
 import { narrowLayout, view } from "@/core/view";
 import { Icon } from "@/ui/Icon";
+import { ImageViewer } from "@/ui/ImageViewer";
 import { imageMime, imageUrl, releaseImageUrl } from "@/ui/imageUrl";
 import { Button, Dialog, IconButton, Spinner } from "@/ui/primitives";
 import { createVirtualizer } from "@/ui/virtualizer";
@@ -473,6 +474,8 @@ const IMAGE_LIMIT = 25 * 1024 * 1024;
 function ImagePreview(props: { target: Target; file: WorkspaceFileText }) {
   const [url, setUrl] = createSignal<string | null>(null);
   const [error, setError] = createSignal<string | null>(null);
+  let opener: HTMLButtonElement | undefined;
+  const [open, setOpen] = createSignal(false);
   let cancelled = false;
   onCleanup(() => {
     cancelled = true;
@@ -514,7 +517,12 @@ function ImagePreview(props: { target: Target; file: WorkspaceFileText }) {
   return (
     <div class="ws-image-preview">
       <Show when={url()} fallback={<Show when={error()} fallback={<Loading label="Loading image" shape="page" />}><Empty icon="document" title="No preview" detail={error() ?? undefined} /></Show>}>
-        {(src) => <img src={src()} alt={basename(props.file.path)} />}
+        {(src) => (
+          <>
+            <button ref={opener} type="button" aria-label={`Enlarge ${basename(props.file.path)}`} onClick={() => setOpen(true)}><img src={src()} alt="" /></button>
+            <ImageViewer open={open()} name={basename(props.file.path)} src={src()} onClose={() => setOpen(false)} onReturnFocus={() => opener?.focus()} />
+          </>
+        )}
       </Show>
     </div>
   );

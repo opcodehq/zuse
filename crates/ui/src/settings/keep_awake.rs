@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use gpui::{App, Context, Entity, SharedString, Task, Window, div, prelude::*, px};
 use zuse_i18n::messages as msg;
-use zuse_protocol::keep_awake::{KeepAwakeWhen, SetKeepAwakeRequest};
+use zuse_protocol::keep_awake::KeepAwakeWhen;
 use zuse_viewport::privacy::SensitiveText;
 
 use super::widgets;
@@ -49,20 +49,15 @@ impl KeepAwakeCard {
     }
 
     fn choose(&mut self, computer: &Computer, when: KeepAwakeWhen, cx: &mut Context<Self>) {
-        let Some(engine) = computer.state.read(cx).engine().cloned() else {
+        let Some(saving) = computer.state.read(cx).choose_keep_awake(when) else {
             return;
         };
         self.error = None;
-        // The engine's watch brings the new choice back.
         self.saving = Some(cx.spawn(async move |this, cx| {
-            let params = serde_json::to_value(SetKeepAwakeRequest { when }).unwrap_or_default();
-            let result = engine
-                .client()
-                .call(zuse_rpc::methods::SET_KEEP_AWAKE, params)
-                .await;
+            let result = saving.await;
             this.update(cx, |card, cx| {
                 card.saving = None;
-                card.error = result.err().map(|error| error.to_string());
+                card.error = result.err();
                 cx.notify();
             })
             .ok();

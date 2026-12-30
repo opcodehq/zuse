@@ -16,6 +16,8 @@ export type Argument = { kind: "none" } | { kind: "text"; value: string } | { ki
 
 export interface VisualView {
   chatId: string;
+  /** The script's path on the chat's computer; its assets sit beside it. */
+  script: string;
   revision: number;
   tree: JsonObject | null;
   error: string | null;
@@ -168,7 +170,7 @@ export function trackMounted(key: string) {
   return () => mounted.delete(key);
 }
 
-export function openVisual(chatId: string, visualId: string) {
+export function openVisual(chatId: string, visualId: string, script: string) {
   const key = visualKey(chatId, visualId);
   closeVisual(key);
   if (state.connection.kind !== "connected") return false;
@@ -179,7 +181,7 @@ export function openVisual(chatId: string, visualId: string) {
   }
   const session: Internals = { owner: null, lease: null, started: performance.now(), queuedSlider: null, canvases: new Map() };
   sessions.set(key, session);
-  setVisuals(draft => { draft[key] = { chatId, revision: 0, tree: null, error: null, busy: false, offline: false, sliderTarget: null, canvases: {} }; });
+  setVisuals(draft => { draft[key] = { chatId, script, revision: 0, tree: null, error: null, busy: false, offline: false, sliderTarget: null, canvases: {} }; });
   session.owner = rpc.subscribe<JsonObject>(
     M.OPEN_VISUAL,
     { chatId, visualId, targetDeviceId: deviceOf(chatId) },

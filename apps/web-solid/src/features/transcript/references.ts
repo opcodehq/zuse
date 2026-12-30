@@ -1,6 +1,6 @@
 import type { Intern, InternDecision } from "@/core/intern-types";
 
-export type ReferenceKind = "issue" | "pr" | "thread" | "agent" | "file" | "commit" | "branch" | "attachment" | "intern";
+export type ReferenceKind = "issue" | "pr" | "thread" | "agent" | "file" | "image" | "commit" | "branch" | "attachment" | "intern";
 
 export interface InlineReference {
   kind: ReferenceKind;

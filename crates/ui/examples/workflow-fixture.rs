@@ -304,7 +304,7 @@ fn main() -> anyhow::Result<()> {
                     present(window.into(), cx);
                 }
                 let transcript = window
-                    .update(cx, |shell, _, _| shell.fixture_transcript())
+                    .update(cx, |shell, _, cx| shell.fixture_transcript(cx))
                     .unwrap();
                 transcript.update(cx, |t, cx| t.fixture_open_workflow_agent(0, cx));
                 pause(1200).await;

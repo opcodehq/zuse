@@ -39,7 +39,7 @@ pub(super) fn describe(source: DictationSource, cx: &App) -> (String, String) {
     }
 }
 
-fn problem(problem: DownloadProblem, cx: &App) -> String {
+pub(crate) fn problem(problem: DownloadProblem, cx: &App) -> String {
     use msg::native as t;
     match problem {
         DownloadProblem::Connection => tr(cx, t::dictation_problem_connection),
@@ -83,7 +83,7 @@ fn bar(theme: &Theme, fraction: f32) -> Div {
         )
 }
 
-fn button(
+pub(crate) fn button(
     theme: &Theme,
     id: &'static str,
     tone: ActionTone,

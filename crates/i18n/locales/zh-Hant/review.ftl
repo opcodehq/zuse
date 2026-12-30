@@ -145,3 +145,38 @@ review-sent_count_plural =
     }
 
 review-write_another = 再寫一次
+
+review-address = 交給代理程式
+
+review-address_detail = 將此評論加入你的訊息，由代理程式處理
+
+review-outdated = 已過時
+
+review-comment_on = { $place } 的評論
+
+review-comment_from = { $author } 的評論
+
+review-open_plural =
+    { $count ->
+       *[other] { $count } 則未解決
+    }
+
+review-open_comments_plural =
+    { $count ->
+       *[other] { $count } 則未解決的評論
+    }
+
+review-add_open_plural =
+    { $count ->
+       *[other] 將 { $count } 則未解決的評論加入聊天
+    }
+
+review-outdated_plural =
+    { $count ->
+       *[other] { $count } 則已過時
+    }
+
+review-resolved_plural =
+    { $count ->
+       *[other] { $count } 則已解決
+    }

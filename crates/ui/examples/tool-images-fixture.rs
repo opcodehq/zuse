@@ -90,6 +90,31 @@ fn seed_workspace(root: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A drawing with tabs over single images, two side by side, and one inside a
+/// button of the script's own, stored as `show_visual` stores it.
+fn seed_visual(uploads: &Path, workspace: &Path) -> anyhow::Result<String> {
+    std::fs::create_dir_all(uploads)?;
+    let assets = [
+        ("card.png", "screenshots/home.png"),
+        ("light.png", "user/attached.png"),
+        ("chart.png", "charts/chart.png"),
+        ("tall.png", "user/portrait.png"),
+    ];
+    for (name, source) in assets {
+        std::fs::copy(
+            workspace.join(source),
+            uploads.join(format!("sample-asset-{name}")),
+        )?;
+    }
+    std::fs::write(
+        uploads.join("sample-assets.json"),
+        serde_json::to_vec(&assets.map(|(name, _)| name))?,
+    )?;
+    let script = uploads.join("sample-visual.luau");
+    std::fs::write(&script, include_str!("support/image-tabs.luau"))?;
+    Ok(script.to_string_lossy().into_owned())
+}
+
 fn tool(id: &str, call: ToolCall, output: &str, is_error: bool) -> serde_json::Value {
     json!({"id": id, "kind": "tool", "call": call, "isError": is_error, "resolved": true, "output": output})
 }
@@ -125,7 +150,7 @@ async fn self_check(
     cx: &mut gpui::AsyncApp,
 ) -> anyhow::Result<()> {
     std::fs::create_dir_all(dir)?;
-    let transcript = window.update(cx, |shell, _, _| shell.fixture_transcript())?;
+    let transcript = window.update(cx, |shell, _, cx| shell.fixture_transcript(cx))?;
     let stats =
         |cx: &mut gpui::AsyncApp| transcript.read_with(cx, |t, _| t.fixture_tool_image_stats());
     let toggle = |open: bool, cx: &mut gpui::AsyncApp| {
@@ -300,6 +325,8 @@ fn main() -> anyhow::Result<()> {
     // `--gallery`: open the user's images in the lightbox and step through
     // them on a timer, for screenshots of the gallery.
     let gallery = std::env::args().any(|arg| arg == "--gallery");
+    // `--visual`: a chat with one drawing whose images open with a click.
+    let visual = std::env::args().any(|arg| arg == "--visual");
     let chart = abs("charts/chart.png");
     let entries = json!([
         {"id": "u1", "role": "user", "createdAt": 1788900000000_i64, "deviceId": device,
@@ -339,6 +366,15 @@ fn main() -> anyhow::Result<()> {
             "parts": [{"id": "p", "kind": "text", "text": "Got all three images."}]}),
         );
         entries
+    } else if visual {
+        let path = seed_visual(core.uploads.dir(), &workspace)?;
+        json!([
+            {"id": "u1", "role": "user", "createdAt": 1788900000000_i64, "deviceId": device,
+             "parts": [{"id": "t", "kind": "text", "text": "Show me the new screens."}]},
+            {"id": "a1", "role": "assistant", "createdAt": 1788900001000_i64, "deviceId": device, "status": "complete",
+             "parts": [{"id": "v", "kind": "visual", "path": path, "title": "New screens"},
+                       {"id": "p", "kind": "text", "text": "Every state is in the tabs above."}]},
+        ])
     } else {
         entries
     };
@@ -429,7 +465,7 @@ fn main() -> anyhow::Result<()> {
                 });
                 if gallery {
                     let transcript = window
-                        .update(cx, |shell, _, _| shell.fixture_transcript())
+                        .update(cx, |shell, _, cx| shell.fixture_transcript(cx))
                         .unwrap();
                     let handle = gpui::AnyWindowHandle::from(window);
                     transcript.update(cx, |t, cx| t.fixture_appshots_start(cx));

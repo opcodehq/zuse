@@ -1667,6 +1667,27 @@ native-keep_awake_no_login_session = ここでは使えません。Linux では�
 
 native-keep_awake_unsupported = ここでは使えません。このコンピューターのシステムは対応していません。
 
+native-keep_awake_this_computer = このコンピューターはスリープしません
+
+native-keep_awake_computer = { $computer } はスリープしません
+
+native-keep_awake_computers_plural =
+    { $count ->
+       *[other] { $count } 台のコンピューターはスリープしません
+    }
+
+native-keep_awake_when = スリープさせない
+
+native-keep_awake_when_detail = チャットの作業中はスリープしません。ふたを閉じるとスリープします。
+
+native-keep_awake_also_on_battery = バッテリー使用時も
+
+native-keep_awake_also_on_battery_detail = 電源がなくてもスリープしません。バッテリーの減りは早くなります。
+
+native-keep_awake_can_sleep = このコンピューターはスリープできます
+
+native-keep_awake_computer_can_sleep = { $computer } はスリープできます
+
 # Context: Approval card, a short button next to "Allow once": allow it for the whole chat.
 native-permission_this_chat = このチャット
 
@@ -1987,3 +2008,48 @@ native-dictation_web_insecure = マイクを使えるのは、HTTPSで開いた�
 
 # Context: Web: the transcription failed without a reason.
 native-dictation_web_failed = 音声入力できませんでした。メッセージは変更されていません。
+
+# Context: Settings switch: underline misspelled words in the message composer.
+native-spelling_check = スペルチェック
+
+# Context: Settings: what the spelling switch does on desktop.
+native-spelling_check_detail = メッセージ内のスペルミスの英単語に下線を引きます。右クリックすると候補が表示されます。コード、パス、コマンドは対象外です。
+
+# Context: Settings switch: fix typos while typing.
+native-spelling_auto_correct = 自動修正
+
+# Context: Settings: what the auto-correct switch does on desktop.
+native-spelling_auto_correct_detail = 単語を入力し終えると、よくある英語の入力ミスを修正します。元に戻すと、入力した内容に戻ります。
+
+# Context: Settings: the person's own dictionary.
+native-spelling_words = 追加した単語
+
+# Context: Settings: what being in the person's own dictionary means.
+native-spelling_words_detail = 下線も修正も行いません。
+
+# Context: Right-click menu of a misspelled word: accept it from now on.
+native-spelling_add_word = 辞書に追加
+
+# Context: Right-click menu of a misspelled word nothing is close to.
+native-spelling_no_suggestions = 候補なし
+
+# Context: Web settings: the browser itself checks the spelling.
+native-spelling_check_web_detail = メッセージ内のスペルミスにブラウザーで下線を引きます。
+
+# Context: Web settings: the browser or touch keyboard itself corrects.
+native-spelling_auto_correct_web_detail = メッセージ内の入力ミスをブラウザーまたはキーボードで修正します。
+
+# Context: Settings, before the dictionary is downloaded: what spelling does and that it needs a download, offered by the button beside it.
+native-spelling_install_detail = メッセージ内のスペルミスの英単語に下線を引き、入力ミスを修正します。辞書が必要です。メッセージはこのコンピューター上でチェックされます。
+
+# Context: Settings: the spelling dictionary is being downloaded.
+native-spelling_downloading = 辞書をダウンロード中…
+
+# Context: Settings: saving the downloaded spelling dictionary failed.
+native-spelling_download_failed = 辞書を保存できませんでした。もう一度お試しください。
+
+# Context: Settings: the downloaded dictionary, with a button to remove it.
+native-spelling_dictionary = 英語辞書
+
+# Context: Settings: the space the dictionary takes, such as 1 MB, and where checking happens.
+native-spelling_dictionary_detail = サイズは{ $size }です。メッセージはこのコンピューター上でチェックされます。

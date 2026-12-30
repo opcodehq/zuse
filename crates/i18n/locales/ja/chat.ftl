@@ -1843,6 +1843,9 @@ chat-tool_activity_summary_fetches = { $count } 件のページを取得
 chat-tool_activity_summary_tools = { $count } 件のツールを使用
 # Variables: count
 chat-tool_group_failed = { $count } 件失敗
+# Successful context compactions inside a turn's folded work, after "12 tool calls · 3 messages".
+# Variables: count
+chat-tool_group_compacted = { $count } 回圧縮
 # Variables: count
 chat-tool_group_agents_done = { $count } 件完了
 # Variables: count

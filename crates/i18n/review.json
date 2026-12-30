@@ -915,6 +915,7 @@
     "chat-tool_activity_summary_fetches": "3683b68384ffc36e5a95e6dcb804e201bba528833a024bfdd178f91c103dbf72",
     "chat-tool_activity_summary_tools": "5baed4d12fd1b3561602471761af2c751d670f1d510fec52e5aac26189dc86a5",
     "chat-tool_group_failed": "35084ed68e380b1ea6ec127cbdcfc3e1dcbf5b14edc73d5f9a996f05a16cfaae",
+    "chat-tool_group_compacted": "f8299869c29e3dda5fd2d0b89d44528e06ceffe774b390b45a6d6fe5e747fc21",
     "chat-tool_group_agents_done": "e78856e5ddf3fc69a8ce6760f1d261b7302a7631f0cc408a50f63922ed069b5b",
     "chat-tool_group_notes": "bacaa28f2dcf7e6ea96a03323005ab24c0d39bc5e1ffa3b17bb6fea0bce1c34f",
     "chat-tool_group_tool_calls": "db2a649a0e4032715e29d017299adfe08ba423c97b6a0510b0d270fbc4c0d17b",
@@ -2043,6 +2044,15 @@
     "native-keep_awake_on_battery": "926d02ecab2d1b7b6a80c60cbe0f14452ac014920654f2722740e7c2b7509bf8",
     "native-keep_awake_no_login_session": "8b29d6e1a4293afa605d5fd8ff022a0e0d9d345124f6f2d2d155317d4d05a023",
     "native-keep_awake_unsupported": "65b60a037954ebe17fc077640c34005782bf3b146e027021fcccc06121a94be6",
+    "native-keep_awake_this_computer": "7fde34be755dff52cc1855046239fa8dbf34083bb480889e6c1f30c41e1536a9",
+    "native-keep_awake_computer": "af11fa9ee3b900839df37c735c55d97dcee99a2389d676ba3d8fa143068a9aa7",
+    "native-keep_awake_computers_plural": "cf423e50c8761a4d134f5946b2c3c3a5a65617741f6eebf3f81438811b07260b",
+    "native-keep_awake_when": "d9a58af0db31b4da28c0670a1da625e6dc06a5e37f7a1bc427a5c371473df4b3",
+    "native-keep_awake_when_detail": "7825b1fe863e60b3ffcd5867bf4313c402b53244a2e8fa834e7be4080c1a52a5",
+    "native-keep_awake_also_on_battery": "b9606e79b8bc8939a927b605576b12fb5bfc09cc9b06f44852ff872768c4769b",
+    "native-keep_awake_also_on_battery_detail": "df8035f071459410fe3079a00756e55c20c1442ef0eaa1cbab4dab1950342b04",
+    "native-keep_awake_can_sleep": "e785076be7480bc67e67ea0306c5dc775ccf0ebd24d01123ef560ddeaab6ab97",
+    "native-keep_awake_computer_can_sleep": "3086d8c528d653bb91faed4b4e33b7803ac40e30a9662b2499d9b98c5b784b22",
     "native-permission_this_chat": "60e2924e4dc1d366d29b3373917b8a59eb6f9cfcd0acdf8f5fb5c5ef2b12b20e",
     "native-permission_always": "de9f057a471cdb8d3b082719bdc7ad2031788d042947349723fa83c9d13a517a",
     "native-permission_scope_tip": "a5efab5ba0fd11ff95d824a98af2a40890b52bf029816110ccd64eb3bbbe6482",
@@ -2149,6 +2159,21 @@
     "native-dictation_web_microphone_failed": "ab8e5f5baece46d02129021ffcb98d1aa4bb8780e2f14544f9a88bf10fd4e5dd",
     "native-dictation_web_insecure": "116790e7ecb460cf8434a69bc04c630d7c7aabae7f76f106425ac9fd3f049266",
     "native-dictation_web_failed": "3ab83fbb0cf64adddb695bd8049e57cc235482553d6c9f7f98e26754244053a3",
+    "native-spelling_check": "f89234570d776da3183b83e198573f69471c8d37c85ac9723192cf5365efa782",
+    "native-spelling_check_detail": "44f447157f82a7874839c7b4ea315876f521aec72e1b4fe2ae8319a7874a525c",
+    "native-spelling_auto_correct": "04903ea96ef6936367a1f97b0f93ae9b50b488faeff764b4e6456bfe95c06074",
+    "native-spelling_auto_correct_detail": "80ac92cb110820ee3cb424b8e5e54a07636f67c754e601b3530d4b7ca590a00b",
+    "native-spelling_words": "02b122589cf138c8327a93b339ce5874159eb925241083e6ba0dae7ead48d906",
+    "native-spelling_words_detail": "a7e34efad850961e1e6597ec54636bf94b69532fe832d632bd1db5c42caafa40",
+    "native-spelling_add_word": "b0f5bc4d99825348fd3bc67084bd743ceace12b5306fd57f8aea470365c9eab0",
+    "native-spelling_no_suggestions": "c5d898bc9207733eb894c72f9c0b6379a598d4a13e19d09aa61d8e1077ff90ac",
+    "native-spelling_check_web_detail": "f1860ac97b34af4c2ff4735a7618ee96085f4fe304bcd793c486eb67ec6256ee",
+    "native-spelling_auto_correct_web_detail": "62145e4d725c8707bf1bf38afc4d09e311dac1062c14acb2f88510ef28de40df",
+    "native-spelling_install_detail": "0628c7ea7098c8930b9a411ef1ff391ced3601ec831699ad005ab2f2f67a41d8",
+    "native-spelling_downloading": "06eda2dc2a380c4e4684a76b9989bdb6c7c2858d4c5474ae7187da95064cc698",
+    "native-spelling_download_failed": "c5a553899be38837411f8f7773498c051cc0aee40f080b1a0f0682cfea80485a",
+    "native-spelling_dictionary": "1c0d2e56c77ee3591a2be7e1080b8e2a5766cb1cf958ee9642c72476dec605c0",
+    "native-spelling_dictionary_detail": "8ea3e8114dfe3c1694d48fe40e2fa587f950371b8f76d83dcfb3a37f2a8e8b61",
     "onboarding-onboarding_wizard_skip": "28d03596d24eeb4eab2d6fe21ca1cb95be7cb1fa6f92933db05e2cc4f4cdfa06",
     "onboarding-onboarding_wizard_get_started": "61e8d44ad423a4a0951b21b9d11440a1c23a881fe79335c367f63be251c64800",
     "onboarding-appearance_choose_your_appearance": "d8af3ab96aa105ef97b62d44cadd48deb0e839ddbd788cf6c9ab5f77bd2b833d",
@@ -3198,6 +3223,16 @@
     "review-reply_field": "1d627af010c02edc925b7b1728137ad404934d128245ae3fd188ffe8f42b7a16",
     "review-sent_count_plural": "ae2d458ed342ccd8f0de49ea672dd60258e0f1c4fddeea06d5bf405c96088714",
     "review-write_another": "b2577b45e20c86269f6c93a0b61903cb9b6340c8c3d500c3606d6d5e4f877292",
+    "review-address": "56ef8f20955f256423d328f65b62106005252551db25d660031887e421cb4684",
+    "review-address_detail": "f31c0bb4fbff54babe34bec96c2ad7080c95348718c080de8635e8b78f767fde",
+    "review-outdated": "c759f42e45685095736f036355f5687cb4bd6d35015bea57718eb3480d4b8a6c",
+    "review-comment_on": "e6c9aadd3c555690df46f02727c4813f49e1e3af44dc4ed1c6c128cb9b624a3d",
+    "review-comment_from": "9c9ad4b26b37adccb36b86f5ccde06d3aba351b73ac09e7ca7faaff494879a84",
+    "review-open_plural": "66f3a671048b3b1a119204d6efe426b54f9920935317f272866a17d53aa687fd",
+    "review-open_comments_plural": "a513964e8d6e1d3b8d0ab02bc83ce1fe48c04d506a87cc2666d28211d7460a4f",
+    "review-add_open_plural": "6c1db2613b22a46efa3530d9cad78279b3eed3cd7cb91a0f234b6b2b7b2fdc79",
+    "review-outdated_plural": "801c8d0964a6105610926bf9e263570ef1c694b8cb54733880ebaf7edf5e30c4",
+    "review-resolved_plural": "1c839de3705068d81d3a244a483358db2f77e9d6eeb356097371fe8af5225d31",
     "secrets-reference_idle": "6cbe53316d47239b4dc6896956a3baaf6adb802787a61bf58f37b5948f56df2e",
     "secrets-reference_check": "9d60841e0a7891df0fd55b24d5c883a5d92ae544808675c2ec84537c12589c49",
     "secrets-reference_checking": "601aeb3833ec01fa529928bd30f99ab13d19f2ea2da70ff8f3ccbab409638fa7",
@@ -5197,6 +5232,14 @@
       "native-dictation_ready": {
         "status": "needs-review",
         "sourceHash": "f77e3190cc7ac4592cbd0535eb3512905db51654d9598d55916bd84007b6b097"
+      },
+      "native-keep_awake_also_on_battery_detail": {
+        "status": "needs-review",
+        "sourceHash": "a9928720a014701e6fb9538ba6036546e0b7d8b323256134535d02f7364af353"
+      },
+      "native-keep_awake_when_detail": {
+        "status": "needs-review",
+        "sourceHash": "47e624fda7c2118929168db461cd77684f09b02dddf5edf7a96c441da29dfb81"
       }
     },
     "zh-Hant": {
@@ -5343,6 +5386,14 @@
       "native-dictation_ready": {
         "status": "needs-review",
         "sourceHash": "f77e3190cc7ac4592cbd0535eb3512905db51654d9598d55916bd84007b6b097"
+      },
+      "native-keep_awake_also_on_battery_detail": {
+        "status": "needs-review",
+        "sourceHash": "a9928720a014701e6fb9538ba6036546e0b7d8b323256134535d02f7364af353"
+      },
+      "native-keep_awake_when_detail": {
+        "status": "needs-review",
+        "sourceHash": "47e624fda7c2118929168db461cd77684f09b02dddf5edf7a96c441da29dfb81"
       }
     },
     "ja": {
@@ -5489,6 +5540,14 @@
       "native-dictation_ready": {
         "status": "needs-review",
         "sourceHash": "f77e3190cc7ac4592cbd0535eb3512905db51654d9598d55916bd84007b6b097"
+      },
+      "native-keep_awake_also_on_battery_detail": {
+        "status": "needs-review",
+        "sourceHash": "a9928720a014701e6fb9538ba6036546e0b7d8b323256134535d02f7364af353"
+      },
+      "native-keep_awake_when_detail": {
+        "status": "needs-review",
+        "sourceHash": "47e624fda7c2118929168db461cd77684f09b02dddf5edf7a96c441da29dfb81"
       }
     },
     "de": {
@@ -5635,6 +5694,14 @@
       "native-dictation_ready": {
         "status": "needs-review",
         "sourceHash": "f77e3190cc7ac4592cbd0535eb3512905db51654d9598d55916bd84007b6b097"
+      },
+      "native-keep_awake_also_on_battery_detail": {
+        "status": "needs-review",
+        "sourceHash": "a9928720a014701e6fb9538ba6036546e0b7d8b323256134535d02f7364af353"
+      },
+      "native-keep_awake_when_detail": {
+        "status": "needs-review",
+        "sourceHash": "47e624fda7c2118929168db461cd77684f09b02dddf5edf7a96c441da29dfb81"
       }
     },
     "ko": {
@@ -5781,6 +5848,14 @@
       "native-dictation_ready": {
         "status": "needs-review",
         "sourceHash": "f77e3190cc7ac4592cbd0535eb3512905db51654d9598d55916bd84007b6b097"
+      },
+      "native-keep_awake_also_on_battery_detail": {
+        "status": "needs-review",
+        "sourceHash": "a9928720a014701e6fb9538ba6036546e0b7d8b323256134535d02f7364af353"
+      },
+      "native-keep_awake_when_detail": {
+        "status": "needs-review",
+        "sourceHash": "47e624fda7c2118929168db461cd77684f09b02dddf5edf7a96c441da29dfb81"
       }
     },
     "fr": {
@@ -5927,6 +6002,14 @@
       "native-dictation_ready": {
         "status": "needs-review",
         "sourceHash": "f77e3190cc7ac4592cbd0535eb3512905db51654d9598d55916bd84007b6b097"
+      },
+      "native-keep_awake_also_on_battery_detail": {
+        "status": "needs-review",
+        "sourceHash": "a9928720a014701e6fb9538ba6036546e0b7d8b323256134535d02f7364af353"
+      },
+      "native-keep_awake_when_detail": {
+        "status": "needs-review",
+        "sourceHash": "47e624fda7c2118929168db461cd77684f09b02dddf5edf7a96c441da29dfb81"
       }
     }
   }

@@ -1,7 +1,7 @@
 // Settings-frame building blocks shared by Plugins and Cloud (desktop settings_style and cloud_settings/style).
 import { Icon } from "@/ui/Icon";
 import { GlyphSpinner } from "@/ui/loaders";
-import { Dialog, Tooltip } from "@/ui/primitives";
+import { Dialog, InfoTip } from "@/ui/primitives";
 import { type JSX } from "@solidjs/web";
 import { createSignal, For, omit, Show } from "solid-js";
 import { logoUrl } from "./plugins/catalog";
@@ -87,13 +87,7 @@ export function Group(props: { title: string; help?: string; action?: JSX.Elemen
         <div class="pc-frame-title">
           <h3>{props.title}</h3>
           <Show when={props.help}>
-            {(help) => (
-              <Tooltip content={help()}>
-                <button type="button" class="pc-help" aria-label={`About ${props.title}: ${help()}`}>
-                  <Icon name="info-circle" size={12} />
-                </button>
-              </Tooltip>
-            )}
+            {(help) => <InfoTip label={props.title} text={help()} />}
           </Show>
         </div>
         <Show when={props.action}>

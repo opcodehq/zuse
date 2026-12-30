@@ -1359,6 +1359,16 @@ pub struct ChangeRequestStackEntry {
     pub is_draft: bool,
 }
 
+impl ChangeRequestReviewThread {
+    pub fn state(&self) -> ReviewThreadState {
+        ReviewThreadState::of(self.is_resolved, self.is_outdated)
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.state() == ReviewThreadState::Open
+    }
+}
+
 impl ChangeRequestDetail {
     pub fn activity_comments(&self) -> impl Iterator<Item = &ChangeRequestComment> {
         self.comments.iter().chain(&self.reviews).chain(
@@ -1387,6 +1397,26 @@ pub struct ChangeRequestCommit {
 pub struct ChangeRequestCommitAuthor {
     pub login: Option<String>,
     pub name: Option<String>,
+}
+
+/// Whether a review thread still asks for something.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReviewThreadState {
+    /// Unresolved, about code that is still there.
+    Open,
+    /// Unresolved, but its lines changed since it was written.
+    Outdated,
+    Resolved,
+}
+
+impl ReviewThreadState {
+    pub fn of(resolved: bool, outdated: bool) -> Self {
+        match (resolved, outdated) {
+            (true, _) => Self::Resolved,
+            (false, true) => Self::Outdated,
+            (false, false) => Self::Open,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

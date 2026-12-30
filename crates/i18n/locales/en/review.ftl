@@ -217,3 +217,53 @@ review-sent_count_plural =
 
 # Context: Button after sending a review: start another one.
 review-write_another = Write another
+
+# Context: Button on a review thread: hand it to the agent by adding it to the chat’s message box. Sends nothing yet.
+review-address = Address
+
+# Context: Tooltip of Address.
+review-address_detail = Adds this comment to your message for the agent to fix
+
+# Context: State of a review thread whose lines changed since it was written.
+review-outdated = Outdated
+
+# Context: Chip on a chat message holding one review thread. $place (string): file name and line.
+review-comment_on = Comment on { $place }
+
+# Context: Chip on a chat message holding one comment. $author (string): GitHub account.
+review-comment_from = Comment from { $author }
+
+# Context: Badge beside the number of comments. $count (number): review threads that are unresolved and still about current code.
+review-open_plural =
+    { $count ->
+        [one] 1 open
+       *[other] { $count } open
+    }
+
+# Context: Chip on a chat message, and spoken label. $count (number): open review threads.
+review-open_comments_plural =
+    { $count ->
+        [one] 1 open comment
+       *[other] { $count } open comments
+    }
+
+# Context: Button over the conversation. $count (number): open review threads it adds to the chat’s message box.
+review-add_open_plural =
+    { $count ->
+        [one] Add 1 open to chat
+       *[other] Add { $count } open to chat
+    }
+
+# Context: Folded review threads, followed by how many are resolved. $count (number): outdated ones.
+review-outdated_plural =
+    { $count ->
+        [one] 1 outdated
+       *[other] { $count } outdated
+    }
+
+# Context: Folded review threads. $count (number): resolved ones.
+review-resolved_plural =
+    { $count ->
+        [one] 1 resolved
+       *[other] { $count } resolved
+    }

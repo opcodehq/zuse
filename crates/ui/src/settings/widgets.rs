@@ -932,6 +932,67 @@ pub fn meta_line(theme: &Theme, fragments: Vec<AnyElement>) -> gpui::Div {
     line
 }
 
+/// A word the person keeps in a list, with a button that takes it out.
+/// `detail` goes before it, quieter.
+pub fn removable_chip(
+    theme: &Theme,
+    id: impl Into<gpui::ElementId>,
+    detail: Option<String>,
+    label: String,
+    remove: String,
+    on_remove: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> gpui::Div {
+    use crate::tooltip::TooltipExt as _;
+    div()
+        .max_w_full()
+        .min_h(px(26.0))
+        .pl(px(10.0))
+        .pr(px(3.0))
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .rounded(px(7.0))
+        .bg(crate::theme::wash(0.06))
+        .text_size(crate::typography::text_xs())
+        .children(detail.map(|detail| {
+            div()
+                .min_w_0()
+                .truncate()
+                .text_color(theme.text_muted)
+                .child(detail)
+        }))
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_color(theme.text_strong)
+                .child(label),
+        )
+        .child(
+            div()
+                .id(id)
+                .flex_none()
+                .size(px(20.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(5.0))
+                .cursor_pointer()
+                .hover(|button| button.bg(crate::theme::wash(0.10)))
+                .tab_index(0)
+                .role(gpui::Role::Button)
+                .aria_label(remove.clone())
+                .focus_visible(|button| button.border_1().border_color(theme.accent))
+                .tip(remove)
+                .on_click(on_remove)
+                .child(
+                    crate::icons::icon(crate::icons::CLOSE)
+                        .size(px(10.0))
+                        .text_color(theme.text_muted),
+                ),
+        )
+}
+
 /// Right-anchored badge pill: a filled wash, like the settings blocks it
 /// sits on (no outline).
 pub fn badge(theme: &Theme, label: impl Into<SharedString>) -> gpui::Div {
@@ -1064,7 +1125,15 @@ impl RenderOnce for SwitchVisual {
             .w(px(SWITCH_WIDTH))
             .h(px(SWITCH_HEIGHT))
             .rounded_full()
-            .when(!self.on, |track| track.bg(self.theme.surface_raised))
+            // A lift, not a surface: a raised track is the colour of a dark
+            // popover and vanishes on it.
+            .when(!self.on, |track| {
+                track.bg(if self.theme.appearance.is_dark() {
+                    self.theme.ink(0.12)
+                } else {
+                    self.theme.surface_raised
+                })
+            })
             .border_1()
             .border_color(if self.on {
                 self.theme.accent.opacity(0.6)

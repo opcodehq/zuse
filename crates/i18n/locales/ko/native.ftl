@@ -1667,6 +1667,27 @@ native-keep_awake_no_login_session = 여기서는 사용할 수 없습니다. Li
 
 native-keep_awake_unsupported = 여기서는 사용할 수 없습니다. 이 컴퓨터의 시스템이 이 기능을 제공하지 않습니다.
 
+native-keep_awake_this_computer = 이 컴퓨터를 절전 모드로 전환하지 않는 중
+
+native-keep_awake_computer = { $computer } 컴퓨터를 절전 모드로 전환하지 않는 중
+
+native-keep_awake_computers_plural =
+    { $count ->
+       *[other] 컴퓨터 { $count }대를 절전 모드로 전환하지 않는 중
+    }
+
+native-keep_awake_when = 절전 방지
+
+native-keep_awake_when_detail = 채팅이 작업하는 동안 절전 모드로 전환되지 않습니다. 덮개를 닫으면 절전 모드로 전환됩니다.
+
+native-keep_awake_also_on_battery = 배터리 사용 중에도
+
+native-keep_awake_also_on_battery_detail = 전원이 없어도 절전 모드로 전환되지 않습니다. 배터리를 더 씁니다.
+
+native-keep_awake_can_sleep = 이제 이 컴퓨터가 절전 모드로 전환될 수 있음
+
+native-keep_awake_computer_can_sleep = 이제 { $computer } 컴퓨터가 절전 모드로 전환될 수 있음
+
 # Context: Approval card, a short button next to "Allow once": allow it for the whole chat.
 native-permission_this_chat = 이 채팅
 
@@ -1987,3 +2008,48 @@ native-dictation_web_insecure = 브라우저는 HTTPS 또는 해당 컴퓨터에
 
 # Context: Web: the transcription failed without a reason.
 native-dictation_web_failed = 받아쓰기가 되지 않았습니다. 메시지는 그대로입니다.
+
+# Context: Settings switch: underline misspelled words in the message composer.
+native-spelling_check = 맞춤법 검사
+
+# Context: Settings: what the spelling switch does on desktop.
+native-spelling_check_detail = 메시지에서 철자가 틀린 영어 단어에 밑줄을 표시합니다. 마우스 오른쪽 버튼으로 클릭하면 추천 단어가 표시됩니다. 코드, 경로 및 명령은 제외됩니다.
+
+# Context: Settings switch: fix typos while typing.
+native-spelling_auto_correct = 자동 수정
+
+# Context: Settings: what the auto-correct switch does on desktop.
+native-spelling_auto_correct_detail = 단어 입력을 마치면 흔한 영어 오타를 수정합니다. 실행 취소하면 입력한 내용으로 돌아갑니다.
+
+# Context: Settings: the person's own dictionary.
+native-spelling_words = 추가한 단어
+
+# Context: Settings: what being in the person's own dictionary means.
+native-spelling_words_detail = 밑줄을 표시하거나 수정하지 않습니다.
+
+# Context: Right-click menu of a misspelled word: accept it from now on.
+native-spelling_add_word = 사전에 추가
+
+# Context: Right-click menu of a misspelled word nothing is close to.
+native-spelling_no_suggestions = 추천 단어 없음
+
+# Context: Web settings: the browser itself checks the spelling.
+native-spelling_check_web_detail = 브라우저가 메시지에서 철자가 틀린 단어에 밑줄을 표시하도록 합니다.
+
+# Context: Web settings: the browser or touch keyboard itself corrects.
+native-spelling_auto_correct_web_detail = 브라우저나 키보드가 메시지의 오타를 수정하도록 합니다.
+
+# Context: Settings, before the dictionary is downloaded: what spelling does and that it needs a download, offered by the button beside it.
+native-spelling_install_detail = 메시지에서 철자가 틀린 영어 단어에 밑줄을 표시하고 오타를 수정합니다. 사전이 필요합니다. 메시지는 이 컴퓨터에서 검사됩니다.
+
+# Context: Settings: the spelling dictionary is being downloaded.
+native-spelling_downloading = 사전 다운로드 중…
+
+# Context: Settings: saving the downloaded spelling dictionary failed.
+native-spelling_download_failed = 사전을 저장할 수 없습니다. 다시 시도하세요.
+
+# Context: Settings: the downloaded dictionary, with a button to remove it.
+native-spelling_dictionary = 영어 사전
+
+# Context: Settings: the space the dictionary takes, such as 1 MB, and where checking happens.
+native-spelling_dictionary_detail = { $size }를 사용합니다. 메시지는 이 컴퓨터에서 검사됩니다.

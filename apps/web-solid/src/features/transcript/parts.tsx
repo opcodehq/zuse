@@ -8,6 +8,7 @@ import { PluginConnectCard } from "./PluginConnectCard";
 import type { MessagePart } from "@/core/protocol";
 import { state } from "@/core/store";
 import { view } from "@/core/view";
+import { classifyError, type ErrorKind, providerErrorMessage } from "@/features/composer/failureClass";
 import { pendingInput } from "./Input";
 import { LiveMascot } from "@/features/interns/LiveMascot";
 import { coordinatorOf, selectedIntern } from "@/features/interns/state";
@@ -15,36 +16,37 @@ import { activityLabel, internActivity } from "./turn-activity";
 import { chatProvider } from "@/ui/harness";
 import { Icon } from "@/ui/Icon";
 import { GlyphSpinner } from "@/ui/loaders";
-import { Dialog } from "@/ui/primitives";
 import { createEffect, createMemo, createSignal, For, Match, onCleanup, Show, Switch } from "solid-js";
 import { copyText } from "./clipboard";
+import { DeviceImageViewer } from "./DeviceImageViewer";
 import { FileIcon } from "@/features/workspace/parts";
 import { agentBrand, agentLabel, answersWithFiles, fileBadgeName, formatElapsed, harnessIcon, harnessName, isImagePath, type AgentIdentity, type MessageAttachment } from "./model";
 import { blobState, fetchBlob, imageState, loadImage } from "./resources";
 
 type Part<K extends MessagePart["kind"]> = Extract<MessagePart, { kind: K }>;
 
-/** Desktop `error_chip`: a tinted card whose message wraps, since failures carry exit codes and stderr. */
+const ERROR_ICON: Record<ErrorKind, string> = { usage: "dashboard-speed", signIn: "logout-2", reconnecting: "refresh", generic: "alert-circle" };
+
+/** Desktop `error_chip`: a quiet line, since recovery lives in the composer's tray. The message wraps: failures carry exit codes and stderr. */
 export function ErrorChip(props: { part: Part<"error"> }) {
   const [copied, setCopied] = createSignal(false);
   let reset: ReturnType<typeof setTimeout> | undefined;
   onCleanup(() => clearTimeout(reset));
+  const message = () => providerErrorMessage(props.part.message);
+  const kind = () => classifyError(message());
   const copy = async () => {
-    if (!(await copyText(props.part.message))) return;
+    if (!(await copyText(message()))) return;
     setCopied(true);
     clearTimeout(reset);
     reset = setTimeout(() => setCopied(false), 1500);
   };
   return (
-    <div class="t-error" role="alert">
-      <div class="t-error-head">
-        <span class="t-error-tile"><Icon name="danger-triangle" size={12} /></span>
-        <span class="t-error-label">Error</span>
-        <button type="button" class="t-error-copy" aria-label={copied() ? "Copied" : "Copy message"} title="Copy message" onClick={copy}>
-          <Icon name={copied() ? "check" : "copy"} size={12} />
-        </button>
-      </div>
-      <div class="t-error-message">{props.part.message}</div>
+    <div class="t-error" role="alert" data-kind={kind()}>
+      <span class="t-error-icon"><Icon name={ERROR_ICON[kind()]} size={14} /></span>
+      <div class="t-error-message">{message()}</div>
+      <button type="button" class="t-error-copy" aria-label={copied() ? "Copied" : "Copy message"} title="Copy message" onClick={copy}>
+        <Icon name={copied() ? "check" : "copy"} size={12} />
+      </button>
     </div>
   );
 }
@@ -182,31 +184,8 @@ function ImageThumb(props: { path: string; name: string; device: string | null }
           {(ready) => <img src={(ready() as { url: string }).url} alt="" />}
         </Show>
       </button>
-      <Lightbox open={open()} onClose={() => setOpen(false)} opener={() => button} name={props.name} path={props.path} device={props.device} />
+      <DeviceImageViewer open={open()} onClose={() => setOpen(false)} opener={() => button} name={props.name} path={props.path} device={props.device} />
     </>
-  );
-}
-
-function Lightbox(props: { open: boolean; onClose: () => void; opener: () => HTMLElement | undefined; name: string; path: string; device: string | null }) {
-  const image = () => imageState(props.device, props.path);
-  // Opened from a plain button rather than a dialog trigger, so focus goes back to it by hand.
-  const close = () => {
-    props.onClose();
-    queueMicrotask(() => props.opener()?.focus());
-  };
-  return (
-    <Dialog
-      open={props.open}
-      onOpenChange={(open) => !open && close()}
-      title={props.name}
-      footer={<button type="button" class="btn" onClick={close}>Close</button>}
-    >
-      <div class="t-lightbox">
-        <Show when={image()?.status === "ready" && image()} fallback={<span class="t-muted">{image()?.status === "failed" ? (image() as { error: string }).error : "Loading image…"}</span>}>
-          {(ready) => <img src={(ready() as { url: string }).url} alt={props.name} />}
-        </Show>
-      </div>
-    </Dialog>
   );
 }
 
@@ -236,7 +215,7 @@ export function GeneratedImage(props: { part: Part<"image">; device: string | nu
           </button>
         )}
       </Show>
-      <Lightbox open={open()} onClose={() => setOpen(false)} opener={() => button} name={props.part.name} path={props.part.path} device={props.device} />
+      <DeviceImageViewer open={open()} onClose={() => setOpen(false)} opener={() => button} name={props.part.name} path={props.part.path} device={props.device} />
     </figure>
   );
 }

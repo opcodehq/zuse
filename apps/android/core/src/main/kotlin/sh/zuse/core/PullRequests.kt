@@ -260,6 +260,10 @@ data class PullRequestReviewThread(
     val diffSide: String = "",
     val comments: List<PullRequestComment> = emptyList(),
 ) {
+    /** Unresolved, and about code that is still there (`ReviewThreadState` in crates/protocol). */
+    val isOpen: Boolean
+        get() = !isResolved && !isOutdated
+
     /** The line people see: the current one, else where it was when written. */
     val displayLine: Int?
         get() = line ?: originalLine

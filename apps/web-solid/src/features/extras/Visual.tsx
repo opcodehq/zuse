@@ -7,14 +7,15 @@ import { type JSX } from "@solidjs/web";
 import { createEffect, createSignal, For, Match, onSettled, Show, Switch, untrack } from "solid-js";
 import { chartLabels, chartSeries, hoveredCategory, nearestPoint, planChart, scatterPoint, seriesColor, seriesValue, TICK_SIZE } from "./visual-chart";
 import { type Argument, canvasInternals, control, isObject, type Json, type JsonObject, openVisual, trackMounted, variant, visualKey, visuals, } from "./visual-session";
+import { VisualImage } from "./VisualImage";
 import { canvasColor, CHART_COLORS, cssColor, fontWeight, formatNumber, num, textSize } from "./visual-style";
 
 /** A transcript `visual` part. Like desktop, it loads as soon as it is shown; the button is the fallback when it can't. */
-export function VisualPart(props: { chatId: string; part: { id: string; title?: string } }) {
+export function VisualPart(props: { chatId: string; part: { id: string; path: string; title?: string } }) {
   const key = () => visualKey(props.chatId, props.part.id);
   const current = () => visuals[key()];
   const [refused, setRefused] = createSignal(false);
-  const open = () => setRefused(!openVisual(props.chatId, props.part.id));
+  const open = () => setRefused(!openVisual(props.chatId, props.part.id, props.part.path));
   const title = () => props.part.title?.trim() || "Visual";
   createEffect(key, value => trackMounted(value));
   // Opens on mount and again after a reconnect retires the session; an error stays until the reader reopens.
@@ -69,6 +70,8 @@ interface NodeProps {
   vkey: string;
   path: string;
   node: Json;
+  /** Inside a stack the script made clickable. */
+  inButton?: boolean;
 }
 
 const children = (value: JsonObject) => (Array.isArray(value.children) ? value.children : []);
@@ -129,14 +132,14 @@ function VisualNode(props: NodeProps): JSX.Element {
                   }
                 }}
               >
-                <For keyed={false} each={children(value())}>{(node, i) => <VisualNode vkey={props.vkey} path={child(i)} node={node()} />}</For>
+                <For keyed={false} each={children(value())}>{(node, i) => <VisualNode vkey={props.vkey} path={child(i)} node={node()} inButton={props.inButton || clickable()} />}</For>
               </div>
             );
           })()}
         </Match>
         <Match when={kind() === "Grid"}>
           <div class="x-vgrid" style={{ "grid-template-columns": `repeat(${Math.min(12, Math.max(1, num(value().columns, 1)))}, minmax(0, 1fr))`, gap: `${num(value().gap, 8)}px` }}>
-            <For keyed={false} each={children(value())}>{(node, i) => <VisualNode vkey={props.vkey} path={child(i)} node={node()} />}</For>
+            <For keyed={false} each={children(value())}>{(node, i) => <VisualNode vkey={props.vkey} path={child(i)} node={node()} inButton={props.inButton} />}</For>
           </div>
         </Match>
         <Match when={kind() === "Text"}>
@@ -250,7 +253,7 @@ function VisualNode(props: NodeProps): JSX.Element {
           <p class="x-visual-note">{kind() === "Scene" ? "3D scenes" : "Shaders"} render in the desktop app; this browser view can't draw them yet.</p>
         </Match>
         <Match when={kind() === "Image"}>
-          <p class="x-visual-note">{typeof value().alt === "string" && value().alt ? `Image: ${value().alt as string}. ` : ""}Images render in the desktop app; this browser view can't show them yet.</p>
+          <VisualImage vkey={props.vkey} value={value()} inButton={props.inButton} />
         </Match>
       </Switch>
     </div>
@@ -335,7 +338,7 @@ function VisualTable(props: NodeProps & { value: JsonObject }) {
                 {(c) => (
                   <td style={{ "text-align": align(c), width: width(c) }}>
                     <Show when={cells()[c] !== undefined}>
-                      <VisualNode vkey={props.vkey} path={`${props.path}/${r}/${c}`} node={cells()[c]!} />
+                      <VisualNode vkey={props.vkey} path={`${props.path}/${r}/${c}`} node={cells()[c]!} inButton={props.inButton} />
                     </Show>
                   </td>
                 )}

@@ -224,13 +224,23 @@ pub fn step_progress(marks: &[StepMark]) -> Div {
 /// A small info glyph that explains `title` on hover or focus. Pages keep
 /// short titles; the why lives here instead of in paragraphs.
 pub fn info_tip(title: impl Into<SharedString>, text: impl Into<SharedString>) -> Stateful<Div> {
-    let title = title.into();
     let text = text.into();
+    info_glyph(title, text.clone(), palette::rgb(MUTED).into()).tip(text)
+}
+
+/// An [`info_tip`] in the caller's colour that still needs its tooltip, for a
+/// surface where that goes elsewhere than below.
+pub fn info_glyph(
+    title: impl Into<SharedString>,
+    text: impl Into<SharedString>,
+    color: gpui::Hsla,
+) -> Stateful<Div> {
+    let title = title.into();
     div()
         .id(SharedString::from(format!("cloud-tip-{title}")))
         .role(Role::Button)
         .aria_label(title)
-        .aria_description(text.clone())
+        .aria_description(text.into())
         .tab_index(0)
         .size(px(20.))
         // Keep the header at the title's 16px line, like local sections.
@@ -240,10 +250,7 @@ pub fn info_tip(title: impl Into<SharedString>, text: impl Into<SharedString>) -
         .items_center()
         .justify_center()
         .rounded(px(5.))
-        .text_color(palette::rgb(MUTED))
-        .hover(|v| v.text_color(palette::rgb(TEXT)))
-        .child(icon("info-circle").size(px(12.)))
-        .tip(text)
+        .child(icon("info-circle").size(px(12.)).text_color(color))
 }
 
 /// A title with its explanation behind an [`info_tip`].
