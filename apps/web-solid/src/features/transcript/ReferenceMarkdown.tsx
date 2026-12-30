@@ -16,6 +16,7 @@ import { setInspectorOpen } from "@/features/interns/state";
 import { iconSvg } from "@/ui/Icon";
 import { isIssueStatus, ISSUE_STATUS_LABELS, StatusIcon, statusIconHtml } from "@/ui/StatusIcon";
 import { type Accessor, createMemo, createSignal, createStore, For, Show } from "solid-js";
+import { ChatImageViewer } from "./ChatImageViewer";
 import { Markdown } from "./Markdown";
 import { agentStatus, isImagePath, parseAttachments, userRawText } from "./model";
 import { decodeFileHref, findCommits, findReferences, type InlineReference, MATCH_LIMIT, openAsks, parseCommitUrl, parsePrUrl, type ReferenceCatalog, referenceCatalog, commitReference, type ReferenceMatch } from "./references";
@@ -150,6 +151,7 @@ function presentation(reference: InlineReference): [string, string | undefined] 
     }
     case "commit": return [COMMIT_SVG, "muted"];
     case "branch": return [svg("git-lane-branch"), "muted"];
+    case "image":
     case "attachment": return [svg("gallery"), "muted"];
     case "intern": return [svg("tool-agent"), INTERN_TONES[status] ?? "muted"];
     default: return [svg("chat-round-line"), undefined];
@@ -165,7 +167,7 @@ function chip(reference: InlineReference, text: string) {
   anchor.href = external(reference.kind) ? reference.target : "#";
   anchor.dataset.refKind = reference.kind;
   anchor.dataset.ref = reference.label;
-  if (reference.kind === "commit" || reference.kind === "file") anchor.dataset.target = reference.target;
+  if (reference.kind === "commit" || reference.kind === "file" || reference.kind === "image") anchor.dataset.target = reference.target;
   if (reference.line) anchor.dataset.line = String(reference.line);
   if (reference.status) anchor.dataset.status = reference.status;
   if (tone) anchor.dataset.tone = tone;
@@ -207,6 +209,15 @@ function plainTextNodes(root: DocumentFragment) {
   return nodes;
 }
 
+/** Markdown percent-encodes spaces and the like; a stray `%` stays as written. */
+function decoded(path: string) {
+  try {
+    return decodeURIComponent(path);
+  } catch {
+    return path;
+  }
+}
+
 const LOCAL_LINE = /^(.*?)(?::(\d{1,7})(?::\d+)?|#L(\d{1,7}))?$/;
 
 export function decorateReferences(html: string, catalog: ReferenceCatalog, chatId?: string): string {
@@ -230,6 +241,13 @@ export function decorateReferences(html: string, catalog: ReferenceCatalog, chat
     } else if (anchor.hasAttribute("data-local")) {
       const local = anchor.getAttribute("title") ?? "";
       const mention = decodeFileHref(local);
+      const image = decoded(local);
+      if (mention === null && chatId && isImagePath(image)) {
+        const name = image.slice(image.lastIndexOf("/") + 1);
+        anchor.replaceWith(chip({ kind: "image", label: name, title: image, target: image.replace(/^(?:\.\/)+/, "") }, text || name));
+        count++;
+        continue;
+      }
       const [, rawPath = "", line, hashLine] = LOCAL_LINE.exec(mention ?? local) ?? [];
       const path = rawPath.replace(/^\.\//, "").replace(/\/+$/, "");
       const known = catalog.index.get(path);
@@ -315,12 +333,14 @@ export function openReference(kind: string, target: string, chatId: string, line
   });
 }
 
-export function referenceClick(event: MouseEvent, catalog: ReferenceCatalog, chatId: string) {
+/** `openImage` shows an image on the chat's computer full size. */
+export function referenceClick(event: MouseEvent, catalog: ReferenceCatalog, chatId: string, openImage?: (anchor: HTMLAnchorElement) => void) {
   const anchor = (event.target as Element | null)?.closest<HTMLAnchorElement>("a.md-ref");
   if (!anchor) return;
   const kind = anchor.dataset.refKind ?? "";
   if (external(kind) && (event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0)) return;
   event.preventDefault();
+  if (kind === "image") return openImage?.(anchor);
   const label = anchor.dataset.ref ?? "";
   if (kind === "attachment") {
     anchor.closest(".t-root")?.querySelector<HTMLButtonElement>(`.t-thumb[title="${CSS.escape(label)}"]`)?.click();
@@ -331,15 +351,24 @@ export function referenceClick(event: MouseEvent, catalog: ReferenceCatalog, cha
 }
 
 export function ReferenceMarkdown(props: { text: string; live: boolean; chatId: string; references: ReferenceCatalog; htmlPreview?: boolean }) {
+  // The link stays set while the viewer closes, so focus can go back to it.
+  const [image, setImage] = createSignal<HTMLAnchorElement | null>(null);
+  const [open, setOpen] = createSignal(false);
+  const openImage = (anchor: HTMLAnchorElement) => { setImage(() => anchor); setOpen(true); };
   return (
-    <Markdown
-      text={props.text}
-      live={props.live}
-      htmlPreview={props.htmlPreview}
-      chatId={props.chatId}
-      decorate={(html) => decorateReferences(html, props.references, props.chatId)}
-      onClick={(event) => referenceClick(event, props.references, props.chatId)}
-    />
+    <>
+      <Markdown
+        text={props.text}
+        live={props.live}
+        htmlPreview={props.htmlPreview}
+        chatId={props.chatId}
+        decorate={(html) => decorateReferences(html, props.references, props.chatId)}
+        onClick={(event) => referenceClick(event, props.references, props.chatId, openImage)}
+      />
+      <Show when={image()}>
+        {(anchor) => <ChatImageViewer open={open()} onClose={() => setOpen(false)} opener={anchor} chatId={props.chatId} name={anchor().dataset.ref ?? ""} path={anchor().dataset.target ?? ""} />}
+      </Show>
+    </>
   );
 }
 
