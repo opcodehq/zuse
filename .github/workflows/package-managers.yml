@@ -1,6 +1,6 @@
 name: Package managers
 
-# Writes the Homebrew, winget and AUR definitions of a published stable
+# Writes the Homebrew, winget, AUR and npm definitions of a published stable
 # release, checks each one by installing it, then publishes them. A package
 # manager without its key is checked but not published. Setup for the owner:
 # "Package managers" in internal-docs/packaging.md.
@@ -9,6 +9,7 @@ on:
     paths:
       - .github/workflows/package-managers.yml
       - dist/windows/zuse.iss
+      - packages/cli/**
       - scripts/distribution.py
       - scripts/package_managers.py
       - scripts/push_package.sh
@@ -27,6 +28,8 @@ on:
       WINGET_TOKEN:
         required: false
       AUR_KEY:
+        required: false
+      NPM_TOKEN:
         required: false
   workflow_dispatch:
     inputs:
@@ -56,6 +59,7 @@ jobs:
       homebrew: ${{ steps.write.outputs.homebrew }}
       winget: ${{ steps.write.outputs.winget }}
       aur: ${{ steps.write.outputs.aur }}
+      npm: ${{ steps.write.outputs.npm }}
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
@@ -87,7 +91,7 @@ jobs:
           TAG: ${{ steps.release.outputs.tag }}
         run: |
           python3 scripts/package_managers.py "$TAG" definitions --github-output "$GITHUB_OUTPUT"
-          find definitions -type f -exec tail -n +1 {} +
+          find definitions -maxdepth 3 -type f -not -path 'definitions/npm/LICENSE' -exec tail -n +1 {} +
       - uses: actions/upload-artifact@v4
         with:
           name: package-definitions
@@ -322,3 +326,68 @@ jobs:
         run: >-
           scripts/push_package.sh ssh://aur@aur.archlinux.org/zuse-bin.git master
           "Update to ${{ needs.definitions.outputs.version }}" aur-package
+
+  npm:
+    needs: definitions
+    if: needs.definitions.outputs.npm == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      VERSION: ${{ needs.definitions.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Run CLI wrapper unit tests
+        run: npm test
+        working-directory: packages/cli
+      - uses: actions/download-artifact@v4
+        with:
+          name: package-definitions
+          path: definitions
+      - name: Pack, install and smoke-test zusehq
+        run: |
+          tarball=$(npm pack --pack-destination "$RUNNER_TEMP" ./definitions/npm | tail -n 1)
+          prefix="$RUNNER_TEMP/npm-prefix"
+          cache="$RUNNER_TEMP/npm-cache"
+          ZUSE_NPM_CACHE_DIR="$cache" npm install -g --prefix "$prefix" "$RUNNER_TEMP/$tarball"
+          test "$(ZUSE_NPM_CACHE_DIR="$cache" "$prefix/bin/zuse" --version)" = "zuse $VERSION"
+          test "$(ZUSE_NPM_CACHE_DIR="$cache" "$prefix/bin/zusehq" --version)" = "zuse $VERSION"
+          test -f "$(find "$cache" -name index.html -path '*/share/zuse/web/index.html' | head -n 1)"
+          npm uninstall -g --prefix "$prefix" zusehq
+          test ! -e "$prefix/bin/zuse"
+          test ! -e "$prefix/bin/zusehq"
+
+  publish-npm:
+    needs: [definitions, npm]
+    if: needs.definitions.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      VERSION: ${{ needs.definitions.outputs.version }}
+    steps:
+      - if: env.NODE_AUTH_TOKEN == ''
+        run: echo '::notice::npm is switched off. Add NPM_TOKEN to publish.'
+      - if: env.NODE_AUTH_TOKEN != ''
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+      - if: env.NODE_AUTH_TOKEN != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: package-definitions
+          path: definitions
+      - if: env.NODE_AUTH_TOKEN != ''
+        name: Publish zusehq to npm
+        working-directory: definitions/npm
+        run: |
+          if npm view "zusehq@$VERSION" version >/dev/null 2>&1; then
+            echo "zusehq@$VERSION is already published on npm."
+          else
+            npm publish --access public
+          fi
