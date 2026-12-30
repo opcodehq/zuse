@@ -555,6 +555,9 @@ pub struct Summary {
     /// Machines this environment does not own, awake for the cost alert
     /// bound (`provider-machine:awake-not-recorded-here`).
     pub foreign_awake: usize,
+    /// Finished Intern threads archived to give their computers back
+    /// (`lifecycle::finished_threads`).
+    pub threads_archived: usize,
     /// Actions skipped by dry-run or still inside their confirmation window.
     pub deferred: usize,
     pub errors: Vec<String>,
@@ -620,7 +623,15 @@ impl RuntimeControl {
             return Ok(None);
         };
         match self.reconcile_machines(registry, config, now).await {
-            Ok(summary) => {
+            Ok(mut summary) => {
+                // Not a disagreement with the provider, so every mode does it.
+                match self.archive_finished_threads(now).await {
+                    Ok(archived) => summary.threads_archived = archived,
+                    Err(error) => {
+                        tracing::warn!(?error, "Finished Intern threads kept their computers");
+                        summary.errors.push("finished-threads".into());
+                    }
+                }
                 let next = clock().max(now).saturating_add(config.interval_ms);
                 self.finish_reconciliation(
                     MACHINES_TASK,

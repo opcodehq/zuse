@@ -7,12 +7,13 @@ use zuse_protocol::{
 };
 
 fn target_owner(source: &Value, target: &Value) -> Result<(), ApiError> {
-    target_owner_for(source, target, None)
+    target_owner_for(source, target, None, false)
 }
 fn target_owner_for(
     source: &Value,
     target: &Value,
     action: Option<&Action>,
+    returns: bool,
 ) -> Result<(), ApiError> {
     if source["account_id"].as_str().is_none() || source["account_id"] != target["account_id"] {
         return Err(ApiError::not_found("cloud_workspace_not_found"));
@@ -21,10 +22,11 @@ fn target_owner_for(
         || target["desired_state"] == "deleted"
         || target["request_config"]["cloudMailboxLifecyclePending"]["action"] == "delete"
         || target["request_config"]["cloudMailboxLifecycleDelivered"]["action"] == "delete";
-    let allow_archived = matches!(
-        action,
-        Some(Action::ArchiveThread { .. } | Action::Transcript { .. })
-    );
+    let allow_archived = returns
+        || matches!(
+            action,
+            Some(Action::ArchiveThread { .. } | Action::Transcript { .. })
+        );
     if !task_commands::command_mode(target)
         || deleting
         || (!allow_archived && (blocked(target) || target["desired_state"] == "archived"))
@@ -113,7 +115,22 @@ impl RuntimeControl {
         )
         .await?
         .ok_or_else(|| ApiError::not_found("cloud_workspace_not_found"))?;
-        target_owner_for(&source, &target, Some(&request.action))?;
+        // The server archived this finished thread to give its computer back:
+        // a message from its own Intern brings it back.
+        let message = match &request.action {
+            Action::Submit { request } if messages::wake::needs_computer(&request.action) => {
+                Some(&request.command_id)
+            }
+            _ => None,
+        };
+        let returns = message.is_some()
+            && target["desired_state"] == "archived"
+            && self
+                .intern_thread_of(id, &request.workspace_id)
+                .await?
+                .is_some()
+            && self.archived_as_finished(&target).await?;
+        target_owner_for(&source, &target, Some(&request.action), returns)?;
         // Organization targets must recheck the originating actor against their own policy.
         let target_access = self
             .scope_access(&request.workspace_id, Some(&actor), request.is_mutation())
@@ -211,6 +228,12 @@ impl RuntimeControl {
             }
         }
         tx.commit().await?;
+        if let Some(command) = message.filter(|_| returns) {
+            self.bring_back_finished_thread(&target, command, now)
+                .await?;
+            self.restore_archived_computer_for_task(&request.workspace_id, &access, command, now)
+                .await?;
+        }
         Ok((access, source, config))
     }
     pub(crate) async fn orchestration_submit(
@@ -833,17 +856,27 @@ mod archive_retry_tests {
             version: None,
             before_sequence: None,
         };
-        assert!(target_owner_for(&source, &target, Some(&archive)).is_ok());
-        assert!(target_owner_for(&source, &target, Some(&transcript)).is_ok());
-        assert!(target_owner_for(&source, &target, Some(&Action::Context)).is_err());
+        assert!(target_owner_for(&source, &target, Some(&archive), false).is_ok());
+        assert!(target_owner_for(&source, &target, Some(&transcript), false).is_ok());
+        assert!(target_owner_for(&source, &target, Some(&Action::Context), false).is_err());
         assert!(
-            target_owner_for(&json!({"account_id":"other"}), &target, Some(&transcript)).is_err()
+            target_owner_for(
+                &json!({"account_id":"other"}),
+                &target,
+                Some(&transcript),
+                true
+            )
+            .is_err()
+        );
+        assert!(
+            target_owner_for(&source, &target, Some(&Action::Context), true).is_ok(),
+            "a finished thread its Intern brings back"
         );
         target["state"] = json!("ready");
-        assert!(target_owner_for(&source, &target, Some(&transcript)).is_ok());
+        assert!(target_owner_for(&source, &target, Some(&transcript), false).is_ok());
         assert!(target_owner(&source, &target).is_err());
         target["desired_state"] = json!("deleted");
-        assert!(target_owner_for(&source, &target, Some(&archive)).is_err());
-        assert!(target_owner_for(&source, &target, Some(&transcript)).is_err());
+        assert!(target_owner_for(&source, &target, Some(&archive), true).is_err());
+        assert!(target_owner_for(&source, &target, Some(&transcript), false).is_err());
     }
 }

@@ -547,6 +547,7 @@ mod runtime_outdated;
 
 mod asset_release;
 mod chat_handoff;
+mod finished_threads;
 mod harness_updates;
 mod intern_reports;
 mod intern_sends;
