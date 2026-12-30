@@ -46,8 +46,9 @@ if (pluginReturn) createRoot(dispose => {
 // Someone came from a shared chat to sign in, and goes back to it.
 if (sharedChatWaits()) createRoot(dispose => {
   let asked = !!callback;
-  createEffect(() => ({ loaded: hostedBrowser() && accountLoaded(), signedIn: signedIn() }), now => {
-    if (!now.loaded) return;
+  // The app opens on the account this browser remembers, which may be signed out by now. Only the server's answer counts.
+  createEffect(() => ({ answered: hostedBrowser() && accountLoaded() && state.connection.kind === "connected" && state.accountEpoch === state.epoch, signedIn: signedIn() }), now => {
+    if (!now.answered) return;
     if (now.signedIn) {
       queueMicrotask(dispose);
       returnToSharedChat();
