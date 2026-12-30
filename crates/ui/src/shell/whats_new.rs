@@ -115,6 +115,7 @@ pub(super) fn named_icon(name: &str) -> Option<&'static str> {
         "folder" => icons::FOLDER_WITH_FILES,
         "activity" => icons::CLOUD_ACTIVITY,
         "history" => icons::HISTORY,
+        "microphone" => icons::MICROPHONE,
         _ => return None,
     })
 }
@@ -4463,6 +4464,82 @@ fn switch_account_scene(theme: &Theme, k: Scale) -> AnyElement {
         .into_any_element()
 }
 
+/// A message box while someone dictates: the words so far, and below them the
+/// microphone, its level and where the audio stays.
+const DICTATION_WIDTH: f32 = 340.0;
+const DICTATION_HEIGHT: f32 = 124.0;
+const DICTATION_TEXT_HEIGHT: f32 = 22.0;
+const DICTATION_FOOT_HEIGHT: f32 = 36.0;
+const DICTATION_PAD: f32 = 14.0;
+/// The level's bars, none taller than their row.
+const DICTATION_BARS: [f32; 17] = [
+    4.0, 7.0, 12.0, 18.0, 10.0, 6.0, 14.0, 21.0, 16.0, 9.0, 5.0, 11.0, 19.0, 13.0, 8.0, 5.0, 4.0,
+];
+
+fn dictation_scene(theme: &Theme, k: Scale) -> AnyElement {
+    let line = |text: &'static str| {
+        div()
+            .flex_none()
+            .h(k.px(DICTATION_TEXT_HEIGHT))
+            .text_size(k.px(13.0))
+            .text_color(theme.text_strong)
+            .child(text)
+    };
+    let level = div()
+        .flex()
+        .items_center()
+        .gap(k.px(3.0))
+        .children(DICTATION_BARS.map(|height| {
+            div()
+                .flex_none()
+                .w(k.px(3.0))
+                .h(k.px(height))
+                .rounded(k.px(1.5))
+                .bg(theme.accent)
+        }));
+    let panel = scene_panel(theme, k, DICTATION_WIDTH, 14.0)
+        .flex_none()
+        .h(k.px(DICTATION_HEIGHT))
+        .p(k.px(DICTATION_PAD))
+        .flex_col()
+        .overflow_hidden()
+        .child(line("Find out why the upload fails on slow"))
+        .child(line("connections, then write a test for it"))
+        .child(div().flex_1())
+        .child(
+            div()
+                .flex_none()
+                .h(k.px(DICTATION_FOOT_HEIGHT))
+                .flex()
+                .items_center()
+                .gap(k.px(10.0))
+                .child(
+                    icon(icons::MICROPHONE)
+                        .flex_none()
+                        .size(k.px(16.0))
+                        .text_color(theme.text_strong),
+                )
+                .child(level)
+                .child(div().flex_1())
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(k.px(11.0))
+                        .text_color(theme.text_muted)
+                        .child("On this computer"),
+                ),
+        );
+    div()
+        .w(k.px(DICTATION_WIDTH))
+        .h_full()
+        .pb(k.px(APPROVAL_MARGIN))
+        .flex()
+        .flex_col()
+        .justify_end()
+        .child(panel)
+        .into_any_element()
+}
+
 /// Interns in a Slack thread: a teammate asks an Intern by name, it answers in
 /// the thread with Slack's own formatting, and its running threads sit in the
 /// strip above the Intern's composer.
@@ -5118,6 +5195,10 @@ fn stage(
         ),
         "switch-account" => (
             switch_account_scene(theme, fit_scale(k, height, SWITCH_ACCOUNT_HEIGHT)),
+            None,
+        ),
+        "dictation" => (
+            dictation_scene(theme, fit_scale(k, height, DICTATION_HEIGHT)),
             None,
         ),
         "slack-interns" => (
@@ -5830,7 +5911,7 @@ mod tests {
     use super::*;
 
     /// Scene names usable in `whats-new.json`; each needs an arm in [`stage`].
-    const SCENES: [&str; 29] = [
+    const SCENES: [&str; 30] = [
         "update-channel",
         "model-picker",
         "computer-approval",
@@ -5856,6 +5937,7 @@ mod tests {
         "localhost-here",
         "short-drop",
         "switch-account",
+        "dictation",
         "slack-interns",
         "intern-ready",
         "automation-created",
@@ -5973,6 +6055,22 @@ mod tests {
         assert!(SWITCH_ACCOUNT_WIDTH <= STAGE_DESIGN_WIDTH);
         assert!(
             SWITCH_ACCOUNT_ROW_HEIGHT * 3.0 + SWITCH_ACCOUNT_PAD * 2.0 <= SWITCH_ACCOUNT_HEIGHT
+        );
+    }
+
+    #[test]
+    fn dictation_scene_fits_short_stages_and_its_width() {
+        let compact = fit_scale(Scale(COMPACT_SCALE), CARD_THUMB_HEIGHT, DICTATION_HEIGHT);
+        assert!((DICTATION_HEIGHT + APPROVAL_MARGIN) * compact.0 <= CARD_THUMB_HEIGHT);
+        assert!(DICTATION_WIDTH <= STAGE_DESIGN_WIDTH);
+        assert!(
+            DICTATION_TEXT_HEIGHT * 2.0 + DICTATION_FOOT_HEIGHT + DICTATION_PAD * 2.0
+                <= DICTATION_HEIGHT
+        );
+        assert!(
+            DICTATION_BARS
+                .iter()
+                .all(|bar| *bar <= DICTATION_FOOT_HEIGHT)
         );
     }
 
