@@ -151,6 +151,7 @@ fn sample_intern() -> Intern {
         ],
         folders: vec![],
         folder_ids: None,
+        lead: None,
     }
 }
 

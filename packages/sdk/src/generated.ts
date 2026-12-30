@@ -96,7 +96,51 @@ thread?: string,
  */
 changes?: Array<InternIssueChange>, };
 export type InternIssue = { id: string, number: number, details: InternIssueDetails, createdAt: number, updatedAt: number, threads: Array<string>, pullRequests: Array<InternIssuePullRequest>, activity: Array<InternIssueActivity>, };
+export type LeadMode = "off" | "ask" | "auto";
+export type LeadImage = { name: string, path: string,
+/**
+ * The answer that picks this one, when the pictures are versions to
+ * choose from.
+ */
+reply?: string, };
+export type LeadCase = { id: string, chatId: string, title: string,
+/**
+ * What the chat needs from the owner, in one plain line.
+ */
+ask: string, images?: Array<LeadImage>,
+/**
+ * What the lead would answer.
+ */
+reply: string,
+/**
+ * Epoch milliseconds.
+ */
+stoppedAt: number, };
+export type Lead = { mode: LeadMode,
+/**
+ * The chats that wait for the owner. The engine derives them when it
+ * reports the Intern.
+ */
+cases: Array<LeadCase>, };
+export type LeadCommand = { "kind": "setMode", mode: LeadMode,
+/**
+ * What a new lead runs on. Without it the engine picks the agent the
+ * owner used last.
+ */
+model?: InternModel, } | { "kind": "answer", caseId: string, ask: string, reply: string,
+/**
+ * Taken from the pictures listed with the chat.
+ */
+images?: Array<LeadImage>,
+/**
+ * The owner has to decide this one, also in Auto.
+ */
+asksOwner?: boolean, } | { "kind": "send", caseId: string, text: string, } | { "kind": "skip", caseId: string, };
 export type Intern = { id: string, revision: number, activityRevision: number, config: InternConfig, status: InternStatus, coordinatorChatId: string, previousCoordinatorChats: Array<string>, workers: Array<InternWorker>, decisions: Array<InternDecision>, issues: Array<InternIssue>,
+/**
+ * Set on the lead only: its mode and the chats waiting for the owner.
+ */
+lead?: Lead,
 /**
  * Folders created in the Intern's files, empty ones included, sorted.
  * A folder also exists while any file sits under it. The engine derives
@@ -148,7 +192,7 @@ reasoning?: ReasoningLevel, base: string, } | { "type": "messageWorker", chatId:
 /**
  * Activity entry this comment answers; shown nested under it.
  */
-replyTo?: string, } | { "type": "askUser", issueId: string, question: string, recommendation?: string, } | { "type": "closeIssue", issueId: string, outcome: InternIssueOutcome, note: string, } | { "type": "freshConversation" } | { "type": "delete" };
+replyTo?: string, } | { "type": "askUser", issueId: string, question: string, recommendation?: string, } | { "type": "closeIssue", issueId: string, outcome: InternIssueOutcome, note: string, } | { "type": "lead", lead: LeadCommand, } | { "type": "freshConversation" } | { "type": "delete" };
 export type InternCommand = { commandId: string, internId: string,
 /**
  * Optional. When given, the command fails only if what it depends on

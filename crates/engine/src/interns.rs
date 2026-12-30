@@ -7,6 +7,7 @@ use std::{
 };
 use tokio::sync::watch;
 use zuse_protocol::interns::*;
+use zuse_protocol::lead::LeadCommand;
 use zuse_protocol::presentation::words::{LINKED_ISSUES, WORKER_BRIEF, WORKER_RULES};
 pub(crate) mod autonomy;
 mod capture;
@@ -16,6 +17,7 @@ mod files;
 mod guide;
 mod introduction;
 mod issues;
+mod lead;
 mod memory;
 mod migrate;
 mod person;
@@ -510,6 +512,7 @@ impl Interns {
             }
         }
         person::create_tables(&db)?;
+        lead::create_tables(&db)?;
         let token_file = root.join("control-token");
         let token = match std::fs::read_to_string(&token_file) {
             Ok(token) => {
@@ -766,6 +769,7 @@ impl Interns {
         }
         mark_queue(db, &mut intern)?;
         issues::mark_deliveries(db, &mut intern)?;
+        lead::hydrate(db, &mut intern)?;
         Ok(intern)
     }
 
@@ -1062,7 +1066,27 @@ impl Interns {
     /// the stored one.
     fn addressed(&self, command: &InternCommand, stored: Option<String>) -> Result<Intern> {
         Ok(match (&command.action, stored) {
+            (
+                InternAction::Lead {
+                    lead: LeadCommand::SetMode { mode, model },
+                },
+                None,
+            ) if command.intern_id == zuse_protocol::lead::INTERN_ID => {
+                // A cloud Intern's computer has none of the owner's own chats.
+                ensure!(
+                    self.hosted_thread().is_none(),
+                    "The lead has to live on your own computer"
+                );
+                let model = model
+                    .as_ref()
+                    .context("The lead needs an agent to run on")?;
+                lead::first(*mode, model, &self.inner.device)
+            }
             (InternAction::Create { config }, None) => {
+                ensure!(
+                    command.intern_id != zuse_protocol::lead::INTERN_ID,
+                    "This name is kept for the lead"
+                );
                 let config = &on_this_device(config, &self.inner.device);
                 validate_config(config, &self.inner.device)?;
                 Intern {
@@ -1078,6 +1102,7 @@ impl Interns {
                     workers: vec![],
                     decisions: vec![],
                     issues: vec![],
+                    lead: None,
                     folders: vec![],
                     folder_ids: None,
                 }
@@ -1240,6 +1265,7 @@ impl Interns {
                 |row| row.get(0),
             )
             .optional()?;
+        let created = stored.is_none();
         let mut intern = self.addressed(&command, stored)?;
         let before = intern.clone();
         check_file_authority(&command, coordinator)?;
@@ -1262,8 +1288,16 @@ impl Interns {
         {
             person::wrote_now(&tx, &intern.coordinator_chat_id)?;
         }
+        lead::check_allowed(&intern, &command.action, person)?;
         issues::apply(&mut intern, &command, &tx, actor, coordinator)?;
         match &command.action {
+            InternAction::Lead { lead } => {
+                ensure!(!created || person, "Only the owner starts the lead");
+                if created {
+                    files::seed(&tx, &intern)?;
+                }
+                lead::apply(&tx, &mut intern, &command.command_id, lead, person)?;
+            }
             InternAction::Consult {
                 peer,
                 source_id,
@@ -1290,23 +1324,7 @@ impl Interns {
                 .take()
                 .context("Intern files were not seeded")?
                 .set_folders(&mut intern),
-            InternAction::Create { .. } => {
-                for (path, content) in [
-                    (PURPOSE_FILE, intern.config.purpose.as_str()),
-                    (files::RULES_FILE, ""),
-                    (files::WORKERS_FILE, ""),
-                    (files::NOTES_FILE, ""),
-                    (files::DIGEST_FILE, ""),
-                    ("SOUL.md", ""),
-                    ("USER.md", ""),
-                    ("MEMORY.md", ""),
-                ] {
-                    files::insert(&tx, &intern.id, path, 1, content)?;
-                }
-                for folder in files::DEFAULT_FOLDERS {
-                    files::create_folder(&tx, &intern.id, folder)?;
-                }
-            }
+            InternAction::Create { .. } => files::seed(&tx, &intern)?,
             InternAction::Configure { config } => {
                 let config = &on_this_device(config, &self.inner.device);
                 validate_config(config, &self.inner.device)?;
@@ -1647,6 +1665,7 @@ impl Interns {
                 )?;
                 Self::forget_cutover_recovery(&tx, &intern.id)?;
                 tx.execute("DELETE FROM intern_reactions WHERE intern=?1", [&intern.id])?;
+                lead::forget(&tx, &intern)?;
                 tx.execute("DELETE FROM interns WHERE id=?1", [&intern.id])?;
             }
         }
@@ -1688,13 +1707,14 @@ impl Interns {
                 [&intern.id],
             )?;
         }
-        if matches!(
-            command.action,
-            InternAction::Create { .. }
-                | InternAction::Configure { .. }
-                | InternAction::SetIdentity { .. }
-                | InternAction::FreshConversation
-        ) {
+        if created
+            || matches!(
+                command.action,
+                InternAction::Configure { .. }
+                    | InternAction::SetIdentity { .. }
+                    | InternAction::FreshConversation
+            )
+        {
             tx.execute(
                 "INSERT INTO intern_pending_repairs(id,intern,apply_model,expected_config) VALUES(?1,?2,?3,?4)",
                 params![command.command_id, intern.id, apply_model, chat_config.as_ref().filter(|_| apply_model).map(serde_json::to_string).transpose()?],
@@ -1716,6 +1736,7 @@ impl Interns {
                 "INSERT OR REPLACE INTO interns VALUES(?1,?2)",
                 params![intern.id, serde_json::to_string(&intern)?],
             )?;
+            lead::hydrate(&tx, &mut intern)?;
             Some(intern)
         };
         tx.execute(

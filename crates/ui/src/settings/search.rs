@@ -438,6 +438,21 @@ pub const ENTRIES: &[SettingEntry] = &[
     SettingEntry {
         section: SettingsSection::Experimental,
         group: "Experimental",
+        title: "Lead",
+        description: "One chat that answers your other chats when they stop.",
+        keywords: &[
+            "beta",
+            "labs",
+            "flags",
+            "experimental",
+            "auto",
+            "reply",
+            "interns",
+        ],
+    },
+    SettingEntry {
+        section: SettingsSection::Experimental,
+        group: "Experimental",
         title: "Navigation rail",
         description: "Show an icon rail beside the sidebar for sections, settings, and account controls.",
         keywords: &[

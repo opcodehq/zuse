@@ -2693,17 +2693,33 @@ impl AppState {
     }
 
     pub fn interns_enabled(&self, cx: &gpui::App) -> bool {
+        self.opted_in(crate::settings::interns_enabled, cx)
+    }
+
+    /// Whether the person turned the lead on.
+    pub fn lead_enabled(&self, cx: &gpui::App) -> bool {
+        self.opted_in(crate::settings::lead_enabled, cx)
+    }
+
+    /// The conversation of a lead that is turned off.
+    pub(crate) fn hides_lead_chat(&self, chat: &str, cx: &gpui::App) -> bool {
+        self.coordinator_for_chat(chat)
+            .is_some_and(|intern| intern.lead.is_some())
+            && !self.lead_enabled(cx)
+    }
+
+    fn opted_in(&self, experiment: fn(&str, &gpui::App) -> bool, cx: &gpui::App) -> bool {
         // A cloud conversation's state has no account of its own (and may
         // know its computer's device): the experiment is the signed-in
         // user's here, so it is this computer's.
         if self.hosted_on_cloud_computer {
             return crate::computers::this_computer_state(cx).is_some_and(|local| {
                 let local = local.read(cx);
-                !local.hosted_on_cloud_computer && local.interns_enabled(cx)
+                !local.hosted_on_cloud_computer && local.opted_in(experiment, cx)
             });
         }
         self.experiment_scope()
-            .is_some_and(|scope| crate::settings::interns_enabled(&scope, cx))
+            .is_some_and(|scope| experiment(&scope, cx))
     }
 
     pub(crate) fn is_intern_chat(&self, id: &str) -> bool {
@@ -3082,6 +3098,13 @@ impl AppState {
         !fresh && !self.intern_lists_loading()
     }
 
+    /// Whether this computer's own Intern list has arrived.
+    pub(crate) fn own_interns_loaded(&self) -> bool {
+        self.local_device_id
+            .as_ref()
+            .is_some_and(|device| self.interns_loaded.contains(device))
+    }
+
     /// Some watched computer's Intern list has not arrived yet (within a
     /// short grace: lists that never arrive stop counting).
     fn intern_lists_loading(&self) -> bool {
@@ -3094,17 +3117,21 @@ impl AppState {
                 .is_some_and(|since| since.elapsed() < std::time::Duration::from_secs(30))
     }
 
-    /// This state's Interns, archived ones left out, while its computer can run
-    /// them.
-    pub(crate) fn listed_interns(&self) -> impl Iterator<Item = &zuse_protocol::interns::Intern> {
+    /// This state's Interns, archived ones and a lead that is turned off left
+    /// out, while its computer can run them.
+    pub(crate) fn listed_interns(
+        &self,
+        cx: &gpui::App,
+    ) -> impl Iterator<Item = &zuse_protocol::interns::Intern> {
         use zuse_protocol::interns::{CAPABILITY, InternStatus};
         let supported = self.replacing_foreground()
             || self
                 .engine()
                 .is_some_and(|engine| engine.engine_info().supports(CAPABILITY));
-        self.interns
-            .iter()
-            .filter(move |intern| supported && intern.status != InternStatus::Archived)
+        let lead = self.lead_enabled(cx);
+        self.interns.iter().filter(move |intern| {
+            supported && intern.status != InternStatus::Archived && (lead || intern.lead.is_none())
+        })
     }
 
     /// Whether this state's Intern list is complete, so an empty list means

@@ -1,6 +1,6 @@
 import { Seam } from "./Seam";
 import { newInternOpen } from "@/features/interns/state";
-import { internsEnabled } from "@/core/experiments";
+import { internsEnabled, leadEnabled } from "@/core/experiments";
 import { hiddenInternChat } from "@/core/interns";
 import { inComputerFrame, multiMode } from "@/features/connection/multi/model";
 // The window frame: sidebar, main pane and optional right panel, matching desktop's layout.
@@ -28,6 +28,7 @@ const loadSettings = () => import("@/features/settings");
 const loadProjects = () => import("@/features/projects");
 const loadPlugins = () => import("@/features/plugins-cloud");
 const Interns = lazy(() => import("@/features/interns/Page").then(m => ({ default: m.InternPage })));
+const Lead = lazy(() => import("@/features/lead/Page").then(m => ({ default: m.LeadPage })));
 const NewIntern = lazy(() => import("@/features/interns/NewIntern").then(m => ({ default: m.NewInternDialog })));
 const Settings = lazy(() => loadSettings().then((m) => ({ default: m.Settings })));
 const PullRequests = lazy(() => import("@/features/pull-requests/Page").then(m => ({ default: m.PullRequestsPage })));
@@ -235,6 +236,7 @@ function Frame() {
             <Show when={cloudChats()}><CloudTask /></Show>
             <Switch>
               <Match when={view.route.kind === "interns" && internsEnabled()}><Interns /></Match>
+              <Match when={view.route.kind === "lead" && leadEnabled()}><Lead /></Match>
               <Match when={view.route.kind === "settings"}><Settings /></Match>
               <Match when={view.route.kind === "usage"}><Usage /></Match>
               <Match when={view.route.kind === "pullRequests"}><PullRequests /></Match>

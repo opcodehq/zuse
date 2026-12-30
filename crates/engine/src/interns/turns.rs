@@ -89,15 +89,22 @@ impl Interns {
             && self.turn_summary_for(message_id).ok().flatten().is_some()
     }
 
-    /// A check-in's turn: its reply is for the Intern's own conversation, and
-    /// anything for Slack is posted on purpose.
+    /// A check-in's turn, or one about the owner's own chats: its reply is for
+    /// the Intern's own conversation, and anything for Slack is posted on
+    /// purpose.
     pub(crate) fn check_in_turn(&self, message_id: &str) -> bool {
         let Ok(db) = self.inner.db.lock() else {
             return false;
         };
         db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM intern_event_turns WHERE message=?1 AND substr(event,1,?2)=?3)",
-            params![message_id, CHECK_IN_EVENT.len(), CHECK_IN_EVENT],
+            "SELECT EXISTS(SELECT 1 FROM intern_event_turns WHERE message=?1 AND (substr(event,1,?2)=?3 OR substr(event,1,?4)=?5))",
+            params![
+                message_id,
+                CHECK_IN_EVENT.len(),
+                CHECK_IN_EVENT,
+                lead::EVENT.len(),
+                lead::EVENT
+            ],
             |r| r.get(0),
         )
         .unwrap_or_else(|error| {
@@ -208,6 +215,11 @@ pub(crate) fn turn_summary(events: &[InternEvent]) -> String {
             format!("Automation · {label}")
         };
     }
+    if let [event] = events
+        && event.kind == lead::KIND
+    {
+        return event.summary.lines().next().unwrap_or_default().to_owned();
+    }
     let count = |kind: &str| events.iter().filter(|e| e.kind == kind).count();
     let mut codes: Vec<&str> = Vec::new();
     let mut unnamed_issues = 0;
@@ -228,6 +240,7 @@ pub(crate) fn turn_summary(events: &[InternEvent]) -> String {
         "consultation",
         "consultationReply",
         "memoryReview",
+        lead::KIND,
     ];
     let other = events
         .iter()

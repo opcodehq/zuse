@@ -332,11 +332,14 @@ fn short_age(authored_at: &str, now: DateTime<Utc>) -> String {
     let Ok(at) = DateTime::parse_from_rfc3339(authored_at) else {
         return String::new();
     };
-    let seconds = now
-        .signed_duration_since(at.with_timezone(&Utc))
-        .num_seconds()
-        .max(0);
-    match seconds {
+    age_of(
+        now.signed_duration_since(at.with_timezone(&Utc))
+            .num_seconds(),
+    )
+}
+
+pub(crate) fn age_of(seconds: i64) -> String {
+    match seconds.max(0) {
         0..60 => "now".into(),
         60..3_600 => format!("{}m", seconds / 60),
         3_600..86_400 => format!("{}h", seconds / 3_600),

@@ -146,7 +146,7 @@ impl Interns {
 /// An Intern message to a coordinator or worker, keyed by its outbox or wake
 /// id. It always starts a turn, so the outbox can wait for that turn, and
 /// carries no source: dispatch tags Intern turns itself.
-fn delivery(id: String, text: String, worktree: Option<WorktreeSpec>) -> Delivery {
+pub(super) fn delivery(id: String, text: String, worktree: Option<WorktreeSpec>) -> Delivery {
     Delivery {
         id,
         text,
@@ -166,7 +166,10 @@ pub(super) const NO_REPLY: &str = "The worker wrote no reply this turn.";
 
 /// The last thing the agent wrote in the turn that ended at entry `turn`, or
 /// in the latest one. A turn without words never repeats an earlier result.
-fn turn_text(entries: &[zuse_model::SessionMessageEntry], turn: Option<&str>) -> Option<String> {
+pub(super) fn turn_text(
+    entries: &[zuse_model::SessionMessageEntry],
+    turn: Option<&str>,
+) -> Option<String> {
     let end = turn
         .and_then(|turn| entries.iter().position(|entry| entry.id == turn))
         .map_or(entries.len(), |at| at + 1);
@@ -334,7 +337,7 @@ fn pending_wake_messages(
     Ok(pending_wakes)
 }
 
-fn reconcile(
+pub(super) fn reconcile(
     interns: &Interns,
     sessions: &SessionsEngine,
     workspace: &WorkspaceHost,
@@ -397,8 +400,23 @@ fn reconcile_with_pending(
     };
     let mut statuses = workspace.read_sessions()?;
     let local = sessions.watch_sessions().borrow().clone();
+    // A chat that hasn't run since this engine started has only its stored
+    // row, and the lead answers those too.
+    let own_chats: Vec<_> = if all.iter().any(|intern| intern.lead.is_some()) {
+        let live: std::collections::HashSet<&str> =
+            local.iter().map(|s| s.chat_id.as_str()).collect();
+        let stored = statuses
+            .iter()
+            .filter(|s| s.device_id == interns.inner.device && !live.contains(s.chat_id.as_str()));
+        stored.chain(&local).cloned().collect()
+    } else {
+        vec![]
+    };
     statuses.retain(|s| s.device_id != interns.inner.device);
     statuses.extend(local);
+    if let Err(error) = interns.settle_lead_cases(&own_chats) {
+        tracing::warn!(%error, "Stopped chats not settled");
+    }
     for intern in &all {
         // Repair a crash between durable creation and conversation materialization.
         workspace.create_chat_with_parent(
@@ -615,6 +633,12 @@ fn reconcile_with_pending(
             if intern.config.weekly_review {
                 interns.queue_review(intern, chrono::Utc::now().timestamp())?;
             }
+            // Found again by the next pass if this fails; it never stops one.
+            if let Err(error) =
+                interns.list_stopped_chats(intern, &own_chats, workspace, docs, chrono::Utc::now())
+            {
+                tracing::warn!(intern = %intern.id, %error, "Stopped chats not listed");
+            }
             // Everything that arrived since the last wake goes out as one
             // message, so five finished threads cost one coordinator turn.
             let mut pending = vec![];
@@ -643,10 +667,13 @@ fn reconcile_with_pending(
                     }
                 }
             }
-            // A check-in's reply stays out of a linked Slack thread and other
-            // updates' replies go there, so the two never share a turn. The
-            // check-in waits for the next one.
-            let check_in = |event: &InternEvent| event.id.starts_with(super::CHECK_IN_EVENT);
+            // A check-in's reply stays out of a linked Slack thread, as does
+            // one about the owner's own chats, and other updates' replies go
+            // there, so the two never share a turn. The check-in waits for
+            // the next one.
+            let check_in = |event: &InternEvent| {
+                event.id.starts_with(super::CHECK_IN_EVENT) || event.id.starts_with(lead::EVENT)
+            };
             if pending.iter().any(|(_, event)| !check_in(event)) {
                 pending.retain(|(_, event)| !check_in(event));
             }
@@ -773,6 +800,17 @@ fn reconcile_with_pending(
             InternAction::StopWorker { .. } | InternAction::ArchiveWorker { .. }
         );
         if !stopping && intern.status != InternStatus::Active {
+            continue;
+        }
+        if let InternAction::Lead {
+            lead: LeadCommand::Send { case_id, text },
+        } = &action
+        {
+            if let Err(error) =
+                interns.deliver_lead_reply(intern, &id, case_id, text, &own_chats, docs, chats)
+            {
+                tracing::warn!(%chat, %error, "The lead's answer waits for the next pass");
+            }
             continue;
         }
         // The dispatch point for a routed comment. This whole pass holds the
@@ -1006,7 +1044,7 @@ pub(super) async fn admit_wakes(interns: &Interns, docs: &DocHost, wakes: Vec<Co
 }
 
 /// The updates `pending` went out to `coordinator` in its turn `turn`.
-fn mark_woken(
+pub(super) fn mark_woken(
     interns: &Interns,
     coordinator: &str,
     pending: &[(String, InternEvent)],
@@ -1023,7 +1061,7 @@ fn mark_woken(
             "INSERT OR IGNORE INTO intern_notifications VALUES(?1)",
             [id],
         )?;
-        if event.kind == "automation" {
+        if event.kind == "automation" || event.kind == lead::KIND {
             tx.execute(
                 "INSERT OR REPLACE INTO intern_event_turns VALUES(?1,?2,?3)",
                 params![event.id, coordinator, turn],

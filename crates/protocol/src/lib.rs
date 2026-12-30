@@ -93,6 +93,7 @@ pub mod workspace_account;
 pub use workspace_account::ChatOwnership;
 pub mod intern_relay;
 pub mod interns;
+pub mod lead;
 pub mod workspace_agreement;
 
 pub use agent::*;

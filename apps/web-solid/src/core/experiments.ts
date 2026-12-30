@@ -8,16 +8,17 @@ export function experimentScope() {
   return state.localDeviceId ? `device:${state.localDeviceId}` : null;
 }
 
-const preferenceKey = () => {
+// `zappers` is the pre-rename name, so the opt-in survives the rename and works in older builds.
+type Experiment = "zappers" | "lead";
+const preferenceKey = (experiment: Experiment) => {
   const scope = experimentScope();
-  // The pre-rename key, so the opt-in survives the rename and works in older builds.
-  return scope && `zuse.web.experimental.zappers:${scope}`;
+  return scope && `zuse.web.experimental.${experiment}:${scope}`;
 };
 
 const [revision, refresh] = createSignal(0);
 const preferences = new Map<string, boolean>();
-export function internsEnabled() {
-  const key = preferenceKey();
+function enabled(experiment: Experiment) {
+  const key = preferenceKey(experiment);
   if (!key) return false;
   revision();
   if (!preferences.has(key)) {
@@ -30,17 +31,29 @@ export function internsEnabled() {
   return preferences.get(key)!;
 }
 
-export function setInternsEnabled(enabled: boolean) {
-  const key = preferenceKey();
+function setEnabled(experiment: Experiment, on: boolean) {
+  const key = preferenceKey(experiment);
   if (!key) return;
   try {
-    if (enabled) localStorage.setItem(key, "true");
+    if (on) localStorage.setItem(key, "true");
     else localStorage.removeItem(key);
   } catch {
     // As with other view preferences, private browsing may allow only a tab-local change.
   }
-  preferences.set(key, enabled);
+  preferences.set(key, on);
   refresh(value => value + 1);
+}
+
+export const internsEnabled = () => enabled("zappers");
+/** The lead is an Intern, so it needs both. */
+export const leadEnabled = () => internsEnabled() && enabled("lead");
+export function setInternsEnabled(on: boolean) {
+  setEnabled("zappers", on);
+  if (!on) setEnabled("lead", false);
+}
+export function setLeadEnabled(on: boolean) {
+  if (on) setEnabled("zappers", true);
+  setEnabled("lead", on);
 }
 
 if (typeof window !== "undefined") window.addEventListener("storage", event => {

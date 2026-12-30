@@ -326,7 +326,9 @@ fn application_verdict(
                         | InternAction::LinkIssuePullRequest { .. }
                         | InternAction::UnlinkIssuePullRequest { .. }
                         | InternAction::CloseIssue { .. }
-                        | InternAction::AskUser { .. } => true,
+                        | InternAction::AskUser { .. }
+                        // The engine checks what may leave without the owner.
+                        | InternAction::Lead { .. } => true,
                         _ => false,
                     }
                 })

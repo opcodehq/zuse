@@ -208,7 +208,7 @@ impl Shell {
             let state = on.source.client(cx);
             let state = state.read(cx);
             settled &= state.intern_list_settled();
-            for intern in self.listed_interns(state) {
+            for intern in self.listed_interns(state, cx) {
                 listed.push((on.key.clone(), intern.clone()));
             }
         }
@@ -412,7 +412,7 @@ impl Shell {
             .iter()
             .map(|on| {
                 let state = on.source.client(cx);
-                self.listed_interns(state.read(cx))
+                self.listed_interns(state.read(cx), cx)
                     .map(super::interns::waiting_items)
                     .sum::<usize>()
             })
@@ -590,7 +590,7 @@ impl Shell {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let mut rows = Vec::new();
+        let mut rows: Vec<AnyElement> = self.render_lead_row(theme, cx).into_iter().collect();
         for on in self.row_computers(cx) {
             rows.push(self.render_intern_sidebar_rows(&on, theme, cx));
         }

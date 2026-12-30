@@ -138,6 +138,7 @@ fn sample_intern(issues: Vec<InternIssue>, workers: usize) -> Intern {
         issues,
         folders: vec![],
         folder_ids: None,
+        lead: None,
     }
 }
 

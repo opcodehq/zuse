@@ -1,13 +1,16 @@
 // Settings: section navigation on the window surface and the section in a rounded pane (crates/ui/src/shell.rs
 // render_settings_page). Sections owned by other areas are mounted from their exports.
 import { navigate, view } from "@/core/view";
-import { experimentScope, setInternsEnabled, internsEnabled } from "@/core/experiments";
+import { experimentScope, setInternsEnabled, internsEnabled, leadEnabled } from "@/core/experiments";
+import { hostedInterns } from "@/features/interns/cloud";
+import { leadOffered, switchLead } from "@/features/lead/state";
 import { DevicesSettings } from "@/features/connection";
 import { hostedBrowser } from "@/core/auth";
 import { CloudArchives, Plugins } from "@/features/plugins-cloud";
 import { ProjectArchive } from "@/features/projects";
 import { Icon } from "@/ui/Icon";
 import { type JSX } from "@solidjs/web";
+import { errorText } from "@/core/util";
 import { createEffect, createMemo, createSignal, For, lazy, Match, onCleanup, onSettled, Show, Switch } from "solid-js";
 import { t } from "./i18n";
 import { General } from "./pages/General";
@@ -380,15 +383,30 @@ export function Settings() {
 }
 
 function Experimental() {
+  const [problem, setProblem] = createSignal("");
+  const change = async (work: () => Promise<void>) => {
+    setProblem("");
+    try { await work(); } catch (error) { setProblem(`Lead couldn't be changed: ${errorText(error)}`); }
+  };
+  const setInterns = (on: boolean) => change(async () => {
+    if (!on) await switchLead(false);
+    setInternsEnabled(on);
+  });
   return <>
     <SectionTitle title={t("settings-experimental", "Experimental")} description="Try features that are still in development. Your choices apply in this browser." />
     <div class="st-stack">
       <Group title="Agents">
         <Card>
           <Row title="Interns" description="Coordinate work across multiple threads. Turning this off hides Interns without deleting data or stopping running tasks.">
-            <Toggle checked={internsEnabled()} disabled={!experimentScope()} label="Interns" onChange={setInternsEnabled} />
+            <Toggle checked={internsEnabled()} disabled={!experimentScope()} label="Interns" onChange={on => void setInterns(on)} />
           </Row>
+          <Show when={!hostedInterns() && leadOffered()}>
+            <Row top title="Lead" description="One chat that answers your other chats when they stop. It runs on your own model and turns on Interns too. Turning this off stops it.">
+              <Toggle checked={leadEnabled()} disabled={!experimentScope()} label="Lead" onChange={on => void change(() => switchLead(on))} />
+            </Row>
+          </Show>
         </Card>
+        <Show when={problem()}><p class="st-desc" role="alert">{problem()}</p></Show>
       </Group>
     </div>
   </>;

@@ -111,6 +111,62 @@ hold up other automations.
 
 See `slack-app.md` for what an Intern can do in its channel.
 
+## The lead
+
+The lead is one Intern with the id `lead` and `Intern.lead` set
+(`interns/lead.rs`, types in `crates/protocol/src/lead.rs`). A computer has at most
+one. The engine makes it when the owner first sets its mode (`setMode`), on the
+agent the owner used last unless the client names one. It can't be a cloud Intern,
+whose computer has none of the owner's chats. Computers that can run one advertise
+`lead-v1`, and clients offer the lead only there.
+
+It is an opt-in experiment with its own switch, **Settings → Experimental → Lead**,
+saved like the one for Interns. The lead needs both, so its switch turns Interns on,
+and turning either off hides the lead everywhere. That first sets its mode to Off,
+because a lead nobody can see must not keep answering; if the engine can't be told,
+the switch stays on. Turning it back on sets Ask first, never Auto.
+
+It opens its chat with what it noticed about how the owner answers their agents.
+The engine reads the owner's newest replies on this computer once for that
+(`lead/habits.rs`), masks what looks like a secret and gives them to the lead's own
+model. What the owner confirms goes into `USER.md`, like any Intern's.
+
+The supervision pass finds the owner's own chats that stopped, without a model
+call: idle or failed, on this computer, in one of the lead's projects (all, when it
+has none). A chat gets three minutes for its owner to answer; chats that stopped
+within the last day count, and others that stopped a minute ago join the same list.
+It leaves out chats that are archived, snoozed, settled, in plan mode, a child of
+another chat, part of any Intern, running subagents, waiting on a question or
+approval, or touched by the owner since the stop. Plan mode is left out because a
+delivered message always runs outside it. Each stop is one case, listed once, up to
+10 to a `chatsStopped` event. The next list waits three minutes, and until the last
+one reached the lead.
+
+The lead has one command for a case, `answer`. The engine decides what comes of it:
+
+| Mode | `answer` | `send` by the lead |
+| --- | --- | --- |
+| Off | Nothing new is listed | Only after the owner wrote to it about the card |
+| Ask first | A card for the owner | The same |
+| Auto | Sent at once. A card when it asks the owner, has pictures, or the chat got `maxFollowups` answers in a row since a person wrote there | The same |
+
+`Intern.lead.cases` carries the open cards to clients, derived when the Intern is
+reported. "The owner wrote" means a person wrote in the lead's chat after the card
+was shown. The engine can't tell a yes from a no: that part is the agent's reading.
+The owner's own `send` and `skip` are exact.
+
+Pictures the chat's agent showed or looked at since a person last wrote are copied
+to `uploads/lead/<case>/` when the chat is listed, so a card shows them as they were
+and clients can read them. A card takes only pictures from that list.
+
+An answer goes out through the outbox as an attributed message, never as the owner.
+It is checked again as it leaves and dropped if the chat moved on; when it can't be
+handed over, the card comes back with what was to be sent. What the owner did
+with the cards, and answers that weren't sent, are told with the next list, so a
+button never costs a turn. The lead can't change its mode, or delegate, adopt or
+message threads, which would be a way around asking. Unlike other Interns it can't
+change its name or look: the owner finds it, and what it sent, by those.
+
 ## Public control surface
 
 `ControlInfo` reports the API version, operation catalog and canonical Intern command

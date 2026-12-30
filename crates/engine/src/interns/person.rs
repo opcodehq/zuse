@@ -88,7 +88,7 @@ pub(super) fn reset_now(db: &Connection, chat: &str) -> Result<()> {
 }
 
 /// When a person last wrote to the Intern, in any of its conversations.
-fn wrote_to_intern(db: &Connection, intern: &Intern) -> Result<i64> {
+pub(super) fn wrote_to_intern(db: &Connection, intern: &Intern) -> Result<i64> {
     let mut last = read(db, &intern.coordinator_chat_id, "wrote")?;
     for chat in &intern.previous_coordinator_chats {
         last = last.max(read(db, chat, "wrote")?);
@@ -130,7 +130,7 @@ pub(super) fn taken_on(db: &Connection, intern: &Intern, worker: &InternWorker) 
 /// A stored message as it was sent, or `None` when it is marked as an update
 /// nobody typed. A coordinator's message can be stored with its brief in
 /// front; its source keeps the words.
-fn typed(parts: &[zuse_model::MessagePart]) -> Option<String> {
+pub(super) fn typed(parts: &[zuse_model::MessagePart]) -> Option<String> {
     use zuse_model::MessagePart;
     use zuse_protocol::slack::MessageSource;
     let source = parts.iter().find_map(|part| match part {

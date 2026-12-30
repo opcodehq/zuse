@@ -3,6 +3,7 @@ import { Tooltip } from "@/ui/primitives";
 import { SidebarNav, SidebarTitle } from "./SidebarChrome";
 // The left column (crates/ui shell.rs render_chat_sidebar): the title strip, global actions, the list
 // heading, the project filter, search, the session list and the footer.
+import { LeadRow } from "@/features/lead/Row";
 import { InternSidebar } from "@/features/interns/Sidebar";
 import { internsEnabled } from "@/core/experiments";
 import { state } from "@/core/store";
@@ -181,7 +182,7 @@ export function Sidebar() {
       <div ref={setSlab} class="sb-scroll sb-slab" data-top={atTop() ? "true" : undefined} onScroll={() => setAtTop((slab()?.scrollTop ?? 0) <= 0)}>
         <div ref={setHead} class="sb-slab-head">
           <SidebarNav />
-          <Show when={internsEnabled()}><InternSidebar /></Show>
+          <Show when={internsEnabled()}><LeadRow /><InternSidebar /></Show>
           <Heading />
           <FilterChip />
           <Search />

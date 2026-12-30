@@ -217,6 +217,7 @@ impl Shell {
             || self.delete_confirm.is_some()
             || self.intern_ui.dialog.is_some()
             || self.intern_overlay_open()
+            || self.lead_overlay_open()
             || self.delete_space_confirm.is_some()
             || self.chat_rename.is_some()
             || self.rename_space_dialog.is_some()
@@ -1283,6 +1284,7 @@ impl Shell {
                 let available =
                     self.viewport_width - row_left - self.right_visible_width(cx) - right_pad;
                 let role = "Thread";
+                let lead = owner.lead.as_ref().map(|lead| lead.mode);
                 if intern_coordinator {
                     // Center over the actual chat column, independently of the
                     // titlebar controls, which extend across the inspector.
@@ -1295,12 +1297,12 @@ impl Shell {
                     let width = (chat_width - (340. - right * 2.).max(36.))
                         .clamp(64., 280.)
                         .min(chat_width);
+                    let left = sidebar + self.workspace_gutter() + (chat_width - width) / 2.;
+                    let center = left + width / 2.;
                     return Some(
                         div()
                             .absolute()
-                            .left(px(sidebar
-                                + self.workspace_gutter()
-                                + (chat_width - width) / 2.))
+                            .left(px(left))
                             .w(px(width))
                             .h_full()
                             .flex()
@@ -1338,10 +1340,14 @@ impl Shell {
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                         cx.stop_propagation()
                                     })
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                    .on_click(cx.listener(move |this, _, _, cx| {
                                         cx.stop_propagation();
                                         this.intern_ui.identity_hovered = false;
-                                        this.toggle_right_pane(cx)
+                                        if lead.is_some() {
+                                            this.open_lead_menu(center, cx);
+                                        } else {
+                                            this.toggle_right_pane(cx)
+                                        }
                                     }))
                                     .min_w_0()
                                     .flex()
@@ -1351,11 +1357,14 @@ impl Shell {
                                     .text_color(theme.text)
                                     .child(
                                         intern_avatar::intern_mascot(
-                                            &intern_avatar::intern_face_in(
-                                                source,
-                                                self.state.read(cx),
+                                            &lead::awake(
                                                 owner,
-                                                cx,
+                                                intern_avatar::intern_face_in(
+                                                    source,
+                                                    self.state.read(cx),
+                                                    owner,
+                                                    cx,
+                                                ),
                                             ),
                                             22.,
                                         )
@@ -1368,7 +1377,23 @@ impl Shell {
                                             .truncate()
                                             .child(owner.config.name.clone()),
                                     )
-                                    .when(hover > 0., |pill| {
+                                    // How the lead works, and that a click changes it.
+                                    .children(lead.map(|mode| {
+                                        div()
+                                            .ml(px(6.))
+                                            .flex_none()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(5.))
+                                            .text_color(theme.text_muted)
+                                            .child(crate::lead::mode_label(mode))
+                                            .child(
+                                                icons::icon(icons::ALT_ARROW_DOWN)
+                                                    .size(px(12.))
+                                                    .text_color(theme.text_muted),
+                                            )
+                                    }))
+                                    .when(hover > 0. && lead.is_none(), |pill| {
                                         pill.child(
                                             div()
                                                 .flex_none()

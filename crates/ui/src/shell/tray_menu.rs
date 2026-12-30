@@ -30,7 +30,7 @@ impl Shell {
         let computers = self.row_computers(cx);
         let listed = computers.iter().map(|on| {
             let state = on.source.read(cx);
-            let interns = self.listed_interns(state);
+            let interns = self.listed_interns(state, cx);
             Listed {
                 computer: &on.key,
                 state,
@@ -58,7 +58,7 @@ impl Shell {
 /// The menu while no window is open. Other computers are connected by a window,
 /// so it lists this computer's `state` and the account's cloud chats.
 pub(crate) fn windowless_tray_menu(state: &AppState, cx: &App) -> Vec<Item> {
-    let interns = state.listed_interns();
+    let interns = state.listed_interns(cx);
     let listed = Listed {
         computer: LOCAL,
         state,

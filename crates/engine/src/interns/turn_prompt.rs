@@ -358,6 +358,7 @@ fn brief(
     {
         purpose.push_str(&format!("\nOpening question already shown: {opener:?}. Use what the user tells you about their job, success criteria and preferences. Keep one-off instructions local."));
     }
+    purpose.push_str(&lead::brief(intern));
     if let Some(persona) = find("SOUL.md").filter(|f| !f.content.trim().is_empty()) {
         purpose.push_str(&format!(
             "\n## Identity\n{}",

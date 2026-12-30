@@ -430,7 +430,8 @@ impl Shell {
         if choices.is_empty() {
             return Empty.into_any_element();
         }
-        let mut sections = vec![self.intern_sidebar_heading(theme, cx)];
+        let mut sections: Vec<AnyElement> = self.render_lead_row(theme, cx).into_iter().collect();
+        sections.push(self.intern_sidebar_heading(theme, cx));
         // Every computer's Intern rows, each drawn from its own state.
         for on in self.row_computers(cx) {
             sections.push(self.render_intern_sidebar_rows(&on, theme, cx));

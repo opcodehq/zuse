@@ -38,6 +38,7 @@ export interface InternWorker {
   followups: number;
   queuePosition?: number;
 }
+import type { Lead, LeadCommand } from "./lead-types";
 export interface InternDecision {
   id: string;
   workerChatId: string | null;
@@ -115,6 +116,8 @@ export interface Intern {
   workers: InternWorker[];
   decisions: InternDecision[];
   issues: InternIssue[];
+  /** Set on the lead only. */
+  lead?: Lead;
   /** Created folders, empty ones included; engines before folders omit it. */
   folders?: string[];
   folderIds?: Record<string, string>;
@@ -199,6 +202,7 @@ export type InternAction =
     }
   | { type: "askUser"; issueId: string; question: string; recommendation?: string }
   | { type: "closeIssue"; issueId: string; outcome: "merged" | "dropped"; note: string }
+  | { type: "lead"; lead: LeadCommand }
   | { type: "freshConversation" | "delete" };
 export interface InternCommand {
   commandId: string;

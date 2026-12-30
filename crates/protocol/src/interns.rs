@@ -557,6 +557,7 @@ pub fn launch_placeholder(launch: &serde_json::Value) -> Option<Intern> {
         workers: vec![],
         decisions: vec![],
         issues: vec![],
+        lead: None,
         folders: vec![],
         folder_ids: None,
     })
@@ -727,6 +728,10 @@ pub struct Intern {
     pub decisions: Vec<InternDecision>,
     #[serde(default)]
     pub issues: Vec<InternIssue>,
+    /// Set on the lead only: its mode and the chats waiting for the owner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub lead: Option<crate::lead::Lead>,
     /// Folders created in the Intern's files, empty ones included, sorted.
     /// A folder also exists while any file sits under it. The engine derives
     /// this when it reports the Intern and ignores it on commands.
@@ -1017,6 +1022,10 @@ pub enum InternAction {
         outcome: InternIssueOutcome,
         note: String,
     },
+    /// What the lead and its owner do about the owner's stopped chats.
+    Lead {
+        lead: crate::lead::LeadCommand,
+    },
     FreshConversation,
     Delete,
 }
@@ -1132,7 +1141,8 @@ impl InternAction {
             | Self::MoveFile { .. }
             | Self::CreateFolder { .. }
             | Self::MoveFolder { .. }
-            | Self::DeleteFolder { .. } => Targets(vec![]),
+            | Self::DeleteFolder { .. }
+            | Self::Lead { .. } => Targets(vec![]),
         }
     }
 }
@@ -1389,6 +1399,30 @@ fn issue_summary(issue: &InternIssue) -> serde_json::Value {
 /// with the whole conversation.
 const REPORT_COMES: &str = "Its report comes to you as a new message after this turn, so don't wait or check for it: do what else is left, then end your turn";
 
+/// What came of a lead command, as its agent reads it.
+fn lead_summary(command: &crate::lead::LeadCommand, intern: &Intern) -> String {
+    use crate::lead::LeadCommand;
+    match command {
+        LeadCommand::SetMode { mode, .. } => format!("Lead mode: {mode:?}"),
+        LeadCommand::Answer { case_id, .. } => {
+            let mut cards = intern.lead.iter().flat_map(|lead| &lead.cases);
+            if cards.any(|case| case.id == *case_id) {
+                format!(
+                    "The owner has your answer for {case_id} as a card. Nothing is sent until they decide"
+                )
+            } else {
+                format!(
+                    "Sending your answer for {case_id}. It isn't sent if the chat moves on first"
+                )
+            }
+        }
+        LeadCommand::Send { case_id, .. } => {
+            format!("Sending the answer for {case_id}. It isn't sent if the chat moves on first")
+        }
+        LeadCommand::Skip { case_id } => format!("Leaving {case_id} until it stops again"),
+    }
+}
+
 /// A short result for agents: the new revision, what changed and one line
 /// saying so. The full state stays available to callers that ask for it.
 pub fn command_summary(command: &InternCommand, result: Option<&Intern>) -> serde_json::Value {
@@ -1519,6 +1553,7 @@ pub fn command_summary(command: &InternCommand, result: Option<&Intern>) -> serd
             let count = files.iter().filter(|file| file.version != 0).count();
             format!("Deleted folder {path} ({count} files)")
         }
+        InternAction::Lead { lead } => lead_summary(lead, intern),
         InternAction::SetIdentity { .. } => {
             let config = &intern.config;
             let avatar = crate::presentation::intern_mascots::avatar_of(intern);
