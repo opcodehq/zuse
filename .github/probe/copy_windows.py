@@ -21,7 +21,8 @@ with zipfile.ZipFile(project / "The lighthouse.epub", "w") as z:
     z.writestr("a.xhtml", page("The keeper", "Every evening at six the keeper climbed the ninety steps and lit the lamp.")); z.writestr("b.xhtml", page("The storm", "The storm came in from the west on the third of November."))
 (data / "ui-settings.json").write_text(json.dumps({"workspaceOnboardingCompleted": True, "tourCompleted": True, "setupChecklists": {"local": True}}))
 off = "http://127.0.0.1:9"
-env = {**os.environ, "ZUSE_DATA_DIR": str(data), "ZUSE_IPC_PORT": "27991", "ZUSE_HARNESS": "mock", "ZUSE_API_URL": off, "ZUSE_CLOUD_API_URL": off, "ZUSE_EDGE_URL": off, "ZUSE_ALLOW_LOOPBACK_ACCOUNT_HTTP": "1", "ZUSE_ANALYTICS_ENABLED": "0", "ZUSE_AUTO_UPDATE": "0"}
+stand_in = temp / "bin"; stand_in.mkdir(); (stand_in / "claude.cmd").write_text("@echo 2.1.358 (Claude Code)\r\n")
+env = {**os.environ, "PATH": f"{stand_in};{os.environ['PATH']}", "ZUSE_DATA_DIR": str(data), "ZUSE_IPC_PORT": "27991", "ZUSE_API_URL": off, "ZUSE_CLOUD_API_URL": off, "ZUSE_EDGE_URL": off, "ZUSE_ALLOW_LOOPBACK_ACCOUNT_HTTP": "1", "ZUSE_ANALYTICS_ENABLED": "0", "ZUSE_AUTO_UPDATE": "0"}
 app = subprocess.Popen([files["zuse.exe"], "app"], env=env, stdout=open(pictures / "app.log", "w"), stderr=subprocess.STDOUT)
 step = 0
 def shot(name):
@@ -41,7 +42,7 @@ def clipboard():
 time.sleep(25); shot("started")
 calls = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "probe", "version": "1"}}},
          {"jsonrpc": "2.0", "method": "notifications/initialized"},
-         {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "create_chat", "arguments": {"kind": "chat", "title": "Harbour", "harness": "mock", "cwd": str(project), "prompt": "hello"}}}]
+         {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "create_chat", "arguments": {"kind": "chat", "title": "Harbour", "harness": "claude-code", "cwd": str(project)}}}]
 mcp = subprocess.Popen([files["zuse-cli.exe"], "mcp"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8")
 import threading, queue
 lines = queue.Queue(); threading.Thread(target=lambda: [lines.put(l) for l in mcp.stdout], daemon=True).start()
