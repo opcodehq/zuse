@@ -20,7 +20,7 @@ def find(name):
     keyboard.send_keys("{ENTER}"); time.sleep(4); shot("open " + name); dump("open " + name)
 win = max(Desktop(backend="uia").windows(process=app.pid), key=lambda w: w.rectangle().width() * w.rectangle().height())
 user.ShowWindow(win.handle, 3); time.sleep(2); shot("maximised")
-clicks(140, 180, 1); clicks(140, 355, 1); time.sleep(1); shot("chat")
+clicks(60, 262, 1); time.sleep(1); shot("chat")
 find("Harbour"); copy("word")
 find("lighthouse"); copy("book")
 keyboard.send_keys("{RIGHT}"); time.sleep(1); shot("book next page")

@@ -23,3 +23,28 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: windows-copy, path: pictures/, retention-days: 3 }
+  rules:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: The changed pieces on their own
+        shell: bash
+        run: |
+          rustc --edition 2024 -A warnings .github/probe/check/main.rs -o one.exe && ./one.exe
+          rustc --edition 2024 -A warnings --test .github/probe/check/main.rs -o two.exe && ./two.exe
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: cargo test --locked --profile ci -p zuse-engine --lib permission_rules
+  apps:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo check --locked --profile ci -p zuse -p zuse-cli -p zuse-relay --bins
