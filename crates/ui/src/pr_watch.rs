@@ -206,6 +206,7 @@ impl PrWatchControl {
             params["targetDeviceId"] = target.clone().into();
         }
         self.busy = true;
+        self.error = None;
         self.action = Some(cx.spawn(async move |this, cx| {
             let call = engine.client().call(methods::SET_PR_WATCH, params);
             let deadline = cx.background_executor().timer(Duration::from_secs(45));
@@ -295,7 +296,7 @@ impl PrWatchControl {
         };
         const WHAT: &str = "Fixes failing checks, review comments and merge conflicts, up to five times per PR, committing and pushing normally.";
         if let Some(error) = &self.error {
-            return summary(Tone::Attention, "Couldn't update", error);
+            return summary(Tone::Attention, error, error);
         }
         let Some(status) = self.status.as_ref() else {
             return summary(
@@ -323,6 +324,11 @@ impl PrWatchControl {
             return summary(Tone::Active, "Fixing…", &format!("Fixing {what}. {used}"));
         }
         if status.auto_fix {
+            // Still on: this is what the next fix waits for, or why the last
+            // one didn't run.
+            if let Some(error) = &status.error {
+                return summary(Tone::Attention, error, error);
+            }
             let last = status
                 .last_follow_up
                 .as_ref()
@@ -360,7 +366,7 @@ impl PrWatchControl {
             };
         }
         if let Some(error) = &status.error {
-            return summary(Tone::Attention, "Paused", error);
+            return summary(Tone::Attention, error, error);
         }
         if !self.writable(cx) {
             return summary(
@@ -378,7 +384,8 @@ impl PrWatchControl {
         };
         let on = !status.auto_fix;
         let reset = on && status.exhausted();
-        self.set(on, on, reset, cx);
+        // Off still watches the PR, so its state stays current.
+        self.set(true, on, reset, cx);
     }
 }
 
@@ -416,7 +423,13 @@ impl Render for PrWatchControl {
             .rounded(px(5.0))
             .when(!switchable, |el| el.opacity(0.45))
             .focus_visible(move |el| el.border_1().border_color(theme.accent))
-            .tip(tr(cx, msg::native::pr_watch_auto_fix_help))
+            .map(|el| match summary.tone {
+                // What needs attention matters more here than what it does.
+                Tone::Attention => el.tooltip(crate::settings::widgets::text_tooltip(
+                    SharedString::from(summary.detail.clone()),
+                )),
+                Tone::Quiet | Tone::Active => el.tip(tr(cx, msg::native::pr_watch_auto_fix_help)),
+            })
             .when(switchable, |el| {
                 el.cursor_pointer()
                     .on_click(cx.listener(|control, _, _, cx| {

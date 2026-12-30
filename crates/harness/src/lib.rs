@@ -11,6 +11,7 @@ pub mod native_tools;
 pub mod picture;
 pub mod processes;
 pub mod prompt;
+pub mod sensitive_path;
 pub mod settings;
 pub mod state;
 pub mod store;

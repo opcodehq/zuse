@@ -6,21 +6,27 @@ use zuse_protocol::{
 };
 
 impl GitHubCli {
-    /// Require the exact checked-out commit. No checkout, fetch or push is performed.
-    pub(crate) async fn ci_checkout_matches(
+    /// What keeps a repair from starting in this checkout, in words for the
+    /// person waiting for it. `None` when it is clean and on the exact commit.
+    /// No checkout, fetch or push is performed.
+    pub(crate) async fn ci_checkout_block(
         &self,
         cwd: &Path,
         branch: &str,
         sha: &str,
         repository: &str,
-    ) -> bool {
+    ) -> Option<String> {
         let git = GitCheckoutInspector::new(self.runner.clone());
-        if git.git(cwd, &["branch", "--show-current"]).await.as_deref() != Some(branch)
-            || git.git(cwd, &["rev-parse", "HEAD"]).await.as_deref() != Some(sha)
-            || git.git(cwd, &["status", "--porcelain"]).await.as_deref() != Some("")
-        {
-            return false;
+        if git.git(cwd, &["branch", "--show-current"]).await.as_deref() != Some(branch) {
+            return Some(format!("Waiting for {branch} to be checked out"));
         }
+        if git.git(cwd, &["rev-parse", "HEAD"]).await.as_deref() != Some(sha) {
+            return Some("Waiting: commits here differ from the PR".into());
+        }
+        if git.git(cwd, &["status", "--porcelain"]).await.as_deref() != Some("") {
+            return Some("Waiting for uncommitted changes".into());
+        }
+        let elsewhere = Some(format!("Waiting: this branch pushes outside {repository}"));
         let push_key = format!("branch.{branch}.pushRemote");
         let remote_key = format!("branch.{branch}.remote");
         let remote = match git.git(cwd, &["config", "--get", &push_key]).await {
@@ -40,18 +46,17 @@ impl GitHubCli {
             .git(cwd, &["remote", "get-url", "--push", "--all", &remote])
             .await
         else {
-            return false;
+            return elsewhere;
         };
         // A normal push can publish to multiple push URLs. Admit one exact
         // GitHub source repository only, including fork PRs.
-        if urls.lines().count() != 1 {
-            return false;
-        }
-        parse_git_remote(&urls).is_some_and(|remote| {
-            remote.host == "github.com"
-                && format!("{}/{}", remote.owner, remote.repository)
-                    .eq_ignore_ascii_case(repository)
-        })
+        let matches = urls.lines().count() == 1
+            && parse_git_remote(&urls).is_some_and(|remote| {
+                remote.host == "github.com"
+                    && format!("{}/{}", remote.owner, remote.repository)
+                        .eq_ignore_ascii_case(repository)
+            });
+        if matches { None } else { elsewhere }
     }
 
     /// Failed logs are untrusted context. Never execute URLs or interpolate shell text.
@@ -229,13 +234,14 @@ mod tests {
             };
             assert_eq!(
                 github
-                    .ci_checkout_matches(
+                    .ci_checkout_block(
                         Path::new("/checkout"),
                         "fix-ci",
                         &"a".repeat(40),
                         "example/project"
                     )
-                    .await,
+                    .await
+                    .is_none(),
                 allowed
             );
             let calls = runner.requests.lock().unwrap();

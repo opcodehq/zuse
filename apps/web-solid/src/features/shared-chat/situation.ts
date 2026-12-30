@@ -43,3 +43,28 @@ export function away({ connected, online, current, asOf, shown }: Situation): { 
   if (!shown || !connected || online || current) return null;
   return { title: "This chat's computer is offline", subtitle: asOf ? `Last updated ${when(asOf)}` : "Showing the last copy" };
 }
+
+/** An update of the relay, or a moment without network, is over by then. */
+const GAP_MS = 8_000;
+
+/** Passes on what is known, but a live chat only stops being live after a gap: a short one ends with the chat
+ *  going on where it was, and nobody needs to hear of it. */
+export function steady(say: (situation: Situation) => void, gap = GAP_MS) {
+  let said: Situation | undefined;
+  let latest: Situation;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const tell = () => {
+    clearTimeout(timer);
+    timer = undefined;
+    said = latest;
+    say(latest);
+  };
+  return {
+    update(next: Situation) {
+      latest = next;
+      if (said?.current && !next.current && next.shown && !next.over) timer ??= setTimeout(tell, gap);
+      else tell();
+    },
+    stop: () => clearTimeout(timer),
+  };
+}

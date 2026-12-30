@@ -11,7 +11,7 @@ import { createSignal, flush, onCleanup, Show, type StoreSetter } from "solid-js
 import { parseLink, type About, type Frame } from "./open";
 import { AskName, Notice } from "./Notice";
 import { leaveToSignIn } from "./return";
-import { away, note, type Situation } from "./situation";
+import { away, note, steady, type Situation } from "./situation";
 import { StartOwn } from "./StartOwn";
 import { watch } from "./watch";
 import "./shared-chat.css";
@@ -27,8 +27,16 @@ export function SharedChat() {
   const link = parseLink(location.pathname, location.hash);
   const [about, setAbout] = createSignal<About | null>(null);
   const [cut, setCut] = createSignal(false);
-  const [situation, setSituation] = createSignal<Situation>({ connected: null, online: false, current: false, shown: false, over: link ? undefined : { type: "ended" } });
-  const change = (next: Partial<Situation>) => { setSituation(now => ({ ...now, ...next })); };
+  let latest: Situation = { connected: null, online: false, current: false, shown: false, over: link ? undefined : { type: "ended" } };
+  /** What the page says of it, which lets a short gap pass. */
+  const [situation, setSituation] = createSignal<Situation>(latest);
+  const told = steady(now => {
+    setSituation(now);
+    flush();
+    if (link && state.transcript) markWorking(link.share);
+  });
+  onCleanup(told.stop);
+  const change = (next: Partial<Situation>) => { latest = { ...latest, ...next }; told.update(latest); };
   setViewOnly(true);
 
   /** Nobody is known to work on a chat that isn't shown as it is now, whatever its last message says. */
@@ -37,11 +45,9 @@ export function SharedChat() {
     setState(draft => { draft.sessions[chatId] = { chatId, status: working ? "working" : "idle" }; });
   };
   /** What is on screen stops being from now at this moment, unless the relay knows an earlier one. */
-  const settle = (chatId: string, next: { online: boolean; current: boolean; asOf?: number }) => {
-    const { current, asOf } = situation();
+  const settle = (next: { online: boolean; current: boolean; asOf?: number }) => {
+    const { current, asOf } = latest;
     change({ online: next.online, current: next.current, asOf: next.asOf ?? (current ? Date.now() : asOf) });
-    flush();
-    markWorking(chatId);
   };
   const show = (chatId: string, frame: Frame) => {
     const { chat, cut: older, ...body } = frame.body;
@@ -76,13 +82,13 @@ export function SharedChat() {
     stop = undefined;
     void watch(location.origin, link.share, link.secret, name, {
       frame: frame => show(link.share, frame),
-      state: next => settle(link.share, next),
+      state: settle,
       connected: connected => {
-        if (!connected) settle(link.share, { online: false, current: false });
+        if (!connected) settle({ online: false, current: false });
         change({ connected });
       },
       refused: over => {
-        settle(link.share, { online: false, current: false });
+        settle({ online: false, current: false });
         // What was watched so far stays, unless it isn't this person's to see anymore.
         if (over.type === "busy") return change({ over });
         setState(draft => { draft.transcript = null; });

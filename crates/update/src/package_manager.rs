@@ -4,10 +4,12 @@
 //!   itself. `brew upgrade` compares the installed app's version and skips one
 //!   that is already current, so either may go first.
 //! - **AUR**: pacman owns the files, so only pacman may replace them.
+//! - **npm**: the `zusehq` CLI package manages its own cached binary under
+//!   `~/.zuse/npm-cli`, so npm updates it.
 //!
-//! Both are recognized by their own records, which keeps the answer right for
-//! packages someone else maintains. winget isn't here: it runs Zuse's Setup,
-//! so its copies update like any other that Setup installed.
+//! Each is recognized from its own on-disk record, which keeps the answer right
+//! for packages someone else maintains. winget isn't here: it runs Zuse's
+//! Setup, so its copies update like any other that Setup installed.
 
 use std::path::Path;
 
@@ -15,6 +17,7 @@ use std::path::Path;
 pub enum PackageManager {
     Homebrew,
     Aur,
+    Npm,
 }
 
 impl PackageManager {
@@ -23,6 +26,9 @@ impl PackageManager {
         static DETECTED: std::sync::OnceLock<Option<PackageManager>> = std::sync::OnceLock::new();
         *DETECTED.get_or_init(|| {
             let exe = std::env::current_exe().ok()?;
+            if is_npm_install(&exe) {
+                return Some(Self::Npm);
+            }
             match std::env::consts::OS {
                 "macos" => ["/opt/homebrew/Caskroom/zuse", "/usr/local/Caskroom/zuse"]
                     .iter()
@@ -40,6 +46,7 @@ impl PackageManager {
         match self {
             Self::Homebrew => "Homebrew",
             Self::Aur => "pacman",
+            Self::Npm => "npm",
         }
     }
 
@@ -56,8 +63,24 @@ impl PackageManager {
         match self {
             Self::Homebrew => None,
             Self::Aur => Some("yay -Syu zuse-bin"),
+            Self::Npm => Some("npm install -g zusehq@latest"),
         }
     }
+}
+
+/// The npm `zusehq` wrapper unpacks the CLI archive beside a marker file.
+fn is_npm_install(exe: &Path) -> bool {
+    let Ok(exe) = exe.canonicalize() else {
+        return false;
+    };
+    let Some(bin) = exe.parent() else {
+        return false;
+    };
+    let Some(package) = bin.parent() else {
+        return false;
+    };
+    bin.file_name().is_some_and(|name| name == "bin")
+        && package.join(".installed-by-zuse-npm").is_file()
 }
 
 /// Homebrew leaves a link to the installed app in the cask's directory, one
@@ -106,6 +129,23 @@ mod tests {
         assert_eq!(PackageManager::Aur.update_command("0.31.0-preview.1"), None);
         assert_eq!(PackageManager::Aur.update_command("not a version"), None);
         assert_eq!(PackageManager::Homebrew.update_command("0.31.0"), None);
+        assert_eq!(
+            PackageManager::Npm.update_command("0.31.0"),
+            Some("npm install -g zusehq@latest")
+        );
+        assert_eq!(PackageManager::Npm.update_command("0.31.0-preview.1"), None);
+    }
+
+    #[test]
+    fn npm_install_is_recognized_by_its_marker_file() {
+        let root = tempfile::tempdir().unwrap();
+        let bin = root.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let exe = bin.join("zuse");
+        std::fs::write(&exe, "").unwrap();
+        assert!(!is_npm_install(&exe));
+        std::fs::write(root.path().join(".installed-by-zuse-npm"), "0.31.0\n").unwrap();
+        assert!(is_npm_install(&exe));
     }
 
     #[cfg(unix)]

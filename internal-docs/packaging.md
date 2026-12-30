@@ -301,15 +301,17 @@ tag stays unchanged.
 
 ## Package managers
 
-`package-managers.yml` runs at the end of a stable release. It writes three
-definitions from the release's `SHA256SUMS` with `scripts/package_managers.py`,
-installs each one on its own system, and publishes the ones that pass:
+`package-managers.yml` runs at the end of a stable release. It writes four
+definitions from the release's `SHA256SUMS` and `SHA256SUMS.cli` with
+`scripts/package_managers.py`, installs each one on its own system, and
+publishes the ones that pass:
 
 | Package manager | Definition | Checks | Who updates Zuse |
 | --- | --- | --- | --- |
 | Homebrew | cask in `opcodehq/homebrew-tap` | `brew style`, `brew audit`, install on a Mac | Zuse (`auto_updates true`); `brew upgrade` compares versions, so it can go first |
 | winget | manifests for `OpcodeHQ.Zuse` in `microsoft/winget-pkgs` | `winget validate`, install on Windows | Zuse, like every copy that Setup installed; `winget upgrade` compares versions, so it can go first |
 | AUR | `PKGBUILD` for `zuse-bin`, which unpacks the `.deb` | `makepkg`, `namcap`, install on Arch | pacman, through an AUR helper |
+| npm | `zusehq` CLI wrapper from `packages/cli` with checksums from `SHA256SUMS.cli` | unit tests, `npm pack`, `npm install -g`, `zuse --version` | npm (`npm install -g zusehq@latest`) |
 
 `zuse_update::PackageManager` tells the app whether Homebrew or pacman installed
 it, from their own records. winget runs Setup, and the app updates every Setup
@@ -338,6 +340,8 @@ publish job then says so in a notice and passes. To switch one on:
    account, then ask them on the package page to add it as a co-maintainer or
    to hand the package over. Add a new SSH public key to the account and save
    the private key as `AUR_KEY`.
+4. **npm.** Create an npm automation token with publish access to `zusehq` and
+   save it as the secret `NPM_TOKEN`.
 
 Then run **Package managers** from the Actions tab with **Publish** checked, or
 wait for the next stable release. Remove "Coming soon" from `install.mdx` for

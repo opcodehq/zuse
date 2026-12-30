@@ -7,21 +7,31 @@ is left out while the release lacks one of its files, so a platform that failed
 to build never produces a definition that cannot be installed."""
 import argparse
 from dataclasses import dataclass
+import json
 from pathlib import Path
 import re
 import subprocess
 import tempfile
 
-from distribution import DESCRIPTION, HOMEPAGE, LICENSE, REPOSITORY, SUMMARY, release_version
+from distribution import DESCRIPTION, HOMEPAGE, LICENSE, REPOSITORY, ROOT, SUMMARY, release_version
 
 HOMEBREW_TAP = 'opcodehq/tap'
 WINGET_ID = 'OpcodeHQ.Zuse'
 AUR_PACKAGE = 'zuse-bin'
+NPM_PACKAGE = 'zusehq'
+CLI_TARGETS = (
+    ('linux-x86_64', '.tar.gz'),
+    ('linux-aarch64', '.tar.gz'),
+    ('macos-aarch64', '.tar.gz'),
+    ('macos-x86_64', '.tar.gz'),
+    ('windows-x86_64', '.zip'),
+)
 # What people type. The install page repeats these.
 INSTALL = {
     'homebrew': f'brew install --cask {HOMEBREW_TAP}/zuse',
     'winget': f'winget install {WINGET_ID}',
     'aur': f'yay -S {AUR_PACKAGE}',
+    'npm': f'npm install -g {NPM_PACKAGE}',
 }
 # AppId in dist/windows/zuse.iss, plus Inno Setup's suffix. winget finds an
 # installed copy by it.
@@ -190,7 +200,34 @@ package() {{
 '''}
 
 
-PACKAGE_MANAGERS = {'homebrew': homebrew, 'winget': winget, 'aur': aur}
+def npm(release):
+    files = {}
+    for target, extension in CLI_TARGETS:
+        archive = f'zuse-cli-{release.version}-{target}{extension}'
+        if archive in release.checksums:
+            files[target] = {'archive': archive, 'sha256': release.checksums[archive]}
+    if not files:
+        raise KeyError(f'zuse-cli-{release.version}-*')
+    source = ROOT / 'packages/cli'
+    package = json.loads((source / 'package.json').read_text())
+    package['name'] = NPM_PACKAGE
+    package['version'] = release.version
+    metadata = {
+        'version': release.version,
+        'repository': REPOSITORY,
+        'files': files,
+    }
+    output = {
+        'package.json': json.dumps(package, indent=2) + '\n',
+        'release.json': json.dumps(metadata, indent=2) + '\n',
+        'LICENSE': (ROOT / 'LICENSE').read_text(),
+    }
+    for relative in ('README.md', 'bin/zuse.mjs', 'bin/postinstall.mjs', 'lib/install.mjs', 'lib/extract.mjs'):
+        output[relative] = (source / relative).read_text()
+    return output
+
+
+PACKAGE_MANAGERS = {'homebrew': homebrew, 'winget': winget, 'aur': aur, 'npm': npm}
 
 
 def write_definitions(release, output):
@@ -207,6 +244,8 @@ def write_definitions(release, output):
             path = output / name / relative
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text)
+            if relative.startswith('bin/') and relative.endswith('.mjs'):
+                path.chmod(0o755)
         written.append(name)
     return written
 
@@ -221,8 +260,12 @@ def main():
         raise SystemExit('Package managers carry stable releases only')
     with tempfile.TemporaryDirectory(prefix='zuse-packages-') as temporary:
         subprocess.run(['gh', 'release', 'download', args.tag, '-R', REPOSITORY,
-                        '--pattern', 'SHA256SUMS', '--dir', temporary], check=True)
-        release = read_release(args.tag, (Path(temporary) / 'SHA256SUMS').read_text())
+                        '--pattern', 'SHA256SUMS', '--pattern', 'SHA256SUMS.cli', '--dir', temporary], check=True)
+        combined = (Path(temporary) / 'SHA256SUMS').read_text()
+        cli_sums = Path(temporary) / 'SHA256SUMS.cli'
+        if cli_sums.is_file():
+            combined = combined.rstrip('\n') + '\n' + cli_sums.read_text()
+        release = read_release(args.tag, combined)
     written = write_definitions(release, args.output)
     if not written:
         raise SystemExit(f'{args.tag} has no package that can be described')
