@@ -23,7 +23,9 @@ exec cat
 chmodSync(join(bin, "systemd-inhibit"), 0o700);
 
 const assets = process.env.ZUSE_ASSETS ?? buildApp();
-const MARK = `document.querySelector('.sb-foot [aria-label="Keeping this computer awake"]')`;
+const CUP = '.sb-foot [aria-label="Keeping this computer awake"]';
+const MARK = `document.querySelector('${CUP}')`;
+const CHOSEN = `document.querySelector(".sb-awake [role=tab][aria-selected=true]")?.innerText`;
 const ROW = `document.querySelector('[aria-label^="Keep this computer awake"]')`;
 const NOW = `${ROW}.closest(".st-row").querySelector("[role=status]")`;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -78,19 +80,26 @@ try {
     await page.key("Enter", "Enter", 13);
     await page.waitFor(`!!${MARK}`);
     assert.equal(holding(), true);
-    // The cup's menu names the chat, opens it, and has the setting.
+    // The cup's card names the chat, opens it, and has the setting.
     await page.click('[aria-label="New chat"]');
     await page.waitFor(`window.__zuse.view.selectedChatId === null`);
-    await page.press('.sb-foot [aria-label="Keeping this computer awake"]');
-    await page.waitFor(`document.querySelector(".sb-awake")?.innerText.includes("Refactor the importer")`);
-    assert.equal(await page.eval(`document.querySelector(".sb-awake [aria-checked=true]")?.innerText.trim()`), "While plugged in");
-    await shot(page, "menu");
-    await page.press(".sb-awake .menu-item");
+    await page.press(CUP);
+    await page.waitFor(`document.querySelector(".sb-awake-chats")?.innerText.includes("Refactor the importer")`);
+    assert.equal(await page.eval(CHOSEN), "Plugged in");
+    await shot(page, "card");
+    await page.press(".sb-awake-chat");
     await page.waitFor(`window.__zuse.view.route.kind === "chat" && window.__zuse.view.selectedChatId === "awake-chat"`);
     await page.waitFor(`!document.querySelector(".sb-awake")`);
-    await page.press('.sb-foot [aria-label="Keeping this computer awake"]');
-    await page.waitFor(`document.querySelectorAll(".sb-awake [role=menuitemcheckbox]").length === 3`);
-    await page.press(".sb-awake [role=menuitemcheckbox]:nth-last-child(2)");
+    // The card stays open and says what a choice does.
+    await page.press(CUP);
+    await page.waitFor(`!!document.querySelector(".sb-awake")`);
+    await page.press(".sb-awake [role=tab]:nth-child(3)");
+    await page.waitFor(`${CHOSEN} === "Never" && document.querySelector(".sb-awake-title").innerText === "This computer can sleep now"`);
+    assert.equal(holding(), false, "Never lets a working chat's computer sleep");
+    await shot(page, "card-never");
+    await page.press(".sb-awake [role=tab]:nth-child(2)");
+    await page.waitFor(`${CHOSEN} === "Always" && document.querySelector(".sb-awake-title").innerText === "Keeping this computer awake"`);
+    await page.key("Escape", "Escape", 27);
     await page.waitFor(`!document.querySelector(".sb-awake")`);
     await settings(page);
     await page.waitFor(`${ROW}.innerText.includes("Always")`);

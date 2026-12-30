@@ -1676,7 +1676,13 @@ native-keep_awake_computers_plural =
        *[other] 컴퓨터 { $count }대를 절전 모드로 전환하지 않는 중
     }
 
-native-keep_awake_when = 절전 모드로 전환하지 않기
+native-keep_awake_when = 절전 방지
+
+native-keep_awake_plugged_in_short = 전원 연결 시
+
+native-keep_awake_can_sleep = 이제 이 컴퓨터가 절전 모드로 전환될 수 있음
+
+native-keep_awake_computer_can_sleep = 이제 { $computer } 컴퓨터가 절전 모드로 전환될 수 있음
 
 # Context: Approval card, a short button next to "Allow once": allow it for the whole chat.
 native-permission_this_chat = 이 채팅

@@ -1,0 +1,68 @@
+// The footer's cup while Zuse keeps this computer awake, and its card: the chats it is for and the setting
+// (crates/ui/src/shell/keep_awake.rs).
+import { sessionFor, state } from "@/core/store";
+import { Segmented } from "@/features/plugins-cloud/ui";
+import { message } from "@/features/settings/data";
+import { t } from "@/features/settings/i18n";
+import { chooseKeepAwake, keepAwake, keepAwakeChoices, keepAwakeNow, type KeepAwakeWhen, keptAwakeFor } from "@/features/settings/keepAwake";
+import { Icon } from "@/ui/Icon";
+import { toast } from "@/ui/primitives";
+import { Popover } from "@kobalte/core/popover";
+import { createSignal, For, Show } from "solid-js";
+import { selectChat } from "./actions";
+import { avatarSpace, projectRemotes, spaceName } from "./model";
+import { titleOf } from "./overlay";
+import { ProjectAvatar } from "./Row";
+import { now, singleLine, time, timeAgo } from "./util";
+
+function Cup() {
+  // An open card stays when the work ends under the pointer, and says so.
+  const [open, setOpen] = createSignal(false);
+  const awake = () => !!keptAwakeFor();
+  const title = () =>
+    awake() ? t("native-keep_awake_this_computer", "Keeping this computer awake") : t("native-keep_awake_can_sleep", "This computer can sleep now");
+  const startedAt = (id: string) => time(sessionFor(id)?.startedAt);
+  /** Longest at work first, so a stuck one stands out. */
+  const chats = () => (keepAwake()?.chats ?? []).flatMap((id) => state.chats[id] ?? []).sort((a, b) => (startedAt(a.id) || Infinity) - (startedAt(b.id) || Infinity) || 0);
+  const choose = (when: KeepAwakeWhen) => { chooseKeepAwake(when).catch((cause) => toast(message(cause), "danger")); };
+  return (
+    <Show when={awake() || open()}>
+      <Popover open={open()} onOpenChange={setOpen} placement="top-end" gutter={6}>
+        <Popover.Trigger class="sb-fbtn" aria-label={title()} title={title()}>
+          <Icon name="coffee" size={14} />
+        </Popover.Trigger>
+        <Popover.Portal>
+          <Popover.Content class="menu sb-awake" aria-label={title()}>
+            <div class="sb-awake-title" data-awake={awake() ? "true" : undefined}>
+              <Icon name="coffee" size={16} />
+              <span role="status">{title()}</span>
+            </div>
+            <Show when={chats().length} fallback={<Show when={keepAwakeNow()}>{(why) => <p class="sb-awake-why">{why()}</p>}</Show>}>
+              <div class="sb-awake-chats">
+                <For each={chats()}>
+                  {(chat) => (
+                    <button type="button" class="sb-awake-chat" onClick={() => { setOpen(false); selectChat(chat.id); }}>
+                      <Show when={avatarSpace(chat)} fallback={<Icon name="folder" size={16} />}>
+                        {(space) => <ProjectAvatar name={spaceName(space())} remotes={projectRemotes(space())} />}
+                      </Show>
+                      <span class="sb-awake-name">{singleLine(titleOf(chat)) || "New session"}</span>
+                      <Show when={startedAt(chat.id)}>{(at) => <time>{timeAgo(at(), now())}</time>}</Show>
+                    </button>
+                  )}
+                </For>
+              </div>
+            </Show>
+            <div class="sb-awake-when">
+              <span>{t("native-keep_awake_when", "Keep awake")}</span>
+              <Segmented label={t("native-keep_awake_when", "Keep awake")} value={keepAwake()!.when} items={keepAwakeChoices().map(({ value, label, short }) => ({ value, label: short ?? label }))} onChange={choose} />
+            </div>
+          </Popover.Content>
+        </Popover.Portal>
+      </Popover>
+    </Show>
+  );
+}
+
+export function KeepAwakeMark() {
+  return <Show when={keepAwake()}><Cup /></Show>;
+}

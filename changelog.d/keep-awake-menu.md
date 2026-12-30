@@ -1,3 +1,3 @@
 ### Changed
 
-- The cup in the sidebar opens a menu that lists the chats keeping the computer awake and lets you choose when to do that. It used to open the top of Settings, where the choice was out of sight.
+- Click the cup in the sidebar to see which chats keep the computer awake and how long each has been working, and to choose when Zuse does that. It used to open the top of Settings, where the choice was out of sight.

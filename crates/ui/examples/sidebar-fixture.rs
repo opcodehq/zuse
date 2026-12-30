@@ -4,6 +4,7 @@
 //! ZUSE_SIDEBAR_PINS keeps the pinned chats in that view too, and pins the open chat.
 //! ZUSE_SIDEBAR_WHATS_NEW opens the "What's new" dialog (a number picks a release, 0 = newest).
 //! ZUSE_SIDEBAR_WINDOW=WIDTHxHEIGHT sizes the window. ZUSE_SIDEBAR_ACTIVITY=1 (or `collapsed`) shows Activity.
+//! ZUSE_SIDEBAR_RAIL shows the icon rail beside the list.
 //! ZUSE_SIDEBAR_KEEP_AWAKE is what the engine says about keeping the computer awake, as JSON.
 use gpui::{AppContext, Bounds, WindowBounds, WindowOptions, px, size};
 use zuse_ui::*;
@@ -26,6 +27,7 @@ fn main() -> anyhow::Result<()> {
         let by_project = std::env::var_os("ZUSE_SIDEBAR_BY_PROJECT").is_some();
         settings.sidebar_organization = if by_project { settings::SidebarOrganization::ByProject } else { settings::SidebarOrganization::InOneList };
         settings.sidebar_width = 310.0;
+        settings.experimental_navigation_rail = std::env::var_os("ZUSE_SIDEBAR_RAIL").is_some();
         // ZUSE_SIDEBAR_ACTIVITY shows the Activity layout; `collapsed` folds every shelf.
         if let Ok(activity) = std::env::var("ZUSE_SIDEBAR_ACTIVITY") {
             settings.sidebar_layout = zuse_protocol::activity::SidebarLayout::Activity;

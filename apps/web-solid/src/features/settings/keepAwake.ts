@@ -28,8 +28,9 @@ onConnected(() => {
   return rpc.subscribe<KeepAwakeStatus>(M.WATCH_KEEP_AWAKE, {}, setStatus);
 });
 
-export const keepAwakeChoices = (): { value: KeepAwakeWhen; label: string }[] => [
-  { value: "pluggedIn", label: t("native-keep_awake_plugged_in", "While plugged in") },
+/** `short` is for a row of buttons. */
+export const keepAwakeChoices = (): { value: KeepAwakeWhen; label: string; short?: string }[] => [
+  { value: "pluggedIn", label: t("native-keep_awake_plugged_in", "While plugged in"), short: t("native-keep_awake_plugged_in_short", "Plugged in") },
   { value: "always", label: t("native-keep_awake_always", "Always") },
   { value: "never", label: t("native-keep_awake_never", "Never") },
 ];

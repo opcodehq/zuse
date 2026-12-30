@@ -1681,6 +1681,12 @@ native-keep_awake_computers_plural =
 
 native-keep_awake_when = Garder éveillé
 
+native-keep_awake_plugged_in_short = Sur secteur
+
+native-keep_awake_can_sleep = Cet ordinateur peut se mettre en veille
+
+native-keep_awake_computer_can_sleep = { $computer } peut se mettre en veille
+
 # Context: Approval card, a short button next to "Allow once": allow it for the whole chat.
 native-permission_this_chat = Cette discussion
 

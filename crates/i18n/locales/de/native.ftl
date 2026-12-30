@@ -1681,6 +1681,12 @@ native-keep_awake_computers_plural =
 
 native-keep_awake_when = Wach halten
 
+native-keep_awake_plugged_in_short = Am Strom
+
+native-keep_awake_can_sleep = Dieser Computer darf jetzt schlafen
+
+native-keep_awake_computer_can_sleep = { $computer } darf jetzt schlafen
+
 # Context: Approval card, a short button next to "Allow once": allow it for the whole chat.
 native-permission_this_chat = Dieser Chat
 

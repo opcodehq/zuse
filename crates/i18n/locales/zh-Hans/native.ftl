@@ -1678,6 +1678,12 @@ native-keep_awake_computers_plural =
 
 native-keep_awake_when = 保持唤醒
 
+native-keep_awake_plugged_in_short = 接通电源时
+
+native-keep_awake_can_sleep = 这台电脑现在可以睡眠
+
+native-keep_awake_computer_can_sleep = { $computer } 现在可以睡眠
+
 # Context: Approval card, a short button next to "Allow once": allow it for the whole chat.
 native-permission_this_chat = 此聊天
 

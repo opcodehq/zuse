@@ -1678,6 +1678,12 @@ native-keep_awake_computers_plural =
 
 native-keep_awake_when = スリープさせない
 
+native-keep_awake_plugged_in_short = 電源接続中
+
+native-keep_awake_can_sleep = このコンピューターはスリープできます
+
+native-keep_awake_computer_can_sleep = { $computer } はスリープできます
+
 # Context: Approval card, a short button next to "Allow once": allow it for the whole chat.
 native-permission_this_chat = このチャット
 
