@@ -871,6 +871,70 @@ mod tests {
             .boxed())
         }
     }
+    /// The host answers each call with a fresh service, so a tunnel one call
+    /// opens has to be there for the calls that write to it.
+    #[tokio::test]
+    async fn a_page_on_this_computers_port_answers_through_the_host() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let root = tempfile::tempdir().unwrap();
+        let config = EngineConfig {
+            data_dir: root.path().into(),
+            edge_url: "http://127.0.0.1:1".into(),
+            edge_token: None,
+            ipc_port: 0,
+            default_harness: HarnessId::Mock,
+            org_id: None,
+            workos_client_id: Some(String::new()),
+        };
+        let auth = Engine::build_auth(&config).await;
+        let core = EngineCore::assemble_with_profile(
+            crate::EngineProfile::local(root.path()).unwrap(),
+            Arc::new(HarnessRegistry::new()),
+            HarnessId::Mock,
+            None,
+        )
+        .unwrap();
+        let runtime = EngineRuntime {
+            core,
+            host_relay: std::sync::Mutex::new(None),
+        };
+        let host = NativeRuntimeHost::new(config, auth, runtime).await.unwrap();
+        let client = Arc::new(zuse_rpc::memory_client(host.clone()));
+
+        let page = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = page.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = page.accept().await {
+                tokio::spawn(async move {
+                    let mut request = [0; 4];
+                    // Something else on this machine may probe the port.
+                    if socket.read_exact(&mut request).await.is_ok() && &request == b"PING" {
+                        let _ = socket.write_all(b"PONG").await;
+                    }
+                });
+            }
+        });
+
+        let viewer = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut browser = tokio::net::TcpStream::connect(viewer.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (accepted, _) = viewer.accept().await.unwrap();
+        let remote = zuse_preview::tunnel::RemotePort::open(client, port)
+            .await
+            .unwrap();
+        tokio::spawn(remote.pipe(accepted));
+        browser.write_all(b"PING").await.unwrap();
+        let mut reply = String::new();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            browser.read_to_string(&mut reply),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(reply, "PONG");
+    }
     #[tokio::test]
     async fn foreground_change_retains_execution_and_private_ipc_and_rejects_stale_content() {
         let root = tempfile::tempdir().unwrap();
