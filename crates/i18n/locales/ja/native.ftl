@@ -2032,3 +2032,12 @@ native-spelling_dictionary = 英語辞書
 
 # Context: Settings: the space the dictionary takes, such as 1 MB, and where checking happens.
 native-spelling_dictionary_detail = サイズは{ $size }です。メッセージはこのコンピューター上でチェックされます。
+
+# Context: Simulator pane: folded row with the same phones on older iOS or Android versions.
+native-simulator_older_versions = 以前のバージョン
+
+# Context: Simulator pane: folded row that explains how to get simulators on this computer.
+native-simulator_local_set_up = ローカルデバイスを設定
+
+# Context: Simulator pane: the same row while the helpers are being installed.
+native-simulator_local_setting_up = ローカルデバイスを設定中…

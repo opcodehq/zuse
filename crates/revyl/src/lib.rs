@@ -81,11 +81,18 @@ impl Client {
         if let Some(body) = body {
             request = request.json(&body);
         }
-        let response = request.send().await.context("Could not reach Revyl")?;
+        let response = request
+            .send()
+            .await
+            .map_err(reqwest::Error::without_url)
+            .context("Could not reach the cloud phone service")?;
         let status = response.status();
         if !status.is_success() {
             let text = response.text().await.unwrap_or_default();
-            bail!("Revyl returned HTTP {status}: {}", detail(&text));
+            bail!(
+                "The cloud phone service returned HTTP {status}: {}",
+                detail(&text)
+            );
         }
         Ok(response)
     }
@@ -94,7 +101,7 @@ impl Client {
         if text.trim().is_empty() {
             return Ok(Value::Null);
         }
-        serde_json::from_str(&text).context("Revyl returned invalid JSON")
+        serde_json::from_str(&text).context("The cloud phone service returned invalid JSON")
     }
 
     /// Every model and OS pair this account can start.
@@ -113,7 +120,9 @@ impl Client {
         let mut phone = guard.1.take().unwrap();
         if target.platform == Platform::Ios && screen.is_none() {
             self.stop_detached(phone);
-            bail!("Revyl did not report this iPhone's screen size, which taps need");
+            bail!(
+                "The cloud phone service did not report this iPhone's screen size, which taps need"
+            );
         }
         phone.screen = screen;
         Ok(phone)
@@ -138,12 +147,12 @@ impl Client {
                 .as_str()
                 .map(|url| format!(" Billing: {url}"))
                 .unwrap_or_default();
-            bail!("Revyl could not start the phone: {error}.{billing}");
+            bail!("The cloud phone service could not start the phone: {error}.{billing}");
         }
         let run = started["workflow_run_id"]
             .as_str()
             .filter(safe_id)
-            .context("Revyl did not return a phone run id")?
+            .context("The cloud phone service did not return a phone run id")?
             .to_owned();
         let session = started["session_id"]
             .as_str()
@@ -179,7 +188,7 @@ impl Client {
                             .to_ascii_lowercase();
                         if matches!(status.as_str(), "failed" | "stopped" | "cancelled") {
                             bail!(
-                                "Revyl phone {status}: {}",
+                                "Cloud phone {status}: {}",
                                 connection["message"]
                                     .as_str()
                                     .or(connection["error"].as_str())
@@ -214,7 +223,7 @@ impl Client {
             tokio::time::sleep(self.poll).await;
         }
         Err(anyhow!(
-            "Revyl phone was not ready after {} seconds ({last})",
+            "Cloud phone was not ready after {} seconds ({last})",
             READY_TIMEOUT.as_secs()
         ))
     }
@@ -243,7 +252,7 @@ impl Client {
         let reply = self.proxy_json(run, action, body).await?;
         if reply["success"] == false {
             bail!(
-                "Revyl {action} failed: {}",
+                "Cloud phone {action} failed: {}",
                 reply["error"].as_str().unwrap_or("no detail")
             );
         }
@@ -341,17 +350,19 @@ pub fn parse_targets(targets: &Value) -> Vec<Target> {
     sort_targets(&mut found);
     found
 }
-/// iOS first, then newest OS version, then model name.
+/// iOS first, then newest OS version, then phones before tablets, then model name.
 pub fn sort_targets(targets: &mut [Target]) {
     let version = |s: &str| {
         s.split(|c: char| !c.is_ascii_digit())
             .filter_map(|n| n.parse::<u32>().ok())
             .collect::<Vec<_>>()
     };
+    let tablet = |t: &Target| t.model.contains("iPad") || t.model.to_lowercase().contains("tablet");
     targets.sort_by(|a, b| {
         (a.platform != Platform::Ios)
             .cmp(&(b.platform != Platform::Ios))
             .then_with(|| version(&b.os_version).cmp(&version(&a.os_version)))
+            .then_with(|| tablet(a).cmp(&tablet(b)))
             .then_with(|| a.model.cmp(&b.model))
     });
 }

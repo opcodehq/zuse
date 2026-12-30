@@ -2032,3 +2032,12 @@ native-spelling_dictionary = 英语词典
 
 # Context: Settings: the space the dictionary takes, such as 1 MB, and where checking happens.
 native-spelling_dictionary_detail = 占用 { $size }。消息只在这台电脑上检查。
+
+# Context: Simulator pane: folded row with the same phones on older iOS or Android versions.
+native-simulator_older_versions = 较旧版本
+
+# Context: Simulator pane: folded row that explains how to get simulators on this computer.
+native-simulator_local_set_up = 设置本地设备
+
+# Context: Simulator pane: the same row while the helpers are being installed.
+native-simulator_local_setting_up = 正在设置本地设备…

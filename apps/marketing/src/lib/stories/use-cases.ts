@@ -247,17 +247,17 @@ export const USE_CASE_STORIES: Record<string, PageStory> = {
 	},
 
 	"mobile-qa": {
-		lead: "A mobile change isn't done when the code compiles; someone still has to install the build and tap through the screen. Zuse lets the agent do that itself, on a local simulator or a Revyl cloud phone, and attach screenshots of what it saw before you open the pull request.",
+		lead: "A mobile change isn't done when the code compiles; someone still has to install the build and tap through the screen. Zuse lets the agent do that itself, on a local simulator or a cloud phone, and attach screenshots of what it saw before you open the pull request.",
 		stories: [
 			{
 				title: "Pick any phone",
-				body: "Use a simulator on your Mac, or any iPhone or Android model from Revyl's cloud.",
+				body: "Use a simulator on your Mac, or any iPhone or Android model in the cloud.",
 				scene: {
 					kind: "list",
 					title: "Devices",
 					rows: [
-						{ label: "iPhone 16", detail: "iOS 26.2", value: "Revyl cloud", tone: "lit", icon: "phone" },
-						{ label: "Pixel 9", detail: "Android 15", value: "Revyl cloud", tone: "muted", icon: "phone" },
+						{ label: "iPhone 16", detail: "iOS 26.2", value: "Cloud", tone: "lit", icon: "phone" },
+						{ label: "Pixel 9", detail: "Android 15", value: "Cloud", tone: "muted", icon: "phone" },
 						{ label: "iPhone 16 Pro", detail: "iOS 26.2", value: "This Mac", tone: "muted", icon: "device" },
 					],
 				},

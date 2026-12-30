@@ -315,13 +315,13 @@
 				"name": "Simulateurs et téléphones",
 				"blurb": "Testez vos apps sur des appareils iOS et Android.",
 				"seoTitle": "Simulateurs iOS et Android pour agents de code",
-				"seoDescription": "Les agents installent, testent et capturent vos apps iOS et Android sur des simulateurs locaux ou des téléphones cloud Revyl.",
+				"seoDescription": "Les agents installent, testent et capturent vos apps iOS et Android sur des simulateurs locaux ou des téléphones cloud.",
 				"title": "Des agents qui testent sur de vrais appareils.",
-				"body": "Les agents ouvrent votre app sur un simulateur local ou un téléphone cloud Revyl, la parcourent, prennent des captures d'écran et vérifient leur travail avant que vous ne le voyiez.",
+				"body": "Les agents ouvrent votre app sur un simulateur local ou un téléphone cloud, la parcourent, prennent des captures d'écran et vérifient leur travail avant que vous ne le voyiez.",
 				"steps": [
 					{
 						"title": "Choisissez un appareil",
-						"body": "N'importe quel simulateur local, ou n'importe quel modèle iPhone ou Android du cloud Revyl."
+						"body": "N'importe quel simulateur local, ou n'importe quel modèle iPhone ou Android dans le cloud."
 					},
 					{
 						"title": "Installez le build",
@@ -434,7 +434,7 @@
 				"seoTitle": "QA d'apps mobiles avec des agents de code",
 				"seoDescription": "Les agents compilent votre app iOS ou Android, l'installent sur un simulateur ou un téléphone cloud, testent la modification et joignent des captures d'écran.",
 				"title": "Des agents qui testent l'app, pas seulement le code.",
-				"body": "Après une modification, l'agent installe votre build sur un simulateur ou un téléphone cloud Revyl, parcourt l'écran modifié et joint des captures d'écran à la discussion.",
+				"body": "Après une modification, l'agent installe votre build sur un simulateur ou un téléphone cloud, parcourt l'écran modifié et joint des captures d'écran à la discussion.",
 				"steps": [
 					{
 						"title": "Faites la modification",
@@ -1373,23 +1373,23 @@
 				]
 			},
 			"simulators": {
-				"lead": "Une modification mobile n'est terminée que lorsqu'elle fonctionne sur un appareil, et préparer simulateurs et téléphones de test prend du temps. Dans Zuse, les agents installent votre build sur un simulateur local ou un téléphone cloud Revyl, le parcourent et vous montrent des captures d'écran.",
+				"lead": "Une modification mobile n'est terminée que lorsqu'elle fonctionne sur un appareil, et préparer simulateurs et téléphones de test prend du temps. Dans Zuse, les agents installent votre build sur un simulateur local ou un téléphone cloud, le parcourent et vous montrent des captures d'écran.",
 				"stories": [
 					{
 						"title": "N'importe quel téléphone, en local ou dans le cloud",
-						"body": "Choisissez un simulateur sur votre Mac ou n'importe quel modèle iPhone ou Android du cloud Revyl.",
+						"body": "Choisissez un simulateur sur votre Mac ou n'importe quel modèle iPhone ou Android dans le cloud.",
 						"scene": {
 							"title": "Appareil",
 							"rows": [
 								{
 									"label": "iPhone 16",
 									"detail": "iOS 26.2",
-									"value": "Cloud Revyl"
+									"value": "Cloud"
 								},
 								{
 									"label": "Pixel 9",
 									"detail": "Android 15",
-									"value": "Cloud Revyl"
+									"value": "Cloud"
 								},
 								{
 									"label": "iPhone 16 Pro",
@@ -1821,23 +1821,23 @@
 				]
 			},
 			"mobile-qa": {
-				"lead": "Une modification mobile n'est pas terminée quand le code compile : il faut encore installer le build et tester l'écran. Zuse laisse l'agent s'en charger lui-même, sur un simulateur local ou un téléphone cloud Revyl, et joindre des captures de ce qu'il a vu avant que vous n'ouvriez la pull request.",
+				"lead": "Une modification mobile n'est pas terminée quand le code compile : il faut encore installer le build et tester l'écran. Zuse laisse l'agent s'en charger lui-même, sur un simulateur local ou un téléphone cloud, et joindre des captures de ce qu'il a vu avant que vous n'ouvriez la pull request.",
 				"stories": [
 					{
 						"title": "Choisissez n'importe quel téléphone",
-						"body": "Utilisez un simulateur sur votre Mac, ou n'importe quel modèle iPhone ou Android du cloud Revyl.",
+						"body": "Utilisez un simulateur sur votre Mac, ou n'importe quel modèle iPhone ou Android dans le cloud.",
 						"scene": {
 							"title": "Appareils",
 							"rows": [
 								{
 									"label": "iPhone 16",
 									"detail": "iOS 26.2",
-									"value": "Cloud Revyl"
+									"value": "Cloud"
 								},
 								{
 									"label": "Pixel 9",
 									"detail": "Android 15",
-									"value": "Cloud Revyl"
+									"value": "Cloud"
 								},
 								{
 									"label": "iPhone 16 Pro",

@@ -315,13 +315,13 @@
 				"name": "模擬器與手機",
 				"blurb": "在 iOS 與 Android 裝置上測試 App。",
 				"seoTitle": "代理專用 iOS 與 Android 模擬器",
-				"seoDescription": "代理在本機模擬器或 Revyl 雲端手機上安裝、點按並截圖你的 iOS 和 Android App。",
+				"seoDescription": "代理在本機模擬器或雲端手機上安裝、點按並截圖你的 iOS 和 Android App。",
 				"title": "在真實裝置上測試的代理。",
-				"body": "代理會在本機模擬器或 Revyl 雲端手機上開啟你的 App，逐一點按、截圖，在你看到之前先檢查自己的成果。",
+				"body": "代理會在本機模擬器或雲端手機上開啟你的 App，逐一點按、截圖，在你看到之前先檢查自己的成果。",
 				"steps": [
 					{
 						"title": "選擇裝置",
-						"body": "任何本機模擬器，或 Revyl 雲端上任何 iPhone 或 Android 機型。"
+						"body": "任何本機模擬器，或雲端上任何 iPhone 或 Android 機型。"
 					},
 					{
 						"title": "安裝建置版本",
@@ -434,7 +434,7 @@
 				"seoTitle": "用程式開發代理做行動 App QA",
 				"seoDescription": "代理建置你的 iOS 或 Android App，安裝到模擬器或雲端手機，點按測試變更並附上截圖。",
 				"title": "不只測程式碼，也測 App 的代理。",
-				"body": "改完之後，代理會把你的建置版本安裝到模擬器或 Revyl 雲端手機，點按測試它改過的畫面，並把截圖附到對話中。",
+				"body": "改完之後，代理會把你的建置版本安裝到模擬器或雲端手機，點按測試它改過的畫面，並把截圖附到對話中。",
 				"steps": [
 					{
 						"title": "完成變更",
@@ -1373,23 +1373,23 @@
 				]
 			},
 			"simulators": {
-				"lead": "行動 App 的變更要在裝置上能用才算完成，而準備模擬器和測試機很花時間。Zuse 中的代理會把你的建置版本安裝到本機模擬器或 Revyl 雲端手機，逐一點按，再給你看截圖。",
+				"lead": "行動 App 的變更要在裝置上能用才算完成，而準備模擬器和測試機很花時間。Zuse 中的代理會把你的建置版本安裝到本機模擬器或雲端手機，逐一點按，再給你看截圖。",
 				"stories": [
 					{
 						"title": "任何手機，本機或雲端",
-						"body": "選擇你 Mac 上的模擬器，或 Revyl 雲端上任何 iPhone 和 Android 機型。",
+						"body": "選擇你 Mac 上的模擬器，或雲端上任何 iPhone 和 Android 機型。",
 						"scene": {
 							"title": "裝置",
 							"rows": [
 								{
 									"label": "iPhone 16",
 									"detail": "iOS 26.2",
-									"value": "Revyl 雲端"
+									"value": "雲端"
 								},
 								{
 									"label": "Pixel 9",
 									"detail": "Android 15",
-									"value": "Revyl 雲端"
+									"value": "雲端"
 								},
 								{
 									"label": "iPhone 16 Pro",
@@ -1821,23 +1821,23 @@
 				]
 			},
 			"mobile-qa": {
-				"lead": "行動 App 的變更不是編譯過就算完成，還是得有人安裝建置版本、實際點過畫面。Zuse 讓代理自己做這件事，在本機模擬器或 Revyl 雲端手機上測試，並在你開啟 PR 之前附上它看到的畫面截圖。",
+				"lead": "行動 App 的變更不是編譯過就算完成，還是得有人安裝建置版本、實際點過畫面。Zuse 讓代理自己做這件事，在本機模擬器或雲端手機上測試，並在你開啟 PR 之前附上它看到的畫面截圖。",
 				"stories": [
 					{
 						"title": "任選一支手機",
-						"body": "使用你 Mac 上的模擬器，或 Revyl 雲端上任何 iPhone 或 Android 機型。",
+						"body": "使用你 Mac 上的模擬器，或雲端上任何 iPhone 或 Android 機型。",
 						"scene": {
 							"title": "裝置",
 							"rows": [
 								{
 									"label": "iPhone 16",
 									"detail": "iOS 26.2",
-									"value": "Revyl 雲端"
+									"value": "雲端"
 								},
 								{
 									"label": "Pixel 9",
 									"detail": "Android 15",
-									"value": "Revyl 雲端"
+									"value": "雲端"
 								},
 								{
 									"label": "iPhone 16 Pro",

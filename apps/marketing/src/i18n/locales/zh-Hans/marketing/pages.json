@@ -315,13 +315,13 @@
 				"name": "模拟器与真机",
 				"blurb": "在 iOS 和 Android 设备上测试应用。",
 				"seoTitle": "供编程智能体使用的 iOS 和 Android 模拟器",
-				"seoDescription": "智能体在本地模拟器或 Revyl 云手机上安装你的 iOS 和 Android 应用，点击测试并截图。",
+				"seoDescription": "智能体在本地模拟器或云手机上安装你的 iOS 和 Android 应用，点击测试并截图。",
 				"title": "智能体在真实设备上测试。",
-				"body": "智能体在本地模拟器或 Revyl 云手机上打开你的应用，逐步点击、截图，在你看到之前先检查自己的工作。",
+				"body": "智能体在本地模拟器或云手机上打开你的应用，逐步点击、截图，在你看到之前先检查自己的工作。",
 				"steps": [
 					{
 						"title": "选择设备",
-						"body": "任意本地模拟器，或 Revyl 云端的任意 iPhone、Android 机型。"
+						"body": "任意本地模拟器，或云端的任意 iPhone、Android 机型。"
 					},
 					{
 						"title": "安装构建",
@@ -434,7 +434,7 @@
 				"seoTitle": "用编程智能体测试移动应用",
 				"seoDescription": "智能体构建你的 iOS 或 Android 应用，安装到模拟器或云手机上，点击测试改动并附上截图。",
 				"title": "智能体测试的是应用，不只是代码。",
-				"body": "改动完成后，智能体把构建安装到模拟器或 Revyl 云手机上，点击测试改过的界面，并把截图附在对话中。",
+				"body": "改动完成后，智能体把构建安装到模拟器或云手机上，点击测试改过的界面，并把截图附在对话中。",
 				"steps": [
 					{
 						"title": "完成改动",
@@ -1373,23 +1373,23 @@
 				]
 			},
 			"simulators": {
-				"lead": "移动端的改动只有在设备上跑通才算完成，而搭建模拟器和测试机很费时间。Zuse 中的智能体会把你的构建安装到本地模拟器或 Revyl 云手机上，逐步点击测试，并给你看截图。",
+				"lead": "移动端的改动只有在设备上跑通才算完成，而搭建模拟器和测试机很费时间。Zuse 中的智能体会把你的构建安装到本地模拟器或云手机上，逐步点击测试，并给你看截图。",
 				"stories": [
 					{
 						"title": "任意手机，本地或云端",
-						"body": "选择 Mac 上的模拟器，或 Revyl 云端的任意 iPhone、Android 机型。",
+						"body": "选择 Mac 上的模拟器，或云端的任意 iPhone、Android 机型。",
 						"scene": {
 							"title": "设备",
 							"rows": [
 								{
 									"label": "iPhone 16",
 									"detail": "iOS 26.2",
-									"value": "Revyl 云端"
+									"value": "云端"
 								},
 								{
 									"label": "Pixel 9",
 									"detail": "Android 15",
-									"value": "Revyl 云端"
+									"value": "云端"
 								},
 								{
 									"label": "iPhone 16 Pro",
@@ -1821,23 +1821,23 @@
 				]
 			},
 			"mobile-qa": {
-				"lead": "移动端的改动编译通过还不算完，总得有人安装构建、把界面点一遍。Zuse 让智能体自己来做这件事，在本地模拟器或 Revyl 云手机上完成，并在你打开拉取请求之前附上截图。",
+				"lead": "移动端的改动编译通过还不算完，总得有人安装构建、把界面点一遍。Zuse 让智能体自己来做这件事，在本地模拟器或云手机上完成，并在你打开拉取请求之前附上截图。",
 				"stories": [
 					{
 						"title": "任选一部手机",
-						"body": "使用 Mac 上的模拟器，或 Revyl 云端的任意 iPhone、Android 机型。",
+						"body": "使用 Mac 上的模拟器，或云端的任意 iPhone、Android 机型。",
 						"scene": {
 							"title": "设备",
 							"rows": [
 								{
 									"label": "iPhone 16",
 									"detail": "iOS 26.2",
-									"value": "Revyl 云端"
+									"value": "云端"
 								},
 								{
 									"label": "Pixel 9",
 									"detail": "Android 15",
-									"value": "Revyl 云端"
+									"value": "云端"
 								},
 								{
 									"label": "iPhone 16 Pro",

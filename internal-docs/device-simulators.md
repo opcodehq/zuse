@@ -137,23 +137,36 @@ Native application tools use the existing `zuse_` prefix and approval categories
 The engine keeps the CLI target private and fixed; generic shell launchers and
 arbitrary agent CLI arguments are not exposed through these tools.
 
-## Revyl cloud phones
+## Cloud phones
 
-Chats with device support enabled also list Revyl's hosted iOS simulators and
-Android emulators. Ids look like `revyl:ios:iPhone 16@iOS 26.2`, `Device.cloud`
-is true, and the runtime label ends in "· Revyl cloud". They need no host tools,
-so the pane shows the picker while local setup is unfinished.
+Chats with device support enabled also list hosted iOS simulators and Android
+emulators from Revyl and SimCloud. The device id starts with the provider
+(`revyl:ios:iPhone 16@iOS 26.2`, `simcloud:ios:iPhone@iOS 27`) and decides which
+one runs the phone. When one provider can't be reached, the other's phones stay
+listed.
 
-A phone comes from one of two hosts (`zuse_simulator::phones::PhoneHost`):
+People see "Cloud" and "Local", never the provider: not in the pane, in errors or in
+the agent tools. The provider goes to the log. Only places that take someone's own
+provider key name it.
+
+Cloud phones need no host tools. `State.cloud_phones` says this host has some, and
+then the pane skips the host checklist and shows the picker while local setup is
+unfinished. Each model is listed once on its newest OS, with older versions folded
+away; steps for local devices are folded under Local.
+
+A phone comes from one of three hosts (`zuse_simulator::phones::PhoneHost`):
 
 - **Zuse cloud** (default): the engine asks Zuse cloud, which starts the phone
   with Zuse's Revyl account and bills Zuse credit. Desktops use the signed-in
   account and active workspace (`/v1/cloud/phones`); cloud computers use their
   runtime credential (`/v1/cloud/workspaces/{id}/runtime/phones`). Signed out, or
   on a service without phones, the list is simply empty.
-- **The execution host's own key**: with `REVYL_API_KEY` (optionally
+- **The execution host's own Revyl key**: with `REVYL_API_KEY` (optionally
   `REVYL_API_URL`) set on the host, the engine talks to Revyl directly and that
   Revyl account pays.
+- **SimCloud**: with `SIMCLOUD_API_KEY` (optionally `SIMCLOUD_API_URL`) set on the
+  host, its phones are listed next to Revyl's and that SimCloud account pays.
+  Zuse credit can't pay for them.
 
 Each running phone keeps the host that started it, so signing out still stops it.
 
@@ -166,6 +179,19 @@ Each running phone keeps the host that started it, so signing out still stops it
 - **Stopping**: closing a phone, closing the pane, turning device support off,
   deleting the chat and engine shutdown all stop it. Starts that fail or are
   cancelled stop the phone too.
+
+### SimCloud
+
+`crates/simulator/src/simcloud.rs` starts and deletes phones over HTTP and sends
+screenshots, input and installs over each phone's command WebSocket, with that
+phone's own token.
+
+- Phones end after 10 idle minutes or 60 minutes in total, whatever happens to the
+  engine.
+- The default iPhone is usually ready in a second. A model or iOS version that
+  isn't kept warm boots first, which took 65 to 100 seconds in our trial.
+- Phones refuse build links that redirect, so the engine resolves them first.
+- Apple Watches are not listed: they rarely start, and taps and Home don't fit them.
 
 ### Zuse cloud service
 

@@ -604,17 +604,17 @@ export const PRODUCT_STORIES: Record<string, PageStory> = {
 	},
 
 	simulators: {
-		lead: "Mobile changes are only done when they work on a device, and setting up simulators and test phones takes time. Agents in Zuse install your build on a local simulator or a Revyl cloud phone, tap through it and show you screenshots.",
+		lead: "Mobile changes are only done when they work on a device, and setting up simulators and test phones takes time. Agents in Zuse install your build on a local simulator or a cloud phone, tap through it and show you screenshots.",
 		stories: [
 			{
 				title: "Any phone, local or in the cloud",
-				body: "Pick a simulator on your Mac or any iPhone and Android model from Revyl's cloud.",
+				body: "Pick a simulator on your Mac or any iPhone and Android model in the cloud.",
 				scene: {
 					kind: "list",
 					title: "Device",
 					rows: [
-						{ icon: "phone", label: "iPhone 16", detail: "iOS 26.2", value: "Revyl cloud", tone: "lit" },
-						{ icon: "phone", label: "Pixel 9", detail: "Android 15", value: "Revyl cloud" },
+						{ icon: "phone", label: "iPhone 16", detail: "iOS 26.2", value: "Cloud", tone: "lit" },
+						{ icon: "phone", label: "Pixel 9", detail: "Android 15", value: "Cloud" },
 						{ icon: "phone", label: "iPhone 16 Pro", detail: "iOS 26.2", value: "This Mac" },
 					],
 				},

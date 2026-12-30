@@ -315,13 +315,13 @@
 				"name": "Simulatoren und Handys",
 				"blurb": "Apps auf iOS- und Android-Geräten testen.",
 				"seoTitle": "iOS- und Android-Simulatoren für Coding-Agenten",
-				"seoDescription": "Agenten installieren Ihre iOS- und Android-Apps auf lokalen Simulatoren oder Revyl-Cloud-Handys, tippen sich durch und machen Screenshots.",
+				"seoDescription": "Agenten installieren Ihre iOS- und Android-Apps auf lokalen Simulatoren oder Cloud-Handys, tippen sich durch und machen Screenshots.",
 				"title": "Agenten, die auf echten Geräten testen.",
-				"body": "Agenten öffnen Ihre App auf einem lokalen Simulator oder einem Revyl-Cloud-Handy, tippen sich durch, machen Screenshots und prüfen ihre eigene Arbeit, bevor Sie sie sehen.",
+				"body": "Agenten öffnen Ihre App auf einem lokalen Simulator oder einem Cloud-Handy, tippen sich durch, machen Screenshots und prüfen ihre eigene Arbeit, bevor Sie sie sehen.",
 				"steps": [
 					{
 						"title": "Gerät wählen",
-						"body": "Jeder lokale Simulator oder jedes iPhone- oder Android-Modell aus der Revyl-Cloud."
+						"body": "Jeder lokale Simulator oder jedes iPhone- oder Android-Modell aus der Cloud."
 					},
 					{
 						"title": "Build installieren",
@@ -434,7 +434,7 @@
 				"seoTitle": "Mobile-App-QA mit Coding-Agenten",
 				"seoDescription": "Agenten bauen Ihre iOS- oder Android-App, installieren sie auf einem Simulator oder Cloud-Handy, testen die Änderung und hängen Screenshots an.",
 				"title": "Agenten, die die App testen, nicht nur den Code.",
-				"body": "Nach einer Änderung installiert der Agent Ihren Build auf einem Simulator oder einem Revyl-Cloud-Handy, tippt sich durch den geänderten Screen und hängt Screenshots an den Chat.",
+				"body": "Nach einer Änderung installiert der Agent Ihren Build auf einem Simulator oder einem Cloud-Handy, tippt sich durch den geänderten Screen und hängt Screenshots an den Chat.",
 				"steps": [
 					{
 						"title": "Änderung umsetzen",
@@ -1373,23 +1373,23 @@
 				]
 			},
 			"simulators": {
-				"lead": "Mobile Änderungen sind erst fertig, wenn sie auf einem Gerät funktionieren, und Simulatoren und Testhandys einzurichten kostet Zeit. Agenten in Zuse installieren Ihren Build auf einem lokalen Simulator oder einem Revyl-Cloud-Handy, tippen sich durch und zeigen Ihnen Screenshots.",
+				"lead": "Mobile Änderungen sind erst fertig, wenn sie auf einem Gerät funktionieren, und Simulatoren und Testhandys einzurichten kostet Zeit. Agenten in Zuse installieren Ihren Build auf einem lokalen Simulator oder einem Cloud-Handy, tippen sich durch und zeigen Ihnen Screenshots.",
 				"stories": [
 					{
 						"title": "Jedes Handy, lokal oder in der Cloud",
-						"body": "Wählen Sie einen Simulator auf Ihrem Mac oder ein beliebiges iPhone- oder Android-Modell aus der Revyl-Cloud.",
+						"body": "Wählen Sie einen Simulator auf Ihrem Mac oder ein beliebiges iPhone- oder Android-Modell aus der Cloud.",
 						"scene": {
 							"title": "Gerät",
 							"rows": [
 								{
 									"label": "iPhone 16",
 									"detail": "iOS 26.2",
-									"value": "Revyl-Cloud"
+									"value": "Cloud"
 								},
 								{
 									"label": "Pixel 9",
 									"detail": "Android 15",
-									"value": "Revyl-Cloud"
+									"value": "Cloud"
 								},
 								{
 									"label": "iPhone 16 Pro",
@@ -1821,23 +1821,23 @@
 				]
 			},
 			"mobile-qa": {
-				"lead": "Eine mobile Änderung ist nicht fertig, wenn der Code kompiliert; jemand muss den Build noch installieren und sich durch den Screen tippen. Mit Zuse erledigt der Agent das selbst, auf einem lokalen Simulator oder einem Revyl-Cloud-Handy, und hängt Screenshots von dem an, was er gesehen hat, bevor Sie den Pull Request öffnen.",
+				"lead": "Eine mobile Änderung ist nicht fertig, wenn der Code kompiliert; jemand muss den Build noch installieren und sich durch den Screen tippen. Mit Zuse erledigt der Agent das selbst, auf einem lokalen Simulator oder einem Cloud-Handy, und hängt Screenshots von dem an, was er gesehen hat, bevor Sie den Pull Request öffnen.",
 				"stories": [
 					{
 						"title": "Jedes beliebige Handy",
-						"body": "Nutzen Sie einen Simulator auf Ihrem Mac oder ein beliebiges iPhone- oder Android-Modell aus der Revyl-Cloud.",
+						"body": "Nutzen Sie einen Simulator auf Ihrem Mac oder ein beliebiges iPhone- oder Android-Modell aus der Cloud.",
 						"scene": {
 							"title": "Geräte",
 							"rows": [
 								{
 									"label": "iPhone 16",
 									"detail": "iOS 26.2",
-									"value": "Revyl-Cloud"
+									"value": "Cloud"
 								},
 								{
 									"label": "Pixel 9",
 									"detail": "Android 15",
-									"value": "Revyl-Cloud"
+									"value": "Cloud"
 								},
 								{
 									"label": "iPhone 16 Pro",

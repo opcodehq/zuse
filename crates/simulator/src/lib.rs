@@ -3,6 +3,7 @@ mod agents;
 pub mod phones;
 mod process;
 mod setup;
+mod simcloud;
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 pub use process::{Runner, SystemRunner, Toolchain};
@@ -19,11 +20,12 @@ const COMMAND_TIMEOUT: Duration = Duration::from_secs(15);
 const BOOT_TIMEOUT: Duration = Duration::from_secs(120);
 const CLOUD_CATALOG_TTL: Duration = Duration::from_secs(600);
 type SessionKey = (String, String);
-/// Revyl phones are billed while running, so each belongs to exactly one chat session.
+/// Cloud phones are billed while running, so each belongs to exactly one chat session.
 #[derive(Default)]
 struct Cloud {
     devices: Vec<Device>,
-    error: Option<String>,
+    /// Why a catalog could not be read. People see these, so they name no provider.
+    errors: Vec<String>,
     fetched: Option<Instant>,
     starting: HashSet<SessionKey>,
     phones: HashMap<SessionKey, phones::Phone>,
@@ -51,9 +53,10 @@ struct Inner {
     setup: Option<setup::DeviceSetup>,
     agents: Option<agents::Agents>,
     catalog: std::sync::Mutex<(Vec<Requirement>, Vec<Device>)>,
-    /// The execution host's own Revyl key; when set it is always used and billed directly.
-    own_phones: Option<Arc<dyn phones::PhoneHost>>,
-    /// Zuse cloud phones for the signed-in account, used when there is no own key.
+    /// Providers the execution host has its own key for; they bill that account directly.
+    own_phones: Vec<Arc<dyn phones::PhoneHost>>,
+    /// Zuse cloud phones for the signed-in account, used when there is no own key for
+    /// their provider.
     cloud_phones: std::sync::RwLock<Option<Arc<dyn phones::PhoneHost>>>,
     /// Lock order: `chats` before `cloud`.
     cloud: std::sync::Mutex<Cloud>,
@@ -78,7 +81,7 @@ impl Simulators {
             setup: None,
             agents: None,
             catalog: std::sync::Mutex::new((Vec::new(), Vec::new())),
-            own_phones: None,
+            own_phones: Vec::new(),
             cloud_phones: std::sync::RwLock::new(None),
             cloud: std::sync::Mutex::new(Cloud::default()),
             chats: std::sync::Mutex::new(HashMap::new()),
@@ -92,13 +95,17 @@ impl Simulators {
         let inner = Arc::get_mut(&mut simulators.0).unwrap();
         inner.setup = Some(setup::DeviceSetup::system(root.clone(), tools.clone()));
         inner.agents = Some(agents::Agents::new(root, tools));
-        inner.own_phones = zuse_revyl::Client::from_env()
-            .map(|client| Arc::new(client) as Arc<dyn phones::PhoneHost>);
+        if let Some(client) = zuse_revyl::Client::from_env() {
+            inner.own_phones.push(Arc::new(client));
+        }
+        if let Some(client) = simcloud::Client::from_env() {
+            inner.own_phones.push(Arc::new(client));
+        }
         simulators
     }
     #[cfg(test)]
     fn with_own_phones(mut self, host: Arc<dyn phones::PhoneHost>) -> Self {
-        Arc::get_mut(&mut self.0).unwrap().own_phones = Some(host);
+        Arc::get_mut(&mut self.0).unwrap().own_phones.push(host);
         self
     }
     /// Zuse cloud phones for the account now signed in (`None` after sign-out). Running
@@ -109,21 +116,21 @@ impl Simulators {
             .cloud_phones
             .write()
             .unwrap_or_else(|e| e.into_inner()) = host;
-        if self.0.own_phones.is_none() {
-            let mut cloud = self.cloud();
-            cloud.devices.clear();
-            cloud.error = None;
-            cloud.fetched = None;
-        }
+        let mut cloud = self.cloud();
+        cloud.devices.clear();
+        cloud.errors.clear();
+        cloud.fetched = None;
     }
-    fn phone_host(&self) -> Option<Arc<dyn phones::PhoneHost>> {
-        self.0.own_phones.clone().or_else(|| {
-            self.0
-                .cloud_phones
-                .read()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone()
-        })
+    /// One host per provider, in the order the catalog lists them.
+    fn phone_hosts(&self) -> Vec<Arc<dyn phones::PhoneHost>> {
+        let mut hosts = self.0.own_phones.clone();
+        let cloud = self.0.cloud_phones.read();
+        if let Some(cloud) = &*cloud.unwrap_or_else(|e| e.into_inner())
+            && hosts.iter().all(|h| h.provider() != cloud.provider())
+        {
+            hosts.insert(0, cloud.clone());
+        }
+        hosts
     }
     fn cloud(&self) -> std::sync::MutexGuard<'_, Cloud> {
         self.0.cloud.lock().unwrap_or_else(|e| e.into_inner())
@@ -149,28 +156,43 @@ impl Simulators {
         }
     }
     async fn refresh_cloud(&self) {
-        let Some(host) = self.phone_host() else {
-            return;
-        };
-        if self
-            .cloud()
-            .fetched
-            .is_some_and(|at| at.elapsed() < CLOUD_CATALOG_TTL)
+        let hosts = self.phone_hosts();
+        if hosts.is_empty()
+            || self
+                .cloud()
+                .fetched
+                .is_some_and(|at| at.elapsed() < CLOUD_CATALOG_TTL)
         {
             return;
         }
-        let result = tokio::select! {biased;
+        let catalogs = futures::future::join_all(hosts.iter().map(|host| host.targets()));
+        let catalogs = tokio::select! {biased;
             _=self.stopped()=>return,
-            result=host.targets()=>result
+            catalogs=catalogs=>catalogs
         };
         let mut cloud = self.cloud();
         cloud.fetched = Some(Instant::now());
-        match result {
-            Ok(targets) => {
-                cloud.devices = targets.iter().map(phones::device).collect();
-                cloud.error = None;
+        cloud.errors.clear();
+        let known = std::mem::take(&mut cloud.devices);
+        for (host, catalog) in hosts.iter().zip(catalogs) {
+            let provider = host.provider();
+            match catalog {
+                Ok(targets) => cloud
+                    .devices
+                    .extend(targets.iter().map(|t| phones::device(provider, t))),
+                Err(error) => {
+                    // Keep offering what this provider listed last time.
+                    let listed = known
+                        .iter()
+                        .filter(|d| phones::parse_id(&d.id).is_some_and(|(p, _)| p == provider));
+                    cloud.devices.extend(listed.cloned());
+                    tracing::warn!(?provider, error = %format!("{error:#}"), "cloud phone catalog unavailable");
+                    let error = format!("{error:#}");
+                    if !cloud.errors.contains(&error) {
+                        cloud.errors.push(error);
+                    }
+                }
             }
-            Err(error) => cloud.error = Some(format!("{error:#}")),
         }
     }
     fn sync_setup(&self) {
@@ -339,7 +361,8 @@ impl Simulators {
             let catalog = self.discover().await;
             *self.0.catalog.lock().unwrap() = catalog;
         }
-        if enabled {
+        // An own key says cloud phones exist here; for an account, only its catalog does.
+        if enabled || self.0.own_phones.is_empty() {
             self.refresh_cloud().await;
         }
         self.snapshot(chat_id)
@@ -361,23 +384,28 @@ impl Simulators {
         };
         sessions.sort_by(|a, b| a.id.cmp(&b.id));
         let (mut requirements, mut devices) = self.0.catalog.lock().unwrap().clone();
+        let mut cloud_error = None;
         if enabled {
             let cloud = self.cloud();
-            devices.extend(cloud.devices.iter().cloned());
-            if let Some(error) = &cloud.error {
+            // A catalog can't know what runs; this chat's open phones do.
+            devices.extend(cloud.devices.iter().cloned().map(|mut device| {
+                device.booted = sessions.iter().any(|s| s.id == device.id);
+                device
+            }));
+            if !cloud.errors.is_empty() {
+                let error = format!("Cloud phones are unavailable: {}", cloud.errors.join("; "));
                 for platform in [Platform::Ios, Platform::Android] {
-                    requirements.push(requirement(
-                        platform,
-                        false,
-                        &format!("Revyl cloud phones are unavailable: {error}"),
-                    ));
+                    requirements.push(requirement(platform, false, &error));
                 }
+                cloud_error = Some(error);
             }
         }
         let setup = self.0.setup.as_ref().map(|s| s.snapshot(agent_access));
         State {
             enabled,
             agent_access,
+            cloud_phones: !self.0.own_phones.is_empty() || !self.cloud().devices.is_empty(),
+            cloud_error,
             sessions,
             requirements,
             devices,
@@ -565,11 +593,14 @@ impl Simulators {
     /// can take minutes. Duplicate starts for one chat session are refused instead.
     async fn open_cloud(&self, target: &Target, agent: bool) -> Result<Device> {
         self.authorize(&target.chat_id, agent).await?;
-        let host = self.phone_host().context(
-            "Sign in to Zuse cloud, or set REVYL_API_KEY on this execution host, to use cloud phones",
-        )?;
+        let (provider, phone_target) =
+            phones::parse_id(&target.device_id).context("Invalid cloud phone id")?;
+        let host = self
+            .phone_hosts()
+            .into_iter()
+            .find(|host| host.provider() == provider)
+            .context(provider.setup_hint())?;
         let key: SessionKey = (target.chat_id.clone(), target.device_id.clone());
-        let phone_target = phones::parse_id(&target.device_id).context("Invalid cloud phone id")?;
         self.refresh_cloud().await;
         // Check for an open session and reserve the start in one step, so two opens
         // can't both start a phone. Lock order: `chats` before `cloud`.
@@ -721,7 +752,7 @@ impl Simulators {
     ) -> Result<()> {
         ensure!(
             phones::is_cloud(&target.device_id),
-            "device_install supports Revyl cloud phones only"
+            "device_install supports cloud phones only"
         );
         let url = reqwest::Url::parse(app_url).context("appUrl must be a URL")?;
         ensure!(url.scheme() == "https", "appUrl must use https");
@@ -799,7 +830,7 @@ impl Simulators {
             self.cloud()
                 .phones
                 .remove(&(target.chat_id.clone(), target.device_id.clone()));
-            return stopped.context("Revyl did not confirm the phone stopped");
+            return stopped.context("The provider did not confirm the phone stopped");
         }
         if let Some(agents) = &self.0.agents {
             agents.close(target);
@@ -1136,5 +1167,7 @@ fn parse_ios(bytes: &[u8]) -> Result<Vec<Device>> {
 mod cloud_phone_tests;
 #[cfg(test)]
 mod revyl_tests;
+#[cfg(test)]
+mod simcloud_tests;
 #[cfg(test)]
 mod tests;

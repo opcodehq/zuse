@@ -2032,3 +2032,12 @@ native-spelling_dictionary = 영어 사전
 
 # Context: Settings: the space the dictionary takes, such as 1 MB, and where checking happens.
 native-spelling_dictionary_detail = { $size }를 사용합니다. 메시지는 이 컴퓨터에서 검사됩니다.
+
+# Context: Simulator pane: folded row with the same phones on older iOS or Android versions.
+native-simulator_older_versions = 이전 버전
+
+# Context: Simulator pane: folded row that explains how to get simulators on this computer.
+native-simulator_local_set_up = 로컬 기기 설정
+
+# Context: Simulator pane: the same row while the helpers are being installed.
+native-simulator_local_setting_up = 로컬 기기 설정 중…

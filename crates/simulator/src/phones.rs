@@ -1,5 +1,6 @@
-//! Hosted phones. A host either talks to Revyl with the execution host's own key, or asks
-//! Zuse cloud, which starts phones on the account's behalf and bills Zuse credits.
+//! Hosted phones. A host either talks to a provider (Revyl or SimCloud) with the execution
+//! host's own key, or asks Zuse cloud, which starts Revyl phones on the account's behalf and
+//! bills Zuse credits.
 //! Every phone remembers the host that started it, so a sign-out or account switch can
 //! still stop it.
 use anyhow::{Context, Result, anyhow, bail};
@@ -9,8 +10,30 @@ use std::{sync::Arc, time::Duration};
 use zuse_protocol::simulators::{Device, Platform};
 pub use zuse_revyl::Target;
 
-const PREFIX: &str = "revyl:";
-pub(crate) const RUNTIME_SUFFIX: &str = " · Revyl cloud";
+/// Who runs a hosted phone. Every phone's device id starts with its provider's key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Provider {
+    Revyl,
+    Simcloud,
+}
+impl Provider {
+    const ALL: [Self; 2] = [Self::Revyl, Self::Simcloud];
+    fn key(self) -> &'static str {
+        match self {
+            Self::Revyl => "revyl",
+            Self::Simcloud => "simcloud",
+        }
+    }
+    /// What to do when no host for this provider is set up.
+    pub(crate) fn setup_hint(self) -> &'static str {
+        match self {
+            Self::Revyl => {
+                "Sign in to Zuse cloud, or set REVYL_API_KEY on this execution host, to use cloud phones"
+            }
+            Self::Simcloud => "Set SIMCLOUD_API_KEY on this execution host to use this cloud phone",
+        }
+    }
+}
 const CLOUD_START_TIMEOUT: Duration = Duration::from_secs(420);
 
 /// What a host needs to address a started phone again.
@@ -28,6 +51,7 @@ pub struct Opened {
 
 #[async_trait]
 pub trait PhoneHost: Send + Sync + 'static {
+    fn provider(&self) -> Provider;
     async fn targets(&self) -> Result<Vec<Target>>;
     /// Starts a phone for a chat and returns once it accepts input.
     async fn start(&self, chat_id: &str, target: &Target) -> Result<Opened>;
@@ -47,6 +71,9 @@ pub(crate) fn stop_detached(host: Arc<dyn PhoneHost>, phone: Handle) {
 
 #[async_trait]
 impl PhoneHost for zuse_revyl::Client {
+    fn provider(&self) -> Provider {
+        Provider::Revyl
+    }
     async fn targets(&self) -> Result<Vec<Target>> {
         zuse_revyl::Client::targets(self).await
     }
@@ -193,6 +220,9 @@ pub(crate) fn cloud_error(code: &str) -> String {
 }
 #[async_trait]
 impl PhoneHost for CloudPhones {
+    fn provider(&self) -> Provider {
+        Provider::Revyl
+    }
     async fn targets(&self) -> Result<Vec<Target>> {
         let reply = match self.json(reqwest::Method::GET, &["devices"], None).await {
             Err(error) if error.is::<CloudUnavailable>() => return Ok(Vec::new()),
@@ -290,7 +320,8 @@ impl PhoneHost for CloudPhones {
         Ok(())
     }
 }
-struct StopOnDrop(Arc<dyn PhoneHost>, Option<Handle>);
+/// Stops a phone whose start fails or is cancelled.
+pub(crate) struct StopOnDrop(pub Arc<dyn PhoneHost>, pub Option<Handle>);
 impl Drop for StopOnDrop {
     fn drop(&mut self) {
         if let Some(phone) = self.1.take() {
@@ -311,33 +342,40 @@ pub(crate) struct Phone {
 }
 
 pub(crate) fn is_cloud(id: &str) -> bool {
-    id.starts_with(PREFIX)
+    provider(id).is_some()
 }
-pub(crate) fn device_id(target: &Target) -> String {
-    format!(
-        "{PREFIX}{}:{}@{}",
-        zuse_revyl::platform_key(target.platform),
-        target.model,
-        target.os_version
-    )
+fn provider(id: &str) -> Option<(Provider, &str)> {
+    let (key, rest) = id.split_once(':')?;
+    let provider = Provider::ALL.into_iter().find(|p| p.key() == key)?;
+    Some((provider, rest))
 }
-/// The target a cloud device id names.
-pub(crate) fn parse_id(id: &str) -> Option<Target> {
-    let (platform, rest) = id.strip_prefix(PREFIX)?.split_once(':')?;
+/// The provider and target a cloud device id names.
+pub(crate) fn parse_id(id: &str) -> Option<(Provider, Target)> {
+    let (provider, rest) = provider(id)?;
+    let (platform, rest) = rest.split_once(':')?;
     let (model, os_version) = rest.rsplit_once('@')?;
     let platform = zuse_revyl::parse_platform(platform)?;
-    (!model.is_empty() && !os_version.is_empty()).then(|| Target {
-        platform,
-        model: model.into(),
-        os_version: os_version.into(),
+    (!model.is_empty() && !os_version.is_empty()).then(|| {
+        let target = Target {
+            platform,
+            model: model.into(),
+            os_version: os_version.into(),
+        };
+        (provider, target)
     })
 }
-pub(crate) fn device(target: &Target) -> Device {
+pub(crate) fn device(provider: Provider, target: &Target) -> Device {
+    let Target {
+        platform,
+        model,
+        os_version,
+    } = target;
+    let platform_key = zuse_revyl::platform_key(*platform);
     Device {
-        id: device_id(target),
-        name: target.model.clone(),
-        platform: target.platform,
-        runtime: format!("{}{RUNTIME_SUFFIX}", target.os_version),
+        id: format!("{}:{platform_key}:{model}@{os_version}", provider.key()),
+        name: model.clone(),
+        platform: *platform,
+        runtime: format!("{os_version} · Cloud"),
         booted: false,
         serial: None,
         cloud: true,

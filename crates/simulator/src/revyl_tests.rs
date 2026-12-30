@@ -30,7 +30,7 @@ impl Server {
             .collect()
     }
 }
-fn png(width: u32, height: u32) -> Vec<u8> {
+pub(crate) fn png(width: u32, height: u32) -> Vec<u8> {
     let mut bytes = vec![0; 33];
     bytes[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
     bytes[12..16].copy_from_slice(b"IHDR");
@@ -112,13 +112,13 @@ async fn serve() -> (Simulators, Arc<Server>) {
     );
     (simulators, server)
 }
-fn target(id: &str) -> Target {
+pub(crate) fn target(id: &str) -> Target {
     Target {
         chat_id: "chat".into(),
         device_id: id.into(),
     }
 }
-async fn eventually(check: impl Fn() -> bool) {
+pub(crate) async fn eventually(check: impl Fn() -> bool) {
     for _ in 0..200 {
         if check() {
             return;
@@ -144,14 +144,17 @@ async fn cloud_phones_join_the_catalog_only_for_enabled_chats() {
         cloud.iter().map(|d| d.id.as_str()).collect::<Vec<_>>(),
         [IPHONE, PIXEL]
     );
-    assert_eq!(cloud[0].runtime, "iOS 26.2 · Revyl cloud");
+    assert_eq!(cloud[0].runtime, "iOS 26.2 · Cloud");
     assert_eq!(
         phones::parse_id(IPHONE),
-        Some(phones::Target {
-            platform: Platform::Ios,
-            model: "iPhone 16".into(),
-            os_version: "iOS 26.2".into()
-        })
+        Some((
+            phones::Provider::Revyl,
+            phones::Target {
+                platform: Platform::Ios,
+                model: "iPhone 16".into(),
+                os_version: "iOS 26.2".into()
+            }
+        ))
     );
     simulators.state("chat").await;
     assert_eq!(

@@ -187,11 +187,11 @@
 				"name": "시뮬레이터와 휴대폰",
 				"blurb": "iOS와 Android 기기에서 앱 테스트.",
 				"seoTitle": "에이전트용 iOS·Android 시뮬레이터",
-				"seoDescription": "에이전트가 로컬 시뮬레이터나 Revyl 클라우드 폰에 iOS·Android 앱을 설치하고, 직접 탭해 보고, 스크린샷을 남깁니다.",
+				"seoDescription": "에이전트가 로컬 시뮬레이터나 클라우드 폰에 iOS·Android 앱을 설치하고, 직접 탭해 보고, 스크린샷을 남깁니다.",
 				"title": "실제 기기에서 테스트하는 에이전트.",
-				"body": "에이전트가 로컬 시뮬레이터나 Revyl 클라우드 폰에서 앱을 열고, 탭해 보고, 스크린샷을 찍어, 여러분이 보기 전에 자기 작업을 확인합니다.",
+				"body": "에이전트가 로컬 시뮬레이터나 클라우드 폰에서 앱을 열고, 탭해 보고, 스크린샷을 찍어, 여러분이 보기 전에 자기 작업을 확인합니다.",
 				"steps": [
-					{ "title": "기기 선택", "body": "로컬 시뮬레이터, 또는 Revyl 클라우드의 모든 iPhone·Android 모델." },
+					{ "title": "기기 선택", "body": "로컬 시뮬레이터, 또는 클라우드의 모든 iPhone·Android 모델." },
 					{ "title": "빌드 설치", "body": "에이전트가 빌드를 설치하고 실행합니다." },
 					{ "title": "직접 탭해 보기", "body": "탭하고, 입력하고, 스크린샷을 찍어 본 것을 보여 줍니다." }
 				],
@@ -261,7 +261,7 @@
 				"seoTitle": "코딩 에이전트로 모바일 앱 QA",
 				"seoDescription": "에이전트가 iOS·Android 앱을 빌드해 시뮬레이터나 클라우드 폰에 설치하고, 변경된 부분을 탭해 보고 스크린샷을 첨부합니다.",
 				"title": "코드만이 아니라 앱을 테스트하는 에이전트.",
-				"body": "변경 후 에이전트가 시뮬레이터나 Revyl 클라우드 폰에 빌드를 설치하고, 바뀐 화면을 탭해 보고, 스크린샷을 채팅에 첨부합니다.",
+				"body": "변경 후 에이전트가 시뮬레이터나 클라우드 폰에 빌드를 설치하고, 바뀐 화면을 탭해 보고, 스크린샷을 채팅에 첨부합니다.",
 				"steps": [
 					{ "title": "변경하기", "body": "어떤 에이전트든, 전용 워크트리에서." },
 					{ "title": "설치하고 탭하기", "body": "로컬 시뮬레이터나 클라우드 iPhone·Android에서." },
@@ -835,16 +835,16 @@
 				]
 			},
 			"simulators": {
-				"lead": "모바일 변경은 기기에서 동작해야 끝난 것이고, 시뮬레이터와 테스트 폰을 준비하는 데는 시간이 듭니다. Zuse의 에이전트는 로컬 시뮬레이터나 Revyl 클라우드 폰에 빌드를 설치하고, 직접 탭해 보고, 스크린샷을 보여 줍니다.",
+				"lead": "모바일 변경은 기기에서 동작해야 끝난 것이고, 시뮬레이터와 테스트 폰을 준비하는 데는 시간이 듭니다. Zuse의 에이전트는 로컬 시뮬레이터나 클라우드 폰에 빌드를 설치하고, 직접 탭해 보고, 스크린샷을 보여 줍니다.",
 				"stories": [
 					{
 						"title": "로컬이든 클라우드든 어떤 폰이든",
-						"body": "Mac의 시뮬레이터나 Revyl 클라우드의 모든 iPhone·Android 모델 중에서 고르세요.",
+						"body": "Mac의 시뮬레이터나 클라우드의 모든 iPhone·Android 모델 중에서 고르세요.",
 						"scene": {
 							"title": "기기",
 							"rows": [
-								{ "label": "iPhone 16", "detail": "iOS 26.2", "value": "Revyl 클라우드" },
-								{ "label": "Pixel 9", "detail": "Android 15", "value": "Revyl 클라우드" },
+								{ "label": "iPhone 16", "detail": "iOS 26.2", "value": "클라우드" },
+								{ "label": "Pixel 9", "detail": "Android 15", "value": "클라우드" },
 								{ "label": "iPhone 16 Pro", "detail": "iOS 26.2", "value": "이 Mac" }
 							]
 						}
@@ -1109,16 +1109,16 @@
 				]
 			},
 			"mobile-qa": {
-				"lead": "모바일 변경은 코드가 컴파일된다고 끝나지 않습니다. 누군가 빌드를 설치하고 화면을 탭해 봐야 하죠. Zuse에서는 에이전트가 로컬 시뮬레이터나 Revyl 클라우드 폰에서 이 일을 직접 하고, 풀 리퀘스트를 열기 전에 본 화면의 스크린샷을 첨부합니다.",
+				"lead": "모바일 변경은 코드가 컴파일된다고 끝나지 않습니다. 누군가 빌드를 설치하고 화면을 탭해 봐야 하죠. Zuse에서는 에이전트가 로컬 시뮬레이터나 클라우드 폰에서 이 일을 직접 하고, 풀 리퀘스트를 열기 전에 본 화면의 스크린샷을 첨부합니다.",
 				"stories": [
 					{
 						"title": "어떤 폰이든 선택",
-						"body": "Mac의 시뮬레이터나 Revyl 클라우드의 모든 iPhone·Android 모델을 사용하세요.",
+						"body": "Mac의 시뮬레이터나 클라우드의 모든 iPhone·Android 모델을 사용하세요.",
 						"scene": {
 							"title": "기기",
 							"rows": [
-								{ "label": "iPhone 16", "detail": "iOS 26.2", "value": "Revyl 클라우드" },
-								{ "label": "Pixel 9", "detail": "Android 15", "value": "Revyl 클라우드" },
+								{ "label": "iPhone 16", "detail": "iOS 26.2", "value": "클라우드" },
+								{ "label": "Pixel 9", "detail": "Android 15", "value": "클라우드" },
 								{ "label": "iPhone 16 Pro", "detail": "iOS 26.2", "value": "이 Mac" }
 							]
 						}

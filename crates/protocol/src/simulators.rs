@@ -26,7 +26,7 @@ pub struct Device {
     pub runtime: String,
     pub booted: bool,
     pub serial: Option<String>,
-    /// A hosted phone (Revyl) rather than a simulator or emulator on the execution host.
+    /// A hosted phone rather than a simulator or emulator on the execution host.
     #[serde(default)]
     pub cloud: bool,
 }
@@ -38,6 +38,12 @@ pub struct State {
     pub setup: Option<Setup>,
     pub enabled: bool,
     pub agent_access: bool,
+    /// This host can start hosted phones, which need none of the local device tools.
+    #[serde(default)]
+    pub cloud_phones: bool,
+    /// Why hosted phones could not be listed. Also a requirement, for apps that predate this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud_error: Option<String>,
     pub requirements: Vec<Requirement>,
     pub devices: Vec<Device>,
     pub sessions: Vec<Device>,

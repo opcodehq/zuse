@@ -18,6 +18,9 @@ use zuse_protocol::simulators::{
 use zuse_rpc::methods;
 use zuse_viewport::privacy::{self, SensitiveText};
 
+mod device_list;
+use device_list::{has_cloud, os_label};
+
 pub struct SimulatorPane {
     #[cfg(feature = "simulator-fixture")]
     fixture: bool,
@@ -29,7 +32,11 @@ pub struct SimulatorPane {
     picker: bool,
     active: bool,
     busy: bool,
+    /// The device being opened, so its own row can say so.
+    opening: Option<String>,
     menu_open: bool,
+    older_open: bool,
+    local_open: bool,
     setup_agents: Option<bool>,
     error: Option<String>,
     notice: Option<String>,
@@ -68,7 +75,10 @@ impl SimulatorPane {
             picker: false,
             active: false,
             busy: false,
+            opening: None,
             menu_open: false,
+            older_open: false,
+            local_open: false,
             setup_agents: None,
             error: None,
             notice: None,
@@ -261,6 +271,7 @@ impl SimulatorPane {
         let opening_id = (method == methods::OPEN_SIMULATOR)
             .then(|| params["deviceId"].as_str().unwrap_or_default().to_owned());
         self.busy = true;
+        self.opening = opening_id.clone();
         self.error = None;
         self.notice = None;
         let engine = self.engine.clone();
@@ -298,6 +309,7 @@ impl SimulatorPane {
             .await;
             let _ = this.update(cx, |this, cx| {
                 this.busy = false;
+                this.opening = None;
                 match result {
                     Ok(None) => {}
                     Ok(Some(state)) => {
@@ -416,6 +428,7 @@ impl SimulatorPane {
         setup: &Setup,
         enabled: bool,
         agents: bool,
+        cloud_phones: bool,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let theme = Theme::of(cx).clone();
@@ -426,16 +439,20 @@ impl SimulatorPane {
         } else {
             self.setup_agents.unwrap_or(agents)
         };
-        let checking = setup.requirements.is_empty();
-        let blocked = !checking && setup.requirements.iter().any(|r| !r.ready);
+        // Cloud phones need nothing from this host, so its checklist can't hold them up.
+        let checking = setup.requirements.is_empty() && !cloud_phones;
+        let host_blocked = setup.requirements.iter().any(|r| !r.ready);
+        let blocked = host_blocked && !cloud_phones;
         let mut card = div().flex_none().w_full().max_w(px(320.)).mx_auto().flex().flex_col().gap(px(20.))
             .child(div().flex().flex_col().items_center().gap(px(12.))
                 .child(crate::icons::icon(crate::icons::SMARTPHONE).size(px(40.)).text_color(theme.text_muted))
                 .child(div().text_size(px(14.)).child(if !enabled {"Set up devices"} else if failed {"Device setup needs attention"} else {"Preparing your devices"}))
                 .child(div().text_center().text_color(theme.text_muted).line_height(px(20.)).child(if !enabled {
-                    "Run your app beside the chat. Zuse installs and starts the device helpers on this host."
+                    if cloud_phones {"Run your app on a phone beside the chat."} else {"Run your app beside the chat. Zuse installs and starts the device helpers on this host."}
                 } else if failed {"Fix the issue below, then try again."} else if agents {"Setting up Device Hub and your agent tools. You can cancel at any time."} else {"Setting up Device Hub. You can cancel at any time."})));
-        if !enabled || blocked {
+        if !enabled && cloud_phones {
+            // Nothing to check first.
+        } else if !enabled || blocked {
             let mut list = div()
                 .rounded(px(8.))
                 .bg(theme.muted_fill())
@@ -657,13 +674,16 @@ impl SimulatorPane {
                     },
                 ));
             }
-            card=card.child(div().text_size(px(11.)).line_height(px(16.)).text_center().text_color(theme.text_muted).child(if blocked {
-                "Finish the host requirements, then check again. Nothing has been installed.".to_owned()
-            } else if agents {
-                format!("Installs Device Hub {} and agent-device {} in Zuse’s private tool directory.",setup.hub_version,setup.agent_version)
-            } else {
-                format!("Installs Device Hub {} in Zuse’s private tool directory.",setup.hub_version)
-            }));
+            // Turning on installs the local helpers only where the host is ready for them.
+            if !cloud_phones || !(setup.requirements.is_empty() || host_blocked) {
+                card=card.child(div().text_size(px(11.)).line_height(px(16.)).text_center().text_color(theme.text_muted).child(if blocked {
+                    "Finish the host requirements, then check again. Nothing has been installed.".to_owned()
+                } else if agents {
+                    format!("Installs Device Hub {} and agent-device {} in Zuse’s private tool directory.",setup.hub_version,setup.agent_version)
+                } else {
+                    format!("Installs Device Hub {} in Zuse’s private tool directory.",setup.hub_version)
+                }));
+            }
         } else if failed {
             let detail = if setup.agent_status == AgentStatus::Error {
                 &setup.agent_detail
@@ -846,20 +866,9 @@ enum SetupStep {
     Pending,
     Failed,
 }
-/// Why local setup failed, when cloud phones keep the picker open past it.
-fn local_setup_failure(state: &State) -> Option<&str> {
-    if !state.devices.iter().any(|d| d.cloud) {
-        return None;
-    }
-    let setup = state.setup.as_ref()?;
-    if state.agent_access && setup.agent_status == AgentStatus::Error {
-        return Some(&setup.agent_detail);
-    }
-    matches!(setup.status, SetupStatus::Error | SetupStatus::Unavailable).then_some(&setup.detail)
-}
 /// Cloud phones need no host tools, so they stay usable while local setup is unfinished.
 fn setup_pending(state: &State) -> bool {
-    !state.devices.iter().any(|d| d.cloud)
+    !has_cloud(state)
         && state.setup.as_ref().is_some_and(|s| {
             s.status != SetupStatus::Ready
                 || state.agent_access && s.agent_status != AgentStatus::Ready
@@ -998,7 +1007,13 @@ impl Render for SimulatorPane {
             if let Some(setup) = &state.setup {
                 if !state.enabled || setup_pending(state) {
                     return body
-                        .child(self.render_setup(setup, state.enabled, state.agent_access, cx))
+                        .child(self.render_setup(
+                            setup,
+                            state.enabled,
+                            state.agent_access,
+                            has_cloud(state),
+                            cx,
+                        ))
                         .into_any_element();
                 }
             }
@@ -1013,14 +1028,6 @@ impl Render for SimulatorPane {
                     .items_center()
                     .gap(px(6.))
                     .child(div().child(tr(cx, msg::simulators::devices)))
-                    .child(
-                        div().text_size(px(11.)).text_color(theme.text_muted).child(
-                            self.state
-                                .as_ref()
-                                .map(|s| s.devices.len().to_string())
-                                .unwrap_or_default(),
-                        ),
-                    )
                     .child(div().flex_1())
                     .child(self.icon_button(
                         "simulator-refresh",
@@ -1052,46 +1059,10 @@ impl Render for SimulatorPane {
                     .child(SensitiveText::new(error.clone())),
             );
         }
-        if let Some((detail, agents)) = self
-            .state
-            .as_ref()
-            .and_then(|s| local_setup_failure(s).map(|d| (d.to_owned(), s.agent_access)))
-        {
-            // Cloud phones stay usable; local devices still need their setup fixed.
-            body = body.child(
-                div()
-                    .px(px(12.0))
-                    .py(px(8.0))
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.0))
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .line_height(px(16.))
-                            .text_color(theme.danger)
-                            .child(SensitiveText::new(format!(
-                                "Local devices aren't set up: {detail}"
-                            ))),
-                    )
-                    .child(self.button(
-                        "simulator-local-retry",
-                        "Try again",
-                        cx,
-                        move |this, _, cx| {
-                            this.request(
-                                methods::CONFIGURE_SIMULATORS,
-                                json!({"enabled":true,"agentAccess":agents}),
-                                cx,
-                            )
-                        },
-                    )),
-            );
-        }
         if let Some(notice) = &self.notice {
             body = body.child(div().px(px(12.0)).child(SensitiveText::new(notice.clone())));
         }
-        if self.busy {
+        if self.busy && (self.selected.is_some() || self.opening.is_none()) {
             body = body.child(
                 div()
                     .px(px(12.0))
@@ -1188,7 +1159,15 @@ impl Render for SimulatorPane {
                                 .flex_none()
                                 .text_size(px(11.))
                                 .text_color(theme.text_muted)
-                                .child(device.runtime.clone()),
+                                .child(if device.cloud {
+                                    format!(
+                                        "{} · {}",
+                                        os_label(&device),
+                                        tr(cx, msg::projects::projects_sidebar_cloud)
+                                    )
+                                } else {
+                                    device.runtime.clone()
+                                }),
                         ),
                 );
             if device.platform == Platform::Android {
@@ -1361,97 +1340,7 @@ impl Render for SimulatorPane {
                         )),
                 );
         } else {
-            let state = self.state.as_ref().unwrap();
-            let mut picker = div()
-                .id("simulator-picker")
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .p(px(16.0))
-                .flex()
-                .flex_col()
-                .gap(px(2.0));
-            for platform in [Platform::Ios, Platform::Android] {
-                let devices: Vec<_> = state
-                    .devices
-                    .iter()
-                    .filter(|d| d.platform == platform)
-                    .cloned()
-                    .collect();
-                let mut runtimes: Vec<_> = devices.iter().map(|d| d.runtime.clone()).collect();
-                runtimes.sort();
-                runtimes.dedup();
-                for runtime in runtimes {
-                    picker = picker.child(
-                        div()
-                            .h(px(28.))
-                            .flex()
-                            .items_center()
-                            .text_size(px(11.))
-                            .text_color(theme.text_muted)
-                            .child(runtime.clone()),
-                    );
-                    for device in devices.iter().filter(|d| d.runtime == runtime) {
-                        let id = device.id.clone();
-                        picker = picker.child(
-                            div()
-                                .id(SharedString::from(format!("device-{id}")))
-                                .role(Role::Button)
-                                .tab_index(0)
-                                .on_key_down(contain_activation)
-                                .focus_visible(|s| s.border_1().border_color(theme.accent))
-                                .aria_label(format!("Open {}", device.name))
-                                .h(px(34.))
-                                .px(px(8.))
-                                .rounded(px(6.))
-                                .flex()
-                                .items_center()
-                                .gap(px(10.))
-                                .cursor_pointer()
-                                .hover(|s| s.bg(theme.muted_fill()))
-                                .child(
-                                    crate::icons::icon(crate::icons::SMARTPHONE)
-                                        .size(px(14.))
-                                        .text_color(theme.text_muted),
-                                )
-                                .child(div().flex_1().child(device.name.clone()))
-                                .child(div().text_size(px(11.)).text_color(theme.text_muted).child(
-                                    if device.booted {
-                                        "● Running"
-                                    } else {
-                                        "Start →"
-                                    },
-                                ))
-                                .when(!self.busy, |row| {
-                                    row.on_click(cx.listener(move |this, _, _, cx| {
-                                        this.request(
-                                            methods::OPEN_SIMULATOR,
-                                            json!({"deviceId":id}),
-                                            cx,
-                                        )
-                                    }))
-                                }),
-                        );
-                    }
-                }
-                for r in state
-                    .requirements
-                    .iter()
-                    .filter(|r| r.platform == platform && !r.ready)
-                {
-                    picker = picker.child(
-                        div()
-                            .py(px(8.))
-                            .text_color(theme.text_muted)
-                            .line_height(px(20.))
-                            .child(SensitiveText::new(r.message.clone())),
-                    );
-                }
-            }
-            if state.devices.is_empty() && state.requirements.iter().all(|r| r.ready) {
-                picker = picker.child(div().py(px(24.)).text_color(theme.text_muted).child(tr(cx, msg::native::no_devices_found_create_a_simulator_in_xcode_or_an_avd_in_android_studio_then_refresh)));
-            }
-            body = body.child(picker);
+            body = body.child(self.render_devices(state, cx));
         }
         if enabled && self.selected.is_none() {
             body = body.child(

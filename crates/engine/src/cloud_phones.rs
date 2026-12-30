@@ -1,6 +1,6 @@
 //! Zuse cloud phones for this engine: the signed-in account's on a desktop, or the
 //! runtime credential's on a cloud computer. An execution host with its own
-//! `REVYL_API_KEY` keeps using that instead (see `zuse_simulator::Simulators`).
+//! `REVYL_API_KEY` uses that for Revyl phones instead (see `zuse_simulator::Simulators`).
 use crate::cloud::identity::CloudIdentity;
 use std::sync::Arc;
 pub use zuse_simulator::phones::{Grant, Grants};

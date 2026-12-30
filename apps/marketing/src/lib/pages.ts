@@ -367,12 +367,12 @@ export const PRODUCT_PAGES: Page[] = [
 		soon: true,
 		seoTitle: "iOS and Android simulators for coding agents",
 		seoDescription:
-			"Agents install, tap through and screenshot your iOS and Android apps on local simulators or Revyl cloud phones.",
+			"Agents install, tap through and screenshot your iOS and Android apps on local simulators or cloud phones.",
 		title: "Agents that test on real devices.",
-		body: "Agents open your app on a local simulator or a Revyl cloud phone, tap through it, take screenshots and check their own work before you see it.",
+		body: "Agents open your app on a local simulator or a cloud phone, tap through it, take screenshots and check their own work before you see it.",
 		art: "devices",
 		steps: [
-			{ title: "Pick a device", body: "Any local simulator, or any iPhone or Android model from Revyl's cloud." },
+			{ title: "Pick a device", body: "Any local simulator, or any iPhone or Android model in the cloud." },
 			{ title: "Install the build", body: "The agent installs your build and launches it." },
 			{ title: "Tap through it", body: "It taps, types and screenshots, and shows you what it saw." },
 		],
@@ -477,7 +477,7 @@ export const USE_CASE_PAGES: Page[] = [
 		seoDescription:
 			"Agents build your iOS or Android app, install it on a simulator or cloud phone, tap through the change and attach screenshots.",
 		title: "Agents that test the app, not just the code.",
-		body: "After a change, the agent installs your build on a simulator or a Revyl cloud phone, taps through the screen it changed, and attaches screenshots to the chat.",
+		body: "After a change, the agent installs your build on a simulator or a cloud phone, taps through the screen it changed, and attaches screenshots to the chat.",
 		art: "devices",
 		steps: [
 			{ title: "Make the change", body: "Any agent, in its own worktree." },

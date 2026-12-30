@@ -117,8 +117,8 @@ fn main() -> anyhow::Result<()> {
                     cx.background_executor().timer(Duration::from_millis(600)).await;
                     capture(window.into(),cx,&output.join(format!("{name}.png"))).await?;
                 }
-                // Revyl cloud phones need no host tools, so they list while local setup is unfinished.
-                let cloud_phone=|platform,model:&str,runtime:&str| zuse_protocol::simulators::Device{id:format!("revyl:{}:{model}@{runtime}",if platform==zuse_protocol::simulators::Platform::Ios {"ios"} else {"android"}),name:model.into(),platform,runtime:format!("{runtime} · Revyl cloud"),booted:false,serial:None,cloud:true};
+                // Cloud phones need no host tools, so they list while local setup is unfinished.
+                let cloud_phone=|platform,model:&str,runtime:&str| zuse_protocol::simulators::Device{id:format!("revyl:{}:{model}@{runtime}",if platform==zuse_protocol::simulators::Platform::Ios {"ios"} else {"android"}),name:model.into(),platform,runtime:format!("{runtime} · Cloud"),booted:false,serial:None,cloud:true};
                 let cloud_devices=vec![
                     cloud_phone(zuse_protocol::simulators::Platform::Ios,"iPhone 18 Pro","iOS 27.0"),
                     cloud_phone(zuse_protocol::simulators::Platform::Ios,"iPhone 17 Pro Max","iOS 27.0"),

@@ -315,13 +315,13 @@
 				"name": "Simulators and phones",
 				"blurb": "Test apps on iOS and Android devices.",
 				"seoTitle": "iOS and Android simulators for coding agents",
-				"seoDescription": "Agents install, tap through and screenshot your iOS and Android apps on local simulators or Revyl cloud phones.",
+				"seoDescription": "Agents install, tap through and screenshot your iOS and Android apps on local simulators or cloud phones.",
 				"title": "Agents that test on real devices.",
-				"body": "Agents open your app on a local simulator or a Revyl cloud phone, tap through it, take screenshots and check their own work before you see it.",
+				"body": "Agents open your app on a local simulator or a cloud phone, tap through it, take screenshots and check their own work before you see it.",
 				"steps": [
 					{
 						"title": "Pick a device",
-						"body": "Any local simulator, or any iPhone or Android model from Revyl's cloud."
+						"body": "Any local simulator, or any iPhone or Android model in the cloud."
 					},
 					{
 						"title": "Install the build",
@@ -434,7 +434,7 @@
 				"seoTitle": "Mobile app QA with coding agents",
 				"seoDescription": "Agents build your iOS or Android app, install it on a simulator or cloud phone, tap through the change and attach screenshots.",
 				"title": "Agents that test the app, not just the code.",
-				"body": "After a change, the agent installs your build on a simulator or a Revyl cloud phone, taps through the screen it changed, and attaches screenshots to the chat.",
+				"body": "After a change, the agent installs your build on a simulator or a cloud phone, taps through the screen it changed, and attaches screenshots to the chat.",
 				"steps": [
 					{
 						"title": "Make the change",
@@ -1373,23 +1373,23 @@
 				]
 			},
 			"simulators": {
-				"lead": "Mobile changes are only done when they work on a device, and setting up simulators and test phones takes time. Agents in Zuse install your build on a local simulator or a Revyl cloud phone, tap through it and show you screenshots.",
+				"lead": "Mobile changes are only done when they work on a device, and setting up simulators and test phones takes time. Agents in Zuse install your build on a local simulator or a cloud phone, tap through it and show you screenshots.",
 				"stories": [
 					{
 						"title": "Any phone, local or in the cloud",
-						"body": "Pick a simulator on your Mac or any iPhone and Android model from Revyl's cloud.",
+						"body": "Pick a simulator on your Mac or any iPhone and Android model in the cloud.",
 						"scene": {
 							"title": "Device",
 							"rows": [
 								{
 									"label": "iPhone 16",
 									"detail": "iOS 26.2",
-									"value": "Revyl cloud"
+									"value": "Cloud"
 								},
 								{
 									"label": "Pixel 9",
 									"detail": "Android 15",
-									"value": "Revyl cloud"
+									"value": "Cloud"
 								},
 								{
 									"label": "iPhone 16 Pro",
@@ -1821,23 +1821,23 @@
 				]
 			},
 			"mobile-qa": {
-				"lead": "A mobile change isn't done when the code compiles; someone still has to install the build and tap through the screen. Zuse lets the agent do that itself, on a local simulator or a Revyl cloud phone, and attach screenshots of what it saw before you open the pull request.",
+				"lead": "A mobile change isn't done when the code compiles; someone still has to install the build and tap through the screen. Zuse lets the agent do that itself, on a local simulator or a cloud phone, and attach screenshots of what it saw before you open the pull request.",
 				"stories": [
 					{
 						"title": "Pick any phone",
-						"body": "Use a simulator on your Mac, or any iPhone or Android model from Revyl's cloud.",
+						"body": "Use a simulator on your Mac, or any iPhone or Android model in the cloud.",
 						"scene": {
 							"title": "Devices",
 							"rows": [
 								{
 									"label": "iPhone 16",
 									"detail": "iOS 26.2",
-									"value": "Revyl cloud"
+									"value": "Cloud"
 								},
 								{
 									"label": "Pixel 9",
 									"detail": "Android 15",
-									"value": "Revyl cloud"
+									"value": "Cloud"
 								},
 								{
 									"label": "iPhone 16 Pro",

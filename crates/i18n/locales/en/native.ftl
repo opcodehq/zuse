@@ -1700,3 +1700,12 @@ native-spelling_dictionary = English dictionary
 
 # Context: Settings: the space the dictionary takes, such as 1 MB, and where checking happens.
 native-spelling_dictionary_detail = Takes { $size }. Your messages are checked on this computer.
+
+# Context: Simulator pane: folded row with the same phones on older iOS or Android versions.
+native-simulator_older_versions = Older versions
+
+# Context: Simulator pane: folded row that explains how to get simulators on this computer.
+native-simulator_local_set_up = Set up local devices
+
+# Context: Simulator pane: the same row while the helpers are being installed.
+native-simulator_local_setting_up = Setting up local devices…
