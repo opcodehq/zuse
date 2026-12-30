@@ -220,6 +220,7 @@ zuse-sensitive.workspace = true
 zuse-preview.workspace = true
 zuse-sync.workspace = true
 zuse-update.workspace = true
+zuse-spelling.workspace = true
 zuse-syntax.workspace = true
 zuse-theme.workspace = true
 zuse-tray.workspace = true

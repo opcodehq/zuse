@@ -45,6 +45,17 @@ Speech models are not part of Zuse. They are downloaded when a person asks for t
 | Cohere Transcribe 2.0 Nano | Apache-2.0 | https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano |
 | Whisper large v3 turbo | MIT | https://huggingface.co/openai/whisper-large-v3-turbo |
 
+## Spelling
+
+Spelling in the desktop composer uses the
+[spellbook](https://github.com/helix-editor/spellbook) crate 0.4.2 (MPL-2.0),
+consumed unmodified from crates.io. `crates/spelling/dictionaries/en.dic` merges
+the American and British (`-ise`) Hunspell word lists derived from
+[SCOWL](http://wordlist.aspell.net), Copyright 2000-2018 by Kevin Atkinson, as
+packaged by `dictionary-en` 4.0.0 and `dictionary-en-gb` 3.0.0. Their complete
+license and copyright notices are retained at
+`crates/spelling/dictionaries/LICENSE.en`.
+
 ## signal-hook-registry
 
 `vendor/signal-hook-registry` is a modified copy of signal-hook-registry 1.4.8

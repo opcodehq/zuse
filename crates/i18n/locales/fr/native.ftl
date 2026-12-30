@@ -1989,3 +1989,33 @@ native-dictation_web_insecure = Votre navigateur ne partage le micro qu’en HTT
 
 # Context: Web: the transcription failed without a reason.
 native-dictation_web_failed = La dictée n’a pas fonctionné. Votre message est inchangé.
+
+# Context: Settings switch: underline misspelled words in the message composer.
+native-spelling_check = Vérifier l’orthographe
+
+# Context: Settings: what the spelling switch does on desktop.
+native-spelling_check_detail = Souligne les mots anglais mal orthographiés dans votre message. Faites un clic droit sur un mot pour voir des suggestions. Le code, les chemins et les commandes sont ignorés.
+
+# Context: Settings switch: fix typos while typing.
+native-spelling_auto_correct = Correction automatique
+
+# Context: Settings: what the auto-correct switch does on desktop.
+native-spelling_auto_correct_detail = Corrige les fautes de frappe courantes en anglais quand vous terminez un mot. Annuler rétablit ce que vous avez saisi.
+
+# Context: Settings: the person's own dictionary.
+native-spelling_words = Mots ajoutés
+
+# Context: Settings: what being in the person's own dictionary means.
+native-spelling_words_detail = Jamais soulignés ni corrigés.
+
+# Context: Right-click menu of a misspelled word: accept it from now on.
+native-spelling_add_word = Ajouter au dictionnaire
+
+# Context: Right-click menu of a misspelled word nothing is close to.
+native-spelling_no_suggestions = Aucune suggestion
+
+# Context: Web settings: the browser itself checks the spelling.
+native-spelling_check_web_detail = Laisse votre navigateur souligner les mots mal orthographiés dans votre message.
+
+# Context: Web settings: the browser or touch keyboard itself corrects.
+native-spelling_auto_correct_web_detail = Laisse votre navigateur ou votre clavier corriger les fautes de frappe dans votre message.

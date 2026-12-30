@@ -61,6 +61,7 @@ members = [
     "crates/web-sensitive",
     "crates/wsl",
     "crates/keep-awake",
+    "crates/spelling",
     "crates/plugins",
     "crates/harness",
     "crates/harness-extensions",
@@ -124,6 +125,7 @@ zuse-model = { path = "crates/model" }
 zuse-plugins = { path = "crates/plugins" }
 zuse-wsl = { path = "crates/wsl" }
 zuse-keep-awake = { path = "crates/keep-awake" }
+zuse-spelling = { path = "crates/spelling" }
 axum = { version = "0.8", features = ["ws"] }
 tower-http = { version = "0.6", features = ["compression-gzip", "fs", "set-header"] }
 subtle = "2"

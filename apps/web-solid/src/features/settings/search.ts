@@ -40,6 +40,13 @@ export const SETTING_SEARCH_ENTRIES: readonly SettingSearchEntry[] = [
   },
   {
     section: "general",
+    group: "Composer",
+    title: "Check spelling",
+    description: "Let your browser underline misspelled words in your message.",
+    keywords: ["spellcheck", "spelling", "typo", "dictionary"],
+  },
+  {
+    section: "general",
     group: "Notifications",
     title: "Provider update notifications",
     description: "Show a notice when an installed coding agent CLI has an update.",

@@ -83,6 +83,7 @@ pub use editing::StashedPrompt;
 mod project_creation;
 mod rewind;
 mod send_plan;
+mod spelling;
 pub(crate) mod tray;
 pub use chip::ChipKind;
 use chip::*;
@@ -2335,6 +2336,7 @@ pub struct ComposerInput {
     /// The draft the attachment chips belong to; copied chips carry it so a paste
     /// into another draft can tell it must not reuse their numbers.
     attachment_scope: String,
+    spelling: spelling::Spelling,
     mention_tooltip: MentionTooltipPhase,
     mention_tooltip_generation: u64,
     mention_tooltip_popup: Option<Bounds<Pixels>>,
@@ -2435,6 +2437,7 @@ impl ComposerInput {
             attachment_chips: None,
             upload_rings: HashMap::new(),
             attachment_scope: String::new(),
+            spelling: Default::default(),
             mention_tooltip: MentionTooltipPhase::Hidden,
             mention_tooltip_generation: 0,
             mention_tooltip_popup: None,
@@ -3421,6 +3424,7 @@ impl ComposerInput {
         let Some(previous) = self.undo_stack.pop() else {
             return;
         };
+        self.keep_undone_correction();
         self.redo_stack.push(self.snapshot());
         self.restore(previous, cx);
     }
@@ -3878,7 +3882,8 @@ impl ComposerInput {
     }
 
     /// Message-composer typing rules: a double space after a word becomes
-    /// ". ", and a closing colon turns a known `:shortcode:` into its emoji.
+    /// ". ", a closing colon turns a known `:shortcode:` into its emoji, and
+    /// auto-correct fixes the word that a space or new line finished.
     fn after_typed(&mut self, typed: char, window: &mut Window, cx: &mut Context<Self>) {
         if !self.mentions_enabled || self.read_only || self.single_line {
             return;
@@ -3905,6 +3910,13 @@ impl ComposerInput {
             && !overlaps_chip(self, &range)
         {
             self.rewrite_typed(range, &text, window, cx);
+        } else if typed.is_whitespace()
+            && let Some((range, text)) = self.due_correction(pos, cx)
+            && !overlaps_chip(self, &range)
+        {
+            let typed = self.content[range.clone()].to_owned();
+            self.rewrite_typed(range, &text, window, cx);
+            self.note_correction(&typed);
         }
     }
 
@@ -4285,6 +4297,10 @@ impl ComposerInput {
             self.cancel_dictation();
             cx.emit(DictationInputEvent::Changed);
             cx.notify();
+            cx.stop_propagation();
+            return;
+        }
+        if event.keystroke.key == "escape" && self.close_spelling_menu(cx) {
             cx.stop_propagation();
             return;
         }
@@ -5289,6 +5305,7 @@ impl EntityInputHandler for ComposerInput {
         }
         let typed = match new_text {
             " " => Some(' '),
+            "\n" => Some('\n'),
             ":" => Some(':'),
             _ => None,
         }
@@ -5529,6 +5546,8 @@ struct ComposerTextPrepaint {
     /// Image chips take the pointing hand: a click opens them.
     image_chip_hitboxes: Vec<gpui::Hitbox>,
     selection_quads: Vec<PaintQuad>,
+    /// Start and width of the stroke under each misspelled word.
+    misspelled: Vec<(Point<Pixels>, Pixels)>,
     /// Completion preview: window-space origin of the end-of-text caret plus
     /// the suffix to paint there (shaped at paint time — it never joins the
     /// content's own layout, so hit-testing and the caret ignore it).
@@ -5827,6 +5846,11 @@ impl gpui::Element for ComposerTextElement {
             mention_hits,
             image_chip_hitboxes,
             selection_quads,
+            misspelled: input
+                .spelling_underlines(bounds.size.height)
+                .into_iter()
+                .map(|(start, width)| (start + origin, width))
+                .collect(),
             ghost,
         }
     }
@@ -5929,6 +5953,14 @@ impl gpui::Element for ComposerTextElement {
                     }
                     y += height;
                 }
+                let misspelled = UnderlineStyle {
+                    color: Some(theme.danger),
+                    thickness: px(1.0),
+                    wavy: true,
+                };
+                for (start, width) in prepaint.misspelled.drain(..) {
+                    window.paint_underline(start, width, &misspelled);
+                }
                 let font_size = window.text_style().font_size;
                 let font_size = font_size.to_pixels(window.rem_size());
                 for row in prepaint.hidden.drain(..) {
@@ -6029,6 +6061,8 @@ impl Render for ComposerInput {
                 }));
             }
         }
+        self.refresh_spelling(cx);
+        let spelling_menu = self.render_spelling_menu(cx);
         let theme = Theme::of(cx);
         let popup_theme = theme.for_popup();
         let search = self.key_context == "PaletteSearch"
@@ -6101,6 +6135,7 @@ impl Render for ComposerInput {
             .on_action(cx.listener(Self::redo))
             .on_key_down(cx.listener(Self::on_key_down))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::on_right_mouse_down))
             .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, window, _| {
                 // Capture runs before the clicked control handles the press, so
                 // another input can take focus normally during bubbling.
@@ -6150,6 +6185,7 @@ impl Render for ComposerInput {
                         .into_any_element()
                 }
             })
+            .children(spelling_menu)
     }
 }
 
@@ -13574,6 +13610,7 @@ impl Composer {
             && self.mention.token.is_none()
             && self.slash.token.is_none()
             && !input.mention_open
+            && !input.spelling_menu_open()
             && input.marked_range.is_none()
             && !input.dictation.phase.active()
             && !self.dictation_setup.is_open()

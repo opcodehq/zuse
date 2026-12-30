@@ -1,10 +1,8 @@
 //! Settings, Voice: the names and terms this computer writes the person's way.
 use super::sources;
-use crate::icons;
 use crate::localization::message as tr;
 use crate::settings::widgets::{self, ActionTone};
-use crate::theme::{Theme, wash};
-use crate::tooltip::TooltipExt as _;
+use crate::theme::Theme;
 use gpui::{Context, Entity, Task, Window, div, prelude::*, px};
 use zuse_i18n::messages as msg;
 use zuse_protocol::dictation::{ChangeDictationWords, DictationWord};
@@ -77,58 +75,17 @@ impl Words {
             msg::native::dictation_word_remove(l, word.write.clone())
         });
         let write = word.write.clone();
-        div()
-            .max_w_full()
-            .min_h(px(26.0))
-            .pl(px(10.0))
-            .pr(px(3.0))
-            .flex()
-            .items_center()
-            .gap(px(6.0))
-            .rounded(px(7.0))
-            .bg(wash(0.06))
-            .text_size(crate::typography::text_xs())
-            .when(!word.heard.is_empty(), |chip| {
-                chip.child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_color(theme.text_muted)
-                        .child(format!("{} →", word.heard.join(", "))),
-                )
-            })
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_color(theme.text_strong)
-                    .child(word.write.clone()),
-            )
-            .child(
-                div()
-                    .id(("dictation-word-remove", ix))
-                    .flex_none()
-                    .size(px(20.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(5.0))
-                    .cursor_pointer()
-                    .hover(|button| button.bg(wash(0.10)))
-                    .tab_index(0)
-                    .role(gpui::Role::Button)
-                    .aria_label(remove.clone())
-                    .focus_visible(|button| button.border_1().border_color(theme.accent))
-                    .tip(remove)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.change(ChangeDictationWords::Remove(write.clone()), cx);
-                    }))
-                    .child(
-                        icons::icon(icons::CLOSE)
-                            .size(px(10.0))
-                            .text_color(theme.text_muted),
-                    ),
-            )
+        let heard = (!word.heard.is_empty()).then(|| format!("{} →", word.heard.join(", ")));
+        widgets::removable_chip(
+            theme,
+            ("dictation-word-remove", ix),
+            heard,
+            word.write.clone(),
+            remove,
+            cx.listener(move |this, _, _, cx| {
+                this.change(ChangeDictationWords::Remove(write.clone()), cx);
+            }),
+        )
     }
 }
 

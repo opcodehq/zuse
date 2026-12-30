@@ -365,6 +365,22 @@ function EnterKey() {
         >
           <Switch checked={pref("promptSuggestions")} label="Suggest next prompt" onChange={(value) => setPref("promptSuggestions", value)} />
         </Row>
+        <Row
+          title={t("native-spelling_check", "Check spelling")}
+          description={t("native-spelling_check_web_detail", "Let your browser underline misspelled words in your message.")}
+          top
+        >
+          <Switch checked={pref("spellCheck")} label={t("native-spelling_check", "Check spelling")} onChange={(value) => setPref("spellCheck", value)} />
+        </Row>
+        <Show when={"autocorrect" in HTMLElement.prototype}>
+          <Row
+            title={t("native-spelling_auto_correct", "Auto-correct")}
+            description={t("native-spelling_auto_correct_web_detail", "Let your browser or keyboard fix typos in your message.")}
+            top
+          >
+            <Switch checked={pref("autoCorrect")} label={t("native-spelling_auto_correct", "Auto-correct")} onChange={(value) => setPref("autoCorrect", value)} />
+          </Row>
+        </Show>
       </Card>
     </Group>
   );

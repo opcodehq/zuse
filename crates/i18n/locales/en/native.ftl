@@ -1655,3 +1655,33 @@ native-dictation_web_insecure = Your browser only shares the microphone over HTT
 
 # Context: Web: the transcription failed without a reason.
 native-dictation_web_failed = Dictation didn't work. Your message is unchanged.
+
+# Context: Settings switch: underline misspelled words in the message composer.
+native-spelling_check = Check spelling
+
+# Context: Settings: what the spelling switch does on desktop.
+native-spelling_check_detail = Underline misspelled English words in your message. Right-click one for suggestions. Code, paths and commands are left alone.
+
+# Context: Settings switch: fix typos while typing.
+native-spelling_auto_correct = Auto-correct
+
+# Context: Settings: what the auto-correct switch does on desktop.
+native-spelling_auto_correct_detail = Fix common English typos when you finish a word. Undo brings back what you typed.
+
+# Context: Settings: the person's own dictionary.
+native-spelling_words = Words you added
+
+# Context: Settings: what being in the person's own dictionary means.
+native-spelling_words_detail = Never underlined or corrected.
+
+# Context: Right-click menu of a misspelled word: accept it from now on.
+native-spelling_add_word = Add to dictionary
+
+# Context: Right-click menu of a misspelled word nothing is close to.
+native-spelling_no_suggestions = No suggestions
+
+# Context: Web settings: the browser itself checks the spelling.
+native-spelling_check_web_detail = Let your browser underline misspelled words in your message.
+
+# Context: Web settings: the browser or touch keyboard itself corrects.
+native-spelling_auto_correct_web_detail = Let your browser or keyboard fix typos in your message.

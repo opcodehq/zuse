@@ -1987,3 +1987,33 @@ native-dictation_web_insecure = 브라우저는 HTTPS 또는 해당 컴퓨터에
 
 # Context: Web: the transcription failed without a reason.
 native-dictation_web_failed = 받아쓰기가 되지 않았습니다. 메시지는 그대로입니다.
+
+# Context: Settings switch: underline misspelled words in the message composer.
+native-spelling_check = 맞춤법 검사
+
+# Context: Settings: what the spelling switch does on desktop.
+native-spelling_check_detail = 메시지에서 철자가 틀린 영어 단어에 밑줄을 표시합니다. 마우스 오른쪽 버튼으로 클릭하면 추천 단어가 표시됩니다. 코드, 경로 및 명령은 제외됩니다.
+
+# Context: Settings switch: fix typos while typing.
+native-spelling_auto_correct = 자동 수정
+
+# Context: Settings: what the auto-correct switch does on desktop.
+native-spelling_auto_correct_detail = 단어 입력을 마치면 흔한 영어 오타를 수정합니다. 실행 취소하면 입력한 내용으로 돌아갑니다.
+
+# Context: Settings: the person's own dictionary.
+native-spelling_words = 추가한 단어
+
+# Context: Settings: what being in the person's own dictionary means.
+native-spelling_words_detail = 밑줄을 표시하거나 수정하지 않습니다.
+
+# Context: Right-click menu of a misspelled word: accept it from now on.
+native-spelling_add_word = 사전에 추가
+
+# Context: Right-click menu of a misspelled word nothing is close to.
+native-spelling_no_suggestions = 추천 단어 없음
+
+# Context: Web settings: the browser itself checks the spelling.
+native-spelling_check_web_detail = 브라우저가 메시지에서 철자가 틀린 단어에 밑줄을 표시하도록 합니다.
+
+# Context: Web settings: the browser or touch keyboard itself corrects.
+native-spelling_auto_correct_web_detail = 브라우저나 키보드가 메시지의 오타를 수정하도록 합니다.

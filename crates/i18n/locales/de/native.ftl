@@ -1989,3 +1989,33 @@ native-dictation_web_insecure = Dein Browser gibt das Mikrofon nur über HTTPS o
 
 # Context: Web: the transcription failed without a reason.
 native-dictation_web_failed = Das Diktat hat nicht funktioniert. Deine Nachricht ist unverändert.
+
+# Context: Settings switch: underline misspelled words in the message composer.
+native-spelling_check = Rechtschreibung prüfen
+
+# Context: Settings: what the spelling switch does on desktop.
+native-spelling_check_detail = Unterstreicht falsch geschriebene englische Wörter in deiner Nachricht. Ein Rechtsklick zeigt Vorschläge. Code, Pfade und Befehle bleiben unberührt.
+
+# Context: Settings switch: fix typos while typing.
+native-spelling_auto_correct = Autokorrektur
+
+# Context: Settings: what the auto-correct switch does on desktop.
+native-spelling_auto_correct_detail = Korrigiert häufige englische Tippfehler, sobald du ein Wort beendest. Rückgängig stellt deine Eingabe wieder her.
+
+# Context: Settings: the person's own dictionary.
+native-spelling_words = Hinzugefügte Wörter
+
+# Context: Settings: what being in the person's own dictionary means.
+native-spelling_words_detail = Werden nie unterstrichen oder korrigiert.
+
+# Context: Right-click menu of a misspelled word: accept it from now on.
+native-spelling_add_word = Zum Wörterbuch hinzufügen
+
+# Context: Right-click menu of a misspelled word nothing is close to.
+native-spelling_no_suggestions = Keine Vorschläge
+
+# Context: Web settings: the browser itself checks the spelling.
+native-spelling_check_web_detail = Lässt deinen Browser falsch geschriebene Wörter in deiner Nachricht unterstreichen.
+
+# Context: Web settings: the browser or touch keyboard itself corrects.
+native-spelling_auto_correct_web_detail = Lässt deinen Browser oder deine Tastatur Tippfehler in deiner Nachricht korrigieren.

@@ -1,0 +1,11 @@
+[package]
+name = "zuse-spelling"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Finds misspelled English words in a message and suggests or applies fixes.
+# When to do either, and how it looks, is the composer's decision.
+[dependencies]
+spellbook = "0.4.2"
