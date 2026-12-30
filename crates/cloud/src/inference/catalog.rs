@@ -28,6 +28,44 @@ pub struct Model {
     /// marks the model.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub images: bool,
+    /// From `ZUSE_INFERENCE_CACHE_PRICES`. Without it, kept text costs as much
+    /// as new text.
+    #[serde(skip)]
+    pub cache: Option<CachePrice>,
+}
+/// What the provider asks for text it keeps between requests. Every request of
+/// a chat repeats the whole chat, so nearly all of it is read from there.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CachePrice {
+    pub read_micros_per_million: u64,
+    /// For text it had not kept yet, and keeps from now on.
+    pub write_micros_per_million: u64,
+}
+/// The tokens of one request, as its provider counts them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Tokens {
+    /// All of them, with those `cached` and `written`.
+    pub input: u64,
+    pub cached: u64,
+    pub written: u64,
+    pub output: u64,
+}
+impl Tokens {
+    /// A `/responses` usage, or `None` when it names no believable numbers.
+    pub fn read(usage: &Value) -> Option<Self> {
+        let count = |value: &Value| value.as_u64().filter(|n| *n <= 10_000_000);
+        let input = count(&usage["input_tokens"])?;
+        let details = &usage["input_tokens_details"];
+        let cached = count(&details["cached_tokens"]).unwrap_or(0).min(input);
+        let written = count(&details["cache_write_tokens"]).unwrap_or(0);
+        Some(Self {
+            input,
+            cached,
+            written: written.min(input - cached),
+            output: count(&usage["output_tokens"])?,
+        })
+    }
 }
 impl Model {
     pub(super) fn upstream(&self) -> &str {
@@ -38,10 +76,9 @@ impl Model {
         zuse_protocol::Model {
             id: format!("managed/{}", self.id),
             label: self.label.clone(),
-            description: Some(format!(
-                "${:.4} in · ${:.4} out / 1M",
-                self.input_micros_per_million as f64 / 1_000_000.,
-                self.output_micros_per_million as f64 / 1_000_000.,
+            description: Some(zuse_protocol::usage_format::model_price(
+                self.input_micros_per_million,
+                self.output_micros_per_million,
             )),
             reasoning_levels: self
                 .reasoning
@@ -77,6 +114,13 @@ impl Model {
             "Invalid inference price"
         );
         anyhow::ensure!(
+            self.cache.is_none_or(|cache| {
+                cache.read_micros_per_million <= self.input_micros_per_million
+                    && cache.write_micros_per_million <= 1_000_000_000
+            }),
+            "Invalid inference cache price"
+        );
+        anyhow::ensure!(
             self.reasoning
                 .iter()
                 .all(|r| serde_json::from_value::<zuse_protocol::ReasoningLevel>(json!(r)).is_ok()),
@@ -92,9 +136,36 @@ impl Model {
         );
         Ok(())
     }
-    pub(super) fn cost(&self, input: u64, output: u64) -> Result<i64, ApiError> {
-        let total = u128::from(input) * u128::from(self.input_micros_per_million)
-            + u128::from(output) * u128::from(self.output_micros_per_million);
+    /// The most a request of these tokens can cost, whatever of it is kept.
+    fn most(&self, input: u64, output: u64) -> Result<i64, ApiError> {
+        let written = self
+            .cache
+            .is_some_and(|cache| cache.write_micros_per_million > self.input_micros_per_million);
+        self.cost(Tokens {
+            input,
+            written: if written { input } else { 0 },
+            output,
+            ..Tokens::default()
+        })
+    }
+    pub(super) fn cost(&self, tokens: Tokens) -> Result<i64, ApiError> {
+        let new = self.input_micros_per_million;
+        let (read, write) = self.cache.map_or((new, new), |cache| {
+            (
+                cache.read_micros_per_million,
+                cache.write_micros_per_million,
+            )
+        });
+        let other = tokens.input - tokens.cached - tokens.written;
+        let total = [
+            (other, new),
+            (tokens.cached, read),
+            (tokens.written, write),
+            (tokens.output, self.output_micros_per_million),
+        ]
+        .into_iter()
+        .map(|(count, price)| u128::from(count) * u128::from(price))
+        .sum::<u128>();
         i64::try_from(total.div_ceil(1_000_000))
             .map_err(|_| ApiError::bad_request("inference_cost_overflow"))
     }
@@ -247,6 +318,6 @@ pub(super) fn prepare(mut body: Value, models: &[Model]) -> Result<(Value, Model
     // The upstream enforces its configured context window; a byte bound should
     // not reduce the model's advertised usable context to a quarter of that.
     let input_bound = input_bound.min(model.context_window_tokens.saturating_sub(output));
-    let reserve = model.cost(input_bound, output)?.max(1);
+    let reserve = model.most(input_bound, output)?.max(1);
     Ok((body, model, reserve))
 }

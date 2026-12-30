@@ -28,6 +28,20 @@ class CreditModels(unittest.TestCase):
         self.assertEqual(list(listed(rate("maker/open"), rate("maker/asks", access="apply"),
                                      rate("maker/off", serving=False))), ["open"])
 
+    def test_kept_text_has_its_own_price(self):
+        rates = [rate("anthropic/closed", cachedInputPerMillionTokens=0.01),
+                 rate("maker/open", cachedInputPerMillionTokens=0.02), rate("maker/unpriced"),
+                 rate("maker/off", serving=False, cachedInputPerMillionTokens=0.01)]
+        served = {"data": [{"id": r["id"]} for r in rates]}
+        self.assertEqual(credit_models.cache_prices({"data": rates}, served), {
+            "closed": {"readMicrosPerMillion": 10_000, "writeMicrosPerMillion": 125_000},
+            "open": {"readMicrosPerMillion": 20_000, "writeMicrosPerMillion": 100_000},
+        })
+        # A key that pays twice the public rate pays twice for kept text too.
+        served["data"][1]["pricing"] = {"input": 0.2}
+        self.assertEqual(credit_models.cache_prices({"data": rates}, served)["open"],
+                         {"readMicrosPerMillion": 40_000, "writeMicrosPerMillion": 200_000})
+
 
 if __name__ == "__main__":
     unittest.main()

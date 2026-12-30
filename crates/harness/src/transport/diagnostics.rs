@@ -1,9 +1,14 @@
 //! Bounded, observational cache diagnostics. Never retain prompt text or secrets.
-use super::Attempt;
+use super::{Attempt, Protocol, Route};
 use crate::Message;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{collections::HashMap, io::Write, sync::Mutex};
+use std::{
+    collections::HashMap,
+    io::Write,
+    sync::Mutex,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Timing {
@@ -145,4 +150,34 @@ impl Monitor {
             entries.insert(probe.key, probe.entry);
         }
     }
+}
+
+const MINUTE: Duration = Duration::from_secs(60);
+
+/// How long a provider keeps a conversation after it last read it. Claude's
+/// says five minutes for the kind of entry we ask for, and OpenAI's thirty
+/// since GPT-5.6. The makers of open models promise nothing: the same model
+/// kept one for six minutes and had dropped another (2026-12-30).
+pub(super) fn keeps(route: &Route, model: &str) -> Option<Duration> {
+    let model = model.rsplit('/').next().unwrap_or(model);
+    if model.starts_with("claude-") {
+        return Some(5 * MINUTE);
+    }
+    let kept = ["gpt-5.6", "gpt-6"].iter().any(|it| model.starts_with(it));
+    (kept && route.protocol == Protocol::Responses).then_some(30 * MINUTE)
+}
+/// The time counts from when the request went out, not from the end of a long
+/// answer.
+pub(super) fn cached_until(
+    attempt: &Attempt,
+    keeps: Option<Duration>,
+    asked: SystemTime,
+) -> Option<i64> {
+    let usage = attempt.usage.as_ref()?;
+    let kept = usage.cached_tokens.unwrap_or(0) + usage.cache_write_tokens.unwrap_or(0) > 0;
+    if !kept || attempt.error_code.is_some() {
+        return None;
+    }
+    let until = asked.duration_since(UNIX_EPOCH).ok()? + keeps?;
+    until.as_millis().try_into().ok()
 }

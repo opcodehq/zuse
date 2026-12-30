@@ -38,6 +38,7 @@ fn model(id: &str, plan_only: bool) -> Model {
         reasoning: vec![],
         plan_only,
         images: false,
+        cache: None,
     }
 }
 

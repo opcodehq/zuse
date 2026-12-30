@@ -229,9 +229,10 @@ impl SessionsEngine {
         if chat.archived || chat.device_id != self.inner.device_id {
             return None;
         }
-        let claude = matches!(
+        // The agents that say how long, and take the command.
+        let compacts = matches!(
             chat.config?.harness,
-            HarnessId::ClaudeCode | HarnessId::ClaudeProxy
+            HarnessId::ClaudeCode | HarnessId::ClaudeProxy | HarnessId::Zuse
         );
         let handle = self.doc_handle(chat_id).ok()?;
         let doc = handle.doc();
@@ -249,7 +250,7 @@ impl SessionsEngine {
             .interns
             .get()
             .is_some_and(|interns| !matches!(interns.coordinator(chat_id), Ok(None)));
-        (claude && long && !waiting && !intern)
+        (compacts && long && !waiting && !intern)
             .then_some(usage.cached_until)
             .flatten()
     }

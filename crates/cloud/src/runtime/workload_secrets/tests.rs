@@ -515,6 +515,7 @@ async fn exercise_inference_grant(
         reasoning: vec![],
         plan_only: false,
         images: false,
+        cache: None,
     };
     let store = crate::store::Store::from_pool(pool.clone()).with_inference(
         Inference::new("fixture-key".into(), vec![model], None).unwrap(),

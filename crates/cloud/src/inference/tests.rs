@@ -15,6 +15,14 @@ fn model() -> Model {
         reasoning: vec!["max".into()],
         plan_only: false,
         images: false,
+        cache: None,
+    }
+}
+fn tokens(input: u64, output: u64) -> Tokens {
+    Tokens {
+        input,
+        output,
+        ..Tokens::default()
     }
 }
 fn body() -> Value {
@@ -26,6 +34,8 @@ struct FakeLedger {
     outcomes: Mutex<Vec<Option<i64>>>,
     plans: Mutex<Vec<bool>>,
     states: Mutex<Vec<String>>,
+    /// What [`Ledger::kept`] answers.
+    kept: u64,
     refuse: bool,
     complete_delay: Duration,
     reconcile_delay: Duration,
@@ -71,6 +81,9 @@ impl Ledger for FakeLedger {
     async fn release(&self, _: &str, _: &str) -> Result<(), ApiError> {
         self.outcomes.lock().unwrap().push(None);
         Ok(())
+    }
+    async fn kept(&self, _: &str, _: &str, _: &str) -> Result<u64, ApiError> {
+        Ok(self.kept)
     }
 }
 async fn fixture(
@@ -304,7 +317,7 @@ fn fragmented_sse_and_crlf_preserve_usage() {
     for chunk in wire.as_bytes().chunks(3) {
         accounting.push(chunk).unwrap();
     }
-    assert_eq!(accounting.usage, Some((10, 5)));
+    assert_eq!(accounting.usage, Some(tokens(10, 5)));
     assert!(
         accounting
             .push(b"data: {\"type\":\"response.completed\"}\n\n")
@@ -328,7 +341,7 @@ fn validation_rejects_unpriced_and_server_executed_features() {
         request[key] = value;
         assert!(catalog::prepare(request, &[model()]).is_err(), "{key}");
     }
-    assert_eq!(model().cost(10, 5).unwrap(), 20);
+    assert_eq!(model().cost(tokens(10, 5)).unwrap(), 20);
     let mut free = model();
     free.input_micros_per_million = 0;
     free.output_micros_per_million = 0;
@@ -430,8 +443,8 @@ fn a_photo_is_held_at_the_price_of_a_picture_not_of_its_file() {
     for tool in [false, true] {
         assert_eq!(with(1, 3_000_000, tool), with(1, 30_000, tool));
         let picture = with(2, 3_000_000, tool) - with(1, 3_000_000, tool);
-        let price = vision.cost(6_000, 0).unwrap();
-        assert!((price..=price + vision.cost(200, 0).unwrap() + 1).contains(&picture));
+        let price = vision.cost(tokens(6_000, 0)).unwrap();
+        assert!((price..=price + vision.cost(tokens(200, 0)).unwrap() + 1).contains(&picture));
     }
 }
 #[test]
@@ -832,6 +845,16 @@ async fn postgres_execution_fence_limits_and_unadmitted_recovery() {
     );
     let row:(String,i64,i64)=sqlx::query_as("SELECT state,input_tokens,actual_micros FROM zuse_inference_requests WHERE request_id='receipt'").fetch_one(&pool).await.unwrap();
     assert_eq!(row, ("reconciliation".into(), 50, 101));
+    // Its text is what the provider keeps for this chat and model, for a while.
+    for (chat, model, kept) in [
+        ("chat", "fixture", 50),
+        ("another", "fixture", 0),
+        ("chat", "other", 0),
+    ] {
+        assert_eq!(ledger.kept("account", chat, model).await.unwrap(), kept);
+    }
+    sqlx::query("UPDATE zuse_inference_requests SET created_at=created_at-360000 WHERE request_id='receipt'").execute(&pool).await.unwrap();
+    assert_eq!(ledger.kept("account", "chat", "fixture").await.unwrap(), 0);
     pool.close().await;
     sqlx::raw_sql(&format!("DROP SCHEMA {schema} CASCADE"))
         .execute(&admin)
@@ -860,7 +883,7 @@ fn terminal_accounting_stops_at_the_same_frame_for_every_chunk_layout() {
                 accounting.push(chunk).unwrap();
             }
             assert!(accounting.terminal);
-            assert_eq!(accounting.usage, Some((10, 5)));
+            assert_eq!(accounting.usage, Some(tokens(10, 5)));
         }
     }
 }
@@ -1147,7 +1170,9 @@ async fn a_cancel_from_the_computer_or_its_connections_end_stops_upstream() {
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert_eq!(produced.load(Ordering::SeqCst), stopped_at);
         if by_id {
-            let whole = model().cost(body().to_string().len() as u64, 100).unwrap();
+            let whole = model()
+                .cost(tokens(body().to_string().len() as u64, 100))
+                .unwrap();
             assert!(
                 charged.is_some_and(|it| 0 < it && it < whole),
                 "{charged:?}"
@@ -1161,20 +1186,27 @@ async fn a_cancel_from_the_computer_or_its_connections_end_stops_upstream() {
 
 /// INF-24: a stopped reply is charged its input and what was written, never
 /// more than was held; nothing when nothing was written, and never on the plan.
-#[test]
-fn a_stopped_reply_costs_its_input_and_what_was_written() {
+#[tokio::test]
+async fn a_stopped_reply_costs_its_input_and_what_was_written() {
     let request = |plan, estimate| AdmittedRequest {
         owner: "account".into(),
         id: "stopped".into(),
+        chat: "chat".into(),
         model: model(),
         plan,
         estimate,
         likely_input: catalog::likely_input(4_400, (1, 400)),
     };
+    let ledger = FakeLedger::default();
     let mut written = stream::Accounting::default();
     let stopped = Stopped::default();
     stopped.set();
-    assert!(request(false, 10_000).cut(&written, &stopped).is_none());
+    assert!(
+        request(false, 10_000)
+            .cut(&ledger, &written, &stopped)
+            .await
+            .is_none()
+    );
     for event in [
         json!({"type": "response.created", "response": {"id": "r"}}),
         json!({"type": "response.reasoning_summary_text.delta", "delta": "x".repeat(20)}),
@@ -1185,16 +1217,92 @@ fn a_stopped_reply_costs_its_input_and_what_was_written() {
             .push(format!("data: {event}\n\n").as_bytes())
             .unwrap();
     }
-    let usage = request(false, 10_000).cut(&written, &stopped).unwrap();
+    let usage = request(false, 10_000)
+        .cut(&ledger, &written, &stopped)
+        .await
+        .unwrap();
     // 4000 bytes of text and a picture; 40 bytes written.
     assert_eq!((usage.input_tokens, usage.output_tokens), (2_000, 10));
     assert_eq!(usage.charge_micros, 2_020);
-    let held = request(false, 1_500).cut(&written, &stopped).unwrap();
+    let held = request(false, 1_500)
+        .cut(&ledger, &written, &stopped)
+        .await
+        .unwrap();
     assert_eq!(held.charge_micros, 1_500);
-    let plan = request(true, 10_000).cut(&written, &stopped).unwrap();
+    let plan = request(true, 10_000)
+        .cut(&ledger, &written, &stopped)
+        .await
+        .unwrap();
     assert_eq!(plan.charge_micros, 0);
     let lost = Stopped::default();
-    assert!(request(false, 10_000).cut(&written, &lost).is_none());
+    assert!(
+        request(false, 10_000)
+            .cut(&ledger, &written, &lost)
+            .await
+            .is_none()
+    );
+    // Its chat's last request sent 1500 of these tokens a moment ago.
+    let ledger = FakeLedger {
+        kept: 1_500,
+        ..FakeLedger::default()
+    };
+    let mut request = request(false, 10_000);
+    request.model.cache = CACHE;
+    let usage = request.cut(&ledger, &written, &stopped).await.unwrap();
+    assert_eq!((usage.input_tokens, usage.charge_micros), (2_000, 670));
+}
+
+const CACHE: Option<catalog::CachePrice> = Some(catalog::CachePrice {
+    read_micros_per_million: 100_000,
+    write_micros_per_million: 1_250_000,
+});
+
+/// INF-27: text the provider kept from the request before is charged at its
+/// price for that. The numbers are a real request's: 72,813 tokens in, of
+/// which 71,759 were kept, and 100 out, billed to us at $0.0108.
+#[test]
+fn kept_text_is_charged_at_the_price_of_kept_text() {
+    let sonnet = Model {
+        context_window_tokens: 1_000_000,
+        input_micros_per_million: 2_000_000,
+        output_micros_per_million: 10_000_000,
+        cache: Some(catalog::CachePrice {
+            read_micros_per_million: 100_000,
+            write_micros_per_million: 2_500_000,
+        }),
+        ..model()
+    };
+    let ended = |details: Value| {
+        let mut accounting = stream::Accounting::default();
+        let event = json!({"type": "response.completed", "response": {"usage": {
+            "input_tokens": 72_813, "output_tokens": 100, "input_tokens_details": details,
+        }}});
+        accounting
+            .push(format!("data: {event}\n\n").as_bytes())
+            .unwrap();
+        accounting.usage.unwrap()
+    };
+    let kept = ended(json!({"cached_tokens": 71_759, "cache_write_tokens": 1_052}));
+    assert_eq!(sonnet.cost(kept).unwrap(), 10_810);
+    // Said nothing, or nonsense: never more than the whole input.
+    let new = ended(json!(null));
+    assert_eq!(new, tokens(72_813, 100));
+    assert_eq!(sonnet.cost(new).unwrap(), 146_626);
+    let too_much = ended(json!({"cached_tokens": 80_000, "cache_write_tokens": 80_000}));
+    assert_eq!((too_much.cached, too_much.written), (72_813, 0));
+    // Without a cache price nothing changes.
+    let unpriced = Model {
+        cache: None,
+        ..sonnet.clone()
+    };
+    assert_eq!(unpriced.cost(kept).unwrap(), 146_626);
+    // The hold covers a request of which nothing was kept and all is written.
+    let held = |cache| {
+        let model = Model { cache, ..model() };
+        catalog::prepare(body(), &[model]).unwrap().2
+    };
+    let output = 100 * 2;
+    assert_eq!((held(CACHE) - output) * 4, (held(None) - output) * 5);
 }
 
 /// INF-3: a consumer that holds the reply open but never reads is gone after
@@ -1706,7 +1814,7 @@ fn plan_stream_reconciles_dropped_leading_delta_and_unstreamed_suffix() {
         }
     }
     assert!(accounting.terminal);
-    assert_eq!(accounting.usage, Some((10, 5)));
+    assert_eq!(accounting.usage, Some(tokens(10, 5)));
     let events = parse_sse_events(&wire);
     let deltas: String = events
         .iter()
@@ -1742,7 +1850,7 @@ fn plan_stream_reconciles_dropped_leading_delta_and_unstreamed_suffix() {
     let mut accounting = stream::Accounting::default();
     let out = accounting.push(missing_suffix.as_bytes()).unwrap();
     assert!(accounting.terminal);
-    assert_eq!(accounting.usage, Some((4, 2)));
+    assert_eq!(accounting.usage, Some(tokens(4, 2)));
     let events = parse_sse_events(&out);
     let deltas: String = events
         .iter()
@@ -2404,7 +2512,7 @@ fn a_chat_reply_ends_the_same_way_for_every_chunk_layout() {
     for size in [1, 7, 4096] {
         let (events, terminal, usage) = read(CHAT, size);
         assert!(terminal);
-        assert_eq!(usage, Some((10, 5)));
+        assert_eq!(usage, Some(tokens(10, 5)));
         assert_eq!(
             events
                 .iter()
@@ -2416,7 +2524,7 @@ fn a_chat_reply_ends_the_same_way_for_every_chunk_layout() {
     // Stopped at the limit: incomplete, and still charged.
     let (events, terminal, usage) = read(&CHAT.replace("\"tool_calls\"}]", "\"length\"}]"), 64);
     assert!(terminal);
-    assert_eq!(usage, Some((10, 5)));
+    assert_eq!(usage, Some(tokens(10, 5)));
     let last = events.last().unwrap();
     assert_eq!(last["type"], "response.incomplete");
     assert_eq!(

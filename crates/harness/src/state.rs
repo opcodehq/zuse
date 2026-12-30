@@ -121,6 +121,11 @@ pub struct Mail {
     pub images: Vec<Image>,
 }
 impl Mail {
+    /// The command to summarize the conversation, sent as a message like any
+    /// other. The model never reads it.
+    pub fn asks_to_compact(&self) -> bool {
+        self.text.trim() == "/compact" && self.images.is_empty()
+    }
     pub fn message(&self) -> Message {
         if self.images.is_empty() {
             return Message::text(Role::User, self.text.clone());

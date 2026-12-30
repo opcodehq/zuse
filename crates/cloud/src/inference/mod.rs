@@ -18,6 +18,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 pub use catalog::Model;
+use catalog::Tokens;
 use futures::StreamExt;
 use ledger::{Admission, Ledger, Usage};
 pub(crate) use lifecycle::CONSUMER_IDLE;
@@ -48,6 +49,7 @@ pub const BODY_LIMIT: usize = zuse_protocol::cloud_gateway::MAX_PAYLOAD;
 struct AdmittedRequest {
     owner: String,
     id: String,
+    chat: String,
     model: Model,
     /// Runs on the account's plan: verified usage is recorded, never charged.
     plan: bool,
@@ -61,20 +63,44 @@ impl AdmittedRequest {
     /// stopped it: what the provider bills us for it, the input and what was
     /// written until then. Nothing (`None`) when nothing was written yet, or
     /// when the reader was lost.
-    fn cut(&self, written: &stream::Accounting, stopped: &Stopped) -> Option<Usage> {
+    async fn cut(
+        &self,
+        ledger: &dyn Ledger,
+        written: &stream::Accounting,
+        stopped: &Stopped,
+    ) -> Option<Usage> {
         if !stopped.get() || written.written == 0 {
             return None;
         }
-        let output_tokens = catalog::likely_tokens(written.written);
+        // Without its last event nobody says what was read from the cache. It
+        // is what the chat's last request sent: this one repeats that.
+        let cached = if self.plan || self.model.cache.is_none() {
+            0
+        } else {
+            let kept = ledger.kept(&self.owner, &self.chat, &self.model.id).await;
+            kept.unwrap_or(0).min(self.likely_input)
+        };
+        self.usage(Tokens {
+            input: self.likely_input,
+            cached,
+            written: 0,
+            output: catalog::likely_tokens(written.written),
+        })
+        .map(|usage| Usage {
+            charge_micros: usage.charge_micros.min(self.estimate),
+            ..usage
+        })
+    }
+    /// A plan request records its usage and charges nothing.
+    fn usage(&self, tokens: Tokens) -> Option<Usage> {
         let charge_micros = if self.plan {
             0
         } else {
-            let cost = self.model.cost(self.likely_input, output_tokens).ok()?;
-            cost.min(self.estimate)
+            self.model.cost(tokens).ok()?
         };
         Some(Usage {
-            input_tokens: self.likely_input,
-            output_tokens,
+            input_tokens: tokens.input,
+            output_tokens: tokens.output,
             charge_micros,
         })
     }
@@ -141,8 +167,24 @@ impl Inference {
         let raw = std::env::var("ZUSE_INFERENCE_MODELS").map_err(|_| {
             anyhow::anyhow!("ZUSE_INFERENCE_MODELS is required when inference is enabled")
         })?;
-        let models: Vec<Model> = serde_json::from_str(&raw)
+        let mut models: Vec<Model> = serde_json::from_str(&raw)
             .map_err(|_| anyhow::anyhow!("Invalid ZUSE_INFERENCE_MODELS"))?;
+        // A setting of its own: an older server refuses to start with a model
+        // field it does not know.
+        let raw = std::env::var("ZUSE_INFERENCE_CACHE_PRICES").unwrap_or_else(|_| "{}".into());
+        let prices: std::collections::HashMap<String, catalog::CachePrice> =
+            serde_json::from_str(&raw)
+                .map_err(|_| anyhow::anyhow!("Invalid ZUSE_INFERENCE_CACHE_PRICES"))?;
+        for model in &mut models {
+            model.cache = prices.get(&model.id).copied();
+        }
+        let unpriced = models.iter().filter(|model| model.cache.is_none()).count();
+        if unpriced > 0 {
+            tracing::warn!(
+                unpriced,
+                "Models without a cache price charge kept text in full"
+            );
+        }
         let accounts = match std::env::var("ZUSE_INFERENCE_ACCOUNTS") {
             Ok(value) => Some(
                 value
@@ -363,6 +405,7 @@ impl Inference {
         let request = AdmittedRequest {
             owner,
             id,
+            chat,
             model,
             plan,
             estimate,
@@ -472,11 +515,7 @@ impl Inference {
         stopped: &Stopped,
     ) -> Result<Option<Usage>, ApiError> {
         let AdmittedRequest {
-            owner,
-            id,
-            model,
-            plan,
-            ..
+            owner, id, model, ..
         } = request;
         let over_chat = upstream.over_chat;
         let gone = || ApiError::unavailable(CONSUMER_GONE);
@@ -539,7 +578,7 @@ impl Inference {
         let mut reply = over_chat.then(chat::Reply::default);
         loop {
             let chunk = tokio::select! { biased;
-                () = sender.closed() => return request.cut(&accounting, stopped).ok_or_else(gone).map(Some),
+                () = sender.closed() => return request.cut(&*ledger, &accounting, stopped).await.ok_or_else(gone).map(Some),
                 chunk = stream.next() => chunk,
             };
             let Some(chunk) = chunk else {
@@ -560,7 +599,11 @@ impl Inference {
                 match tokio::time::timeout(self.consumer_idle, sender.send(Ok(chunk))).await {
                     Ok(Ok(())) => {}
                     Ok(Err(_)) => {
-                        return request.cut(&accounting, stopped).ok_or_else(gone).map(Some);
+                        return request
+                            .cut(&*ledger, &accounting, stopped)
+                            .await
+                            .ok_or_else(gone)
+                            .map(Some);
                     }
                     Err(_) => {
                         forwarding_failed.store(true, Ordering::Release);
@@ -576,19 +619,7 @@ impl Inference {
             return Err(ApiError::unavailable("inference_stream_interrupted"));
         }
         // Return verified usage to settlement after the client stream closes.
-        Ok(accounting.usage.and_then(|(input_tokens, output_tokens)| {
-            // A plan request records its usage and charges nothing.
-            let cost = if *plan {
-                Ok(0)
-            } else {
-                model.cost(input_tokens, output_tokens)
-            };
-            cost.ok().map(|charge_micros| Usage {
-                input_tokens,
-                output_tokens,
-                charge_micros,
-            })
-        }))
+        Ok(accounting.usage.and_then(|tokens| request.usage(tokens)))
     }
 }
 

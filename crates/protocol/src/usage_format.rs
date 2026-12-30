@@ -50,6 +50,20 @@ pub fn share(value: f64) -> String {
     };
     format!("{value:.1}%")
 }
+/// What a credits model costs, as its card says it.
+pub fn model_price(input_micros_per_million: u64, output_micros_per_million: u64) -> String {
+    format!(
+        "{} in · {} out / 1M",
+        dollars(input_micros_per_million),
+        dollars(output_micros_per_million)
+    )
+}
+/// "$1.40", keeping sub-cent rates readable ("$0.075").
+fn dollars(micros: u64) -> String {
+    let digits = format!("{:06}", micros % 1_000_000);
+    let cents = digits.trim_end_matches('0');
+    format!("${}.{cents:0<2}", micros / 1_000_000)
+}
 pub fn money(value: Option<f64>) -> String {
     let Some(value) = value.filter(|value| value.is_finite()) else {
         return "N/A".into();
@@ -87,4 +101,19 @@ pub fn money(value: Option<f64>) -> String {
         grouped(std::str::from_utf8(&whole).unwrap()),
         cents
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prices_read_as_dollars_per_million_tokens() {
+        assert_eq!(model_price(100_000, 500_000), "$0.10 in · $0.50 out / 1M");
+        assert_eq!(
+            model_price(75_000, 15_000_000),
+            "$0.075 in · $15.00 out / 1M"
+        );
+        assert_eq!(model_price(1_400_000, 0), "$1.40 in · $0.00 out / 1M");
+    }
 }
