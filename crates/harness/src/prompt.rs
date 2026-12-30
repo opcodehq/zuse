@@ -309,7 +309,7 @@ fn trimmed(message: &Message, at: usize, trim: Trim) -> Cow<'_, Message> {
         message.to_mut().content = content.into();
     }
     if at < trim.thinking && message.role == Role::Assistant {
-        message = Cow::Owned(crate::broker::portable(message.into_owned()));
+        message = Cow::Owned(crate::broker::without_private(message.into_owned()));
     }
     message
 }
