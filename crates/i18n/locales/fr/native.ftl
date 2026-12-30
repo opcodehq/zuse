@@ -1681,7 +1681,11 @@ native-keep_awake_computers_plural =
 
 native-keep_awake_when = Garder éveillé
 
+native-keep_awake_when_detail = Pas de mise en veille pendant qu'une discussion travaille. Fermer le capot l'endort quand même.
+
 native-keep_awake_also_on_battery = Aussi sur batterie
+
+native-keep_awake_also_on_battery_detail = Reste éveillé même débranché. Use plus de batterie.
 
 native-keep_awake_can_sleep = Cet ordinateur peut se mettre en veille
 

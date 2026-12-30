@@ -1678,7 +1678,11 @@ native-keep_awake_computers_plural =
 
 native-keep_awake_when = スリープさせない
 
+native-keep_awake_when_detail = チャットの作業中はスリープしません。ふたを閉じるとスリープします。
+
 native-keep_awake_also_on_battery = バッテリー使用時も
+
+native-keep_awake_also_on_battery_detail = 電源がなくてもスリープしません。バッテリーの減りは早くなります。
 
 native-keep_awake_can_sleep = このコンピューターはスリープできます
 

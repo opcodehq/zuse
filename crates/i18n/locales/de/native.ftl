@@ -1681,7 +1681,11 @@ native-keep_awake_computers_plural =
 
 native-keep_awake_when = Wach halten
 
+native-keep_awake_when_detail = Kein Ruhezustand, während ein Chat arbeitet. Beim Schließen des Deckels schläft er trotzdem.
+
 native-keep_awake_also_on_battery = Auch im Akkubetrieb
+
+native-keep_awake_also_on_battery_detail = Bleibt auch ohne Netzteil wach. Braucht mehr Akku.
 
 native-keep_awake_can_sleep = Dieser Computer darf jetzt schlafen
 

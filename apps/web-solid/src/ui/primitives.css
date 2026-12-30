@@ -62,6 +62,11 @@
   padding: 6px 9px; border-radius: 7px; border: 1px solid var(--border-alpha); background: var(--overlay); color: var(--text-muted);
   font-size: var(--text-xs); line-height: 1.35; z-index: 70; max-width: 320px; box-shadow: var(--shadow);
 }
+.info-tip {
+  display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; margin: -6px 0; border: 0; border-radius: 7px;
+  background: transparent; color: var(--text-muted); cursor: help;
+}
+.info-tip:hover { color: var(--text); }
 /* Sidebar row hover card (features/sidebar/RowHover.tsx): the full title, then one muted line per detail. */
 .tooltip-rich { max-width: 280px; padding: 8px 10px; overflow-wrap: anywhere; }
 .row-hover { position: fixed; width: max-content; max-height: calc(100vh - 16px); overflow-y: auto; }

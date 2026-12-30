@@ -87,6 +87,10 @@ try {
     await page.waitFor(`document.querySelector(".sb-awake-chats")?.innerText.includes("Refactor the importer")`);
     assert.equal(await page.eval(SWITCHES), "true,false");
     await shot(page, "card");
+    // Asking what a switch does explains it and leaves it alone.
+    await page.press('.sb-awake [aria-label^="Also on battery: "]');
+    await page.waitFor(`document.querySelector(".tooltip")?.innerText.startsWith("Stays awake unplugged too")`);
+    assert.equal(await page.eval(SWITCHES), "true,false");
     await page.press(".sb-awake-chat");
     await page.waitFor(`window.__zuse.view.route.kind === "chat" && window.__zuse.view.selectedChatId === "awake-chat"`);
     await page.waitFor(`!document.querySelector(".sb-awake")`);

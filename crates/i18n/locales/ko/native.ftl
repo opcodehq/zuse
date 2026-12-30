@@ -1678,7 +1678,11 @@ native-keep_awake_computers_plural =
 
 native-keep_awake_when = 절전 방지
 
+native-keep_awake_when_detail = 채팅이 작업하는 동안 절전 모드로 전환되지 않습니다. 덮개를 닫으면 절전 모드로 전환됩니다.
+
 native-keep_awake_also_on_battery = 배터리 사용 중에도
+
+native-keep_awake_also_on_battery_detail = 전원이 없어도 절전 모드로 전환되지 않습니다. 배터리를 더 씁니다.
 
 native-keep_awake_can_sleep = 이제 이 컴퓨터가 절전 모드로 전환될 수 있음
 

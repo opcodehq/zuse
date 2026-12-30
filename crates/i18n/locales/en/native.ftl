@@ -1351,8 +1351,14 @@ native-keep_awake_computers_plural =
 # Context: Card of the cup in the sidebar: a switch. On keeps the computer awake while chats work, off never does.
 native-keep_awake_when = Keep awake
 
+# Context: Card of the cup in the sidebar: what "Keep awake" does, behind a small info icon beside it. It is about the computer the card shows.
+native-keep_awake_when_detail = Won't sleep while a chat works. Closing the lid still puts it to sleep.
+
 # Context: Card of the cup in the sidebar: a switch under "Keep awake". On keeps the computer awake on battery too, off only while it is plugged in.
 native-keep_awake_also_on_battery = Also on battery
+
+# Context: Card of the cup in the sidebar: what "Also on battery" does, behind a small info icon beside it.
+native-keep_awake_also_on_battery_detail = Stays awake unplugged too. Uses more battery.
 
 # Context: Title of the card of the cup in the sidebar when this computer is no longer kept awake.
 native-keep_awake_can_sleep = This computer can sleep now

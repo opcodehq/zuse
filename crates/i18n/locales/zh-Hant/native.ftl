@@ -1678,7 +1678,11 @@ native-keep_awake_computers_plural =
 
 native-keep_awake_when = 保持喚醒
 
+native-keep_awake_when_detail = 聊天工作時不會睡眠。闔上螢幕仍會睡眠。
+
 native-keep_awake_also_on_battery = 使用電池時也保持
+
+native-keep_awake_also_on_battery_detail = 未接上電源時也不睡眠，更耗電。
 
 native-keep_awake_can_sleep = 這台電腦現在可以睡眠
 

@@ -267,9 +267,10 @@
 /* At the card's foot, which does not move when the chats above go. */
 .sb-awake-setting { padding: 4px; border-top: 1px solid var(--hairline); }
 .sb-awake-setting label {
-  display: flex; align-items: center; justify-content: space-between; gap: 12px; height: 32px; padding: 0 8px;
+  display: flex; align-items: center; height: 32px; padding: 0 8px;
   border-radius: var(--radius-popup-item); cursor: pointer;
 }
+.sb-awake-setting .toggle { margin-left: auto; }
 .sb-awake-setting label:hover { background: var(--hover); }
 .sb-awake-setting label[data-disabled] { background: none; color: var(--text-muted); cursor: default; }
 

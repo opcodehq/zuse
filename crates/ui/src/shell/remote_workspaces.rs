@@ -1119,7 +1119,7 @@ impl Shell {
     }
 
     #[cfg(feature = "appshots-fixture")]
-    pub fn fixture_connected_sidebar(&mut self, cx: &mut Context<Self>) {
+    pub fn fixture_connected_sidebar(&mut self, device: &str, name: &str, cx: &mut Context<Self>) {
         let (spaces, chats, devices) = {
             let state = self.state.read(cx);
             (
@@ -1132,7 +1132,7 @@ impl Shell {
             let mut state = AppState::new();
             state.connection = ConnectionStatus::Ready;
             state.workspace_scope = Some(WorkspaceScope::Local);
-            state.local_device_id = Some("remote".into());
+            state.local_device_id = Some(device.into());
             state.spaces = spaces;
             state.chats = chats;
             state.devices = devices;
@@ -1141,8 +1141,8 @@ impl Shell {
             state
         });
         let remote = RemoteComputer::new(
-            "fixture-remote".into(),
-            "Build server".into(),
+            format!("fixture-{device}"),
+            name.into(),
             Recipe::Unsaved,
             state,
             cx,

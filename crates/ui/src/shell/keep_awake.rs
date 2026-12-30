@@ -1,9 +1,11 @@
 //! The quiet mark in the sidebar while Zuse keeps a computer awake. Its card
 //! lists the chats it is for and has the setting.
 use super::*;
+use crate::edge_fade::edge_faded;
 use crate::settings::keep_awake::Computer;
 use crate::settings::plugins::catalog_ui::{activate, segmented_tabs};
 use zuse_protocol::keep_awake::KeepAwakeWhen;
+use zuse_viewport::cloud_settings::kit::info_glyph;
 use zuse_viewport::privacy::with_dots;
 
 const CARD_WIDTH: f32 = 312.0;
@@ -17,6 +19,7 @@ pub(super) struct KeepAwakeMenu {
     /// The one whose chats and setting it shows.
     shown: String,
     scroll: gpui::ScrollHandle,
+    switch_scroll: gpui::ScrollHandle,
 }
 
 /// Whether `computer` is awake, in words.
@@ -151,6 +154,7 @@ impl Shell {
                         computers: keys.clone(),
                         shown: keys[0].clone(),
                         scroll: Default::default(),
+                        switch_scroll: Default::default(),
                     });
                 }
                 cx.notify();
@@ -219,7 +223,13 @@ impl Shell {
                 .role(gpui::Role::Dialog)
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_keep_awake_menu(cx)))
                 .when(computers.len() > 1, |card| {
-                    card.child(self.keep_awake_computer_switch(computers, selected, theme, cx))
+                    card.child(self.keep_awake_computer_switch(
+                        computers,
+                        selected,
+                        &menu.switch_scroll,
+                        theme,
+                        cx,
+                    ))
                 })
                 .child(
                     div()
@@ -260,6 +270,7 @@ impl Shell {
         &self,
         computers: &[Computer],
         selected: usize,
+        scroll: &gpui::ScrollHandle,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -285,38 +296,48 @@ impl Shell {
             .px(px(8.0))
             .pt(px(8.0))
             .child(
-                segmented_tabs(
-                    theme,
-                    "keep-awake-computer",
-                    &tabs,
-                    selected,
-                    |index, tab| {
-                        let (shell, key) = (shell.clone(), computers[index].key.clone());
-                        let tab = tab
-                            .flex_1()
-                            .justify_center()
-                            .whitespace_nowrap()
-                            .when(dark && index == selected, |tab| {
-                                tab.bg(crate::theme::card_selected_bg())
-                            });
-                        activate(tab, move |_, cx| {
-                            shell
-                                .update(cx, |shell, cx| {
-                                    if let Some(menu) = shell.keep_awake_menu.open_mut() {
-                                        menu.shown = key.clone();
-                                        menu.scroll = Default::default();
-                                        cx.notify();
-                                    }
-                                })
-                                .ok();
-                        })
-                    },
+                edge_faded(
+                    20.0,
+                    false,
+                    false,
+                    segmented_tabs(
+                        theme,
+                        "keep-awake-computer",
+                        &tabs,
+                        selected,
+                        |index, tab| {
+                            let (shell, key) = (shell.clone(), computers[index].key.clone());
+                            let tab = tab
+                                .flex_1()
+                                .justify_center()
+                                .whitespace_nowrap()
+                                .when(dark && index == selected, |tab| {
+                                    tab.bg(crate::theme::card_selected_bg())
+                                });
+                            activate(tab, move |_, cx| {
+                                shell
+                                    .update(cx, |shell, cx| {
+                                        if let Some(menu) = shell.keep_awake_menu.open_mut() {
+                                            menu.shown = key.clone();
+                                            menu.scroll = Default::default();
+                                            menu.switch_scroll.scroll_to_item(index);
+                                            cx.notify();
+                                        }
+                                    })
+                                    .ok();
+                            })
+                        },
+                    )
+                    .bg(track)
+                    .id("keep-awake-computers")
+                    .role(gpui::Role::TabList)
+                    .aria_label("Computers")
+                    .overflow_x_scroll()
+                    .track_scroll(scroll),
                 )
-                .bg(track)
-                .id("keep-awake-computers")
-                .role(gpui::Role::TabList)
-                .aria_label("Computers")
-                .overflow_x_scroll(),
+                .fade_left(true)
+                .fade_right(true)
+                .fade_scroll_x(scroll),
             )
             .into_any_element()
     }
@@ -419,6 +440,7 @@ impl Shell {
         let switches = [
             (
                 tr(cx, msg::native::keep_awake_when),
+                tr(cx, msg::native::keep_awake_when_detail),
                 on,
                 true,
                 if on {
@@ -429,6 +451,7 @@ impl Shell {
             ),
             (
                 tr(cx, msg::native::keep_awake_also_on_battery),
+                tr(cx, msg::native::keep_awake_also_on_battery_detail),
                 on_battery,
                 on,
                 if on_battery {
@@ -446,13 +469,22 @@ impl Shell {
             .flex()
             .flex_col()
             .children(switches.into_iter().enumerate().map(
-                |(index, (label, on, enabled, next))| {
+                |(index, (label, detail, on, enabled, next))| {
                     // One key per computer, so a switch doesn't slide when
                     // the card turns to another.
                     let id =
                         SharedString::from(format!("keep-awake-switch-{index}-{}", computer.key));
                     let label = SharedString::from(label);
                     let state = computer.state.clone();
+                    let strength = if enabled { 1.0 } else { 0.4 };
+                    let hint =
+                        info_glyph(label.clone(), detail.clone(), theme.text_muted.opacity(0.7));
+                    // Away from the other switch.
+                    let hint = if index == 0 {
+                        hint.tip_above(detail)
+                    } else {
+                        hint.tip(detail)
+                    };
                     let row = popover::menu_row(theme, false, id.clone())
                         .id(id.clone())
                         .h(px(30.0))
@@ -464,8 +496,29 @@ impl Shell {
                         } else {
                             gpui::Toggled::False
                         })
-                        .child(div().flex_1().min_w_0().truncate().child(label))
-                        .child(crate::settings::widgets::toggle_switch(theme, on, id));
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .items_center()
+                                .gap(px(2.0))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .opacity(strength)
+                                        .child(label.clone()),
+                                )
+                                // Asking what a switch does must not flip it.
+                                .child(hint.on_click(|_, _, cx| cx.stop_propagation())),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .opacity(strength)
+                                .child(crate::settings::widgets::toggle_switch(theme, on, id)),
+                        );
                     if enabled {
                         row.tab_index(0)
                             .focus_visible(|s| s.bg(crate::theme::card_selected_bg()))
@@ -473,9 +526,7 @@ impl Shell {
                                 this.choose_keep_awake(&state, next, cx)
                             }))
                     } else {
-                        row.bg(crate::theme::wash(0.0))
-                            .cursor_default()
-                            .opacity(0.4)
+                        row.bg(crate::theme::wash(0.0)).cursor_default()
                     }
                 },
             ))
@@ -505,16 +556,16 @@ impl Shell {
         .detach();
     }
 
-    /// Every computer of a native fixture says this. Each chat has worked twice
-    /// as long as the next.
+    /// What each computer of a native fixture says, this one first. Each chat
+    /// has worked twice as long as the next.
     #[cfg(feature = "project-palette-fixture")]
     pub fn fixture_keep_awake(
         &mut self,
-        status: zuse_protocol::keep_awake::KeepAwakeStatus,
+        statuses: Vec<zuse_protocol::keep_awake::KeepAwakeStatus>,
         cx: &mut Context<Self>,
     ) {
         let now = Utc::now();
-        for computer in self.computers.iter() {
+        for (computer, status) in self.computers.iter().zip(statuses) {
             computer.client.update(cx, |state, cx| {
                 for (ix, id) in status.chats.iter().rev().enumerate() {
                     let since = now - chrono::Duration::minutes(4 << ix);
@@ -528,7 +579,7 @@ impl Shell {
                         .unwrap(),
                     );
                 }
-                state.apply_keep_awake(status.clone());
+                state.apply_keep_awake(status);
                 cx.notify();
             });
         }

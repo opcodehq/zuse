@@ -6,7 +6,7 @@ import { t } from "@/features/settings/i18n";
 import { chooseKeepAwake, keepAwake, keepAwakeNow, type KeepAwakeWhen, keptAwakeFor } from "@/features/settings/keepAwake";
 import { HotCoffee } from "@/ui/HotCoffee";
 import { Icon } from "@/ui/Icon";
-import { toast, Toggle } from "@/ui/primitives";
+import { InfoTip, toast, Toggle } from "@/ui/primitives";
 import { Popover } from "@kobalte/core/popover";
 import { createSignal, For, Show } from "solid-js";
 import { selectChat } from "./actions";
@@ -54,13 +54,24 @@ function Cup() {
               </div>
             </Show>
             <div class="sb-awake-setting">
-              <label>
+              <label for="keep-awake-when">
                 <span>{t("native-keep_awake_when", "Keep awake")}</span>
-                <Toggle label={t("native-keep_awake_when", "Keep awake")} checked={when() !== "never"} onChange={(on) => choose(on ? "pluggedIn" : "never")} />
+                <InfoTip
+                  label={t("native-keep_awake_when", "Keep awake")}
+                  text={t("native-keep_awake_when_detail", "Won't sleep while a chat works. Closing the lid still puts it to sleep.")}
+                  placement="top"
+                />
+                <Toggle id="keep-awake-when" label={t("native-keep_awake_when", "Keep awake")} checked={when() !== "never"} onChange={(on) => choose(on ? "pluggedIn" : "never")} />
               </label>
-              <label data-disabled={when() === "never" ? "true" : undefined}>
+              <label for="keep-awake-on-battery" data-disabled={when() === "never" ? "true" : undefined}>
                 <span>{t("native-keep_awake_also_on_battery", "Also on battery")}</span>
+                <InfoTip
+                  label={t("native-keep_awake_also_on_battery", "Also on battery")}
+                  text={t("native-keep_awake_also_on_battery_detail", "Stays awake unplugged too. Uses more battery.")}
+                  placement="bottom"
+                />
                 <Toggle
+                  id="keep-awake-on-battery"
                   label={t("native-keep_awake_also_on_battery", "Also on battery")}
                   checked={when() === "always"}
                   disabled={when() === "never"}

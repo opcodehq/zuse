@@ -38,8 +38,7 @@ fn steam(x: f32, y: f32, t: f32) -> (f32, f32) {
     (density.min(1.0), 0.2 + 0.7 * rise)
 }
 
-/// The cup and its steam as a `size` icon. Only the steam repaints, from its
-/// own cached view.
+/// The cup and its steam as a `size` icon.
 pub fn hot_coffee(key: impl Into<SharedString>, size: f32, tint: Hsla) -> impl IntoElement {
     div()
         .relative()
@@ -87,7 +86,10 @@ impl RenderOnce for Steam {
                 (view.clone(), view)
             })
         });
-        view.cached(gpui::StyleRefinement::default().size_full())
+        // Not `cached`: in a popover, which gpui draws after the view that owns
+        // it, a cached view can reuse what it drew in a frame that is gone and
+        // panic.
+        view
     }
 }
 
