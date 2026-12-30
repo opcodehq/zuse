@@ -84,11 +84,10 @@ pub(super) fn file(path: &str) -> Option<InternFile> {
         .into_iter()
         .find(|g| g.path == path)
         .map(|g| InternFile {
-            item_id: None,
             path: g.path.to_owned(),
             version: 0,
             content: g.body,
-            deleted: false,
+            ..Default::default()
         })
 }
 

@@ -109,6 +109,11 @@ export type InternFile = {
  */
 itemId?: string, path: string, version: number, content: string,
 /**
+ * When this version was written, in milliseconds. Versions saved before
+ * the engine kept dates have none.
+ */
+updatedAt?: number,
+/**
  * This version deleted the file. Only file histories list deletions;
  * restoring an earlier version brings the file back.
  */

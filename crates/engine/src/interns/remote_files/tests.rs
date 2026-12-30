@@ -302,7 +302,7 @@ impl RemoteFiles for MemoryDrive {
                 .get(version as usize - 1)
                 .context("no such version")?
                 .clone(),
-            deleted: false,
+            ..Default::default()
         })
     }
     fn history(&self, intern: &str, path: &str) -> Result<Vec<u32>> {

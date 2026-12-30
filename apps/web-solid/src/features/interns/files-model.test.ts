@@ -5,7 +5,7 @@ import type { InternFile } from "@/core/intern-types";
 
 const file = (path: string, version = 1, deleted = false): InternFile => ({ path, version, content: path, ...(deleted ? { deleted } : {}) });
 
-describe("Intern file tree", () => {
+describe("Intern files", () => {
   test("move and delete keep the reviewed identities across refreshes", () => {
     const files = [{ ...file("a/doc"), itemId: "file" }];
     const ids = { a: "root", "a/b": "child", "a/b/c": "empty", ab: "sibling" };

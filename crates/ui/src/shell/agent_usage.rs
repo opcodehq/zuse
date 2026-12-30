@@ -242,6 +242,12 @@ impl Shell {
         let display = report
             .as_ref()
             .map(|report| amount(Some(report.summary.cost_usd.unwrap_or(0.))));
+        // The Intern's button sits over the top of its panel.
+        let top = if scope == "intern" {
+            self.intern_top_theme(theme, cx)
+        } else {
+            theme.clone()
+        };
         let mut button = div()
             .id(SharedString::from(format!("agent-usage-{scope}")))
             .role(gpui::Role::Button)
@@ -256,12 +262,12 @@ impl Shell {
             .text_size(px(12.))
             .font_features(crate::typography::tabular())
             .text_color(if display.is_some() {
-                theme.text
+                top.text
             } else {
-                theme.text_muted
+                top.text_muted
             })
-            .when(open, |div| div.bg(theme.ink(0.08)))
-            .hover(|div| div.bg(theme.ink(0.08)))
+            .when(open, |div| div.bg(top.element_hover))
+            .hover(|div| div.bg(top.element_hover))
             .cursor_pointer()
             .child(SensitiveText::new(display.unwrap_or_else(|| "$—".into())))
             .on_mouse_down(

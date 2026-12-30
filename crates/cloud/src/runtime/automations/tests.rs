@@ -896,11 +896,10 @@ async fn computer_publishes_intern_copies_that_people_read_while_it_sleeps() {
         threads: Default::default(),
         intern,
         files: vec![InternFile {
-            item_id: None,
             path: "NOTES.md".into(),
             version: 2,
             content: notes.into(),
-            deleted: false,
+            ..Default::default()
         }],
         events: vec![],
     };
@@ -998,11 +997,10 @@ async fn computer_publishes_intern_copies_that_people_read_while_it_sleeps() {
             item.intern.id = format!("large-{n}");
             item.files = (0..40)
                 .map(|file| InternFile {
-                    item_id: None,
                     path: format!("file-{file}.md"),
                     version: 1,
                     content: "x".repeat(zuse_protocol::interns::SNAPSHOT_FILE_BYTES),
-                    deleted: false,
+                    ..Default::default()
                 })
                 .collect();
             item
@@ -1028,11 +1026,10 @@ async fn computer_publishes_intern_copies_that_people_read_while_it_sleeps() {
             item.intern.id = format!("empty-{n}");
             item.files = (0..5000)
                 .map(|file| InternFile {
-                    item_id: None,
                     path: format!("{}-{file}.md", "f".repeat(230)),
                     version: 1,
                     content: String::new(),
-                    deleted: false,
+                    ..Default::default()
                 })
                 .collect();
             item

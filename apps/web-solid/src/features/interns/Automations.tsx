@@ -7,6 +7,7 @@ import type { Intern } from "@/core/intern-types";
 import { Button, toast, Toggle, Tooltip } from "@/ui/primitives";
 import { createEffect, createSignal, createStore, For, reconcile, Show } from "solid-js";
 import { inCloudComputer } from "./cloud";
+import { Heading } from "./panel-parts";
 import { checkIn, describeTriggers, friendlyError, hasCheckIns, inOrder, lastRun, shortTriggers, type InternAutomation } from "./automations-model";
 
 const REFRESH = 15_000;
@@ -65,10 +66,10 @@ export function Automations(props: { intern: Intern }) {
 
   return (
     <section class="zp-auto" aria-label="Automations">
-      <h3>Automations</h3>
-      <Show when={list.rows} fallback={<p class="zp-auto-note">{list.error ?? "Loading…"}</p>}>
+      <Heading title="Automations" />
+      <Show when={list.rows} fallback={<p class="zp-hint">{list.error ?? "Loading…"}</p>}>
         {rows => (
-          <>
+          <div class="zp-box">
             <Show when={!hasCheckIns(rows())}>
               <div class="zp-auto-line">
                 <Tooltip content="Looks at Slack and open issues twice a day. Skips when nothing is new."><span class="zp-auto-name">Check-ins</span></Tooltip>
@@ -107,7 +108,7 @@ export function Automations(props: { intern: Intern }) {
                 );
               }}
             </For>
-          </>
+          </div>
         )}
       </Show>
     </section>

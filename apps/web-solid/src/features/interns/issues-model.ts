@@ -1,12 +1,12 @@
 // What the Intern Overview lists in each section. A port of the Overview split in crates/viewport/src/intern_issues.rs.
-import type { IssuePriority, IssueStatus, Intern, InternDecision, InternIssue } from "@/core/intern-types";
+import type { IssuePriority, IssueStatus, InternDecision, InternIssue } from "@/core/intern-types";
 import { ISSUE_STATUS_ORDER } from "@/ui/issue-status";
 import type { ThreadMark } from "./thread-model";
 
 const PRIORITIES: IssuePriority[] = ["urgent", "high", "normal", "low"];
 const CLOSED = new Set(["done", "canceled"]);
 
-/** Open issues in board order, then by priority. Needs-you issues have their own section, so they are left out. */
+/** Open issues in board order, then by priority. What needs you has its own tile, so it is left out. */
 export function overviewIssues(issues: readonly InternIssue[]): InternIssue[] {
   return issues
     .filter(issue => !CLOSED.has(issue.details.status) && issue.details.status !== "needsYou")
@@ -15,25 +15,29 @@ export function overviewIssues(issues: readonly InternIssue[]): InternIssue[] {
       || PRIORITIES.indexOf(a.details.priority) - PRIORITIES.indexOf(b.details.priority));
 }
 
-export type NeedsYouRow = { kind: "issue"; issue: InternIssue } | { kind: "decision"; decision: InternDecision };
-
-/** What waits on the user: every Needs you issue, most urgent first, then each decision with no answer. Empty hides the section. */
-export function overviewNeedsYou(intern: Pick<Intern, "issues" | "decisions">): NeedsYouRow[] {
-  const issues = intern.issues
-    .filter(issue => issue.details.status === "needsYou")
-    .sort((a, b) => PRIORITIES.indexOf(a.details.priority) - PRIORITIES.indexOf(b.details.priority))
-    .map(issue => ({ kind: "issue", issue }) as const);
-  const decisions = intern.decisions.filter(d => d.answer === null).map(decision => ({ kind: "decision", decision }) as const);
-  return [...issues, ...decisions];
-}
-
 const LIVE: ReadonlySet<ThreadMark> = new Set(["working", "needsYou", "queued", "failed"]);
 /** The Overview's Threads section lists only live threads; finished and not-started ones stay in the Threads tab. */
 export const overviewThreadShown = (mark: ThreadMark) => LIVE.has(mark);
 
-/** Folded Overview sections, by title. Returns the next set: toggling one leaves the others alone. */
+/** Folded groups, by name. Returns the next set: toggling one leaves the others alone. */
 export function toggleSection(folded: readonly string[], title: string): string[] {
   return folded.includes(title) ? folded.filter(t => t !== title) : [...folded, title];
+}
+
+/** How much of the work is done. Canceled work doesn't count; `live` is what is under way. */
+export function progressOf(issues: readonly InternIssue[]): { done: number; live: number; total: number } {
+  const count = (...statuses: IssueStatus[]) => issues.filter(i => statuses.includes(i.details.status)).length;
+  return { done: count("done"), live: count("inProgress", "inReview"), total: issues.length - count("canceled") };
+}
+
+export type Segment = "done" | "live" | "rest";
+/** The progress bar's blocks: one per task, or scaled to `max` blocks when there are more. A started share never rounds away, and only finished work fills the bar. */
+export function segments({ done, live, total }: { done: number; live: number; total: number }, max = 12): Segment[] {
+  const size = Math.min(total, max);
+  const share = (n: number) => (total <= max ? n : n === 0 ? 0 : Math.min(n === total ? size : size - 1, Math.max(1, Math.round((n * size) / total))));
+  const filled = share(done);
+  const active = Math.min(share(live), size - filled);
+  return Array.from({ length: size }, (_, i) => (i < filled ? "done" : i < filled + active ? "live" : "rest"));
 }
 
 /** "now", "5m", "3h", "2d", "1w": a row's age column. */
@@ -46,15 +50,16 @@ export function shortAge(millis: number, now = Date.now()): string {
 export const issueMatches = (issue: InternIssue, query: string) =>
   `zap-${issue.number} ${issue.details.title} ${issue.details.description} ${issue.details.labels.join(" ")}`.toLowerCase().includes(query.trim().toLowerCase());
 
-export interface WorkGroup { status: IssueStatus; issues: InternIssue[] }
-/** The Work tab's groups in board order. `whole` keeps Done and Canceled listed while they are empty. */
-export function workGroups(issues: readonly InternIssue[], whole: boolean): WorkGroup[] {
+export interface WorkGroup { status: IssueStatus; issues: InternIssue[]; decisions: InternDecision[] }
+/** The Work tab's groups in board order, with unanswered decisions under Needs you. `whole` keeps Done and Canceled listed while they are empty. */
+export function workGroups(issues: readonly InternIssue[], decisions: readonly InternDecision[], whole: boolean): WorkGroup[] {
   return ISSUE_STATUS_ORDER
     .map(status => ({
       status,
       issues: issues.filter(issue => issue.details.status === status).sort((a, b) => PRIORITIES.indexOf(a.details.priority) - PRIORITIES.indexOf(b.details.priority)),
+      decisions: status === "needsYou" ? decisions.filter(d => d.answer === null) : [],
     }))
-    .filter(group => group.issues.length || (whole && CLOSED.has(group.status)));
+    .filter(group => group.issues.length || group.decisions.length || (whole && CLOSED.has(group.status)));
 }
 
 /** "#12" for a pull request's address. */

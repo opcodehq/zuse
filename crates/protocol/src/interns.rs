@@ -747,6 +747,11 @@ pub struct InternFile {
     pub path: String,
     pub version: u32,
     pub content: String,
+    /// When this version was written, in milliseconds. Versions saved before
+    /// the engine kept dates have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(type = "number", optional)]
+    pub updated_at: Option<i64>,
     /// This version deleted the file. Only file histories list deletions;
     /// restoring an earlier version brings the file back.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

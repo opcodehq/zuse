@@ -1,24 +1,64 @@
-//! An Intern's Drive: who it is and what it keeps, then the files it was given.
-//! Files open as pages of the panel, and History lists their versions.
+//! An Intern's Drive: who it is and what it keeps, the files saved last, and
+//! folders to open. The browser's is `features/interns/Drive.tsx`.
+use super::super::intern_forms::file_action;
 use super::*;
 use zuse_protocol::presentation::intern_files::{
-    ABOUT_FILES, document_preview, files_under, reserved_about, reserved_role,
+    FolderEntry, age_group, document_body, document_preview, document_title, file_name,
+    folder_page, latest, nearest_folder, parent, recent_files, reserved_about, reserved_role,
+    search_files,
 };
+use zuse_viewport::input::TextInput;
+use zuse_viewport::intern_issues::short_time;
 
-fn drive_rows(
-    files: &[InternFile],
-    folders: &[String],
-    open: &std::collections::BTreeSet<String>,
-) -> Vec<zuse_protocol::presentation::intern_files::FileRow> {
-    let mut rows = zuse_protocol::presentation::intern_files::tree_rows(files, folders, open);
-    rows.retain(|row| !row.reserved);
-    rows
+/// The documents that say what the Intern does and knows, then the ones it
+/// needs less often. Its identity comes before both.
+const IDENTITY: &str = "SOUL.md";
+const MAIN: [&str; 4] = ["INSTRUCTIONS.md", "MEMORY.md", "NOTES.md", "AGENTS.md"];
+const MORE: [&str; 3] = ["USER.md", "DIGEST.md", "WORKERS.md"];
+const RECENT: usize = 4;
+/// Files listed at a time.
+const PAGE: usize = 50;
+
+/// Where each Intern's Drive is, kept while the panel shows other pages.
+#[derive(Default)]
+pub(super) struct Drive {
+    /// The open folder by Intern. None is the front of Drive.
+    places: std::collections::HashMap<String, String>,
+    search: Option<Entity<TextInput>>,
+    /// Pages of files shown beyond the first.
+    more: usize,
+    /// The `…` menu of the open folder or file.
+    menu: popover::Popup<()>,
 }
 
-/// A Drive row's height, and how far each folder sets its contents in: a file
-/// starts under its folder's name.
-const ROW_HEIGHT: f32 = 30.0;
-const ROW_INDENT: f32 = 22.0;
+/// Where Drive goes once a command is done: the folder it put something in,
+/// and a file's old and new path.
+pub(in crate::shell) struct DriveStep {
+    folder: String,
+    moved: Option<(String, String)>,
+}
+
+impl DriveStep {
+    pub(in crate::shell) fn after(action: &InternAction) -> Option<Self> {
+        let (folder, moved) = match action {
+            InternAction::WriteFile {
+                path,
+                expected_version: 0,
+                ..
+            } => (parent(path), None),
+            InternAction::CreateFolder { path } => (path.as_str(), None),
+            InternAction::MoveFolder { to, .. } => (to.as_str(), None),
+            InternAction::MoveFile { path, to, .. } => {
+                (parent(to), Some((path.clone(), to.clone())))
+            }
+            _ => return None,
+        };
+        Some(Self {
+            folder: folder.to_owned(),
+            moved,
+        })
+    }
+}
 
 /// The newest version of `path`; history listings carry several.
 fn latest_file<'a>(files: &'a [InternFile], path: &str) -> Option<&'a InternFile> {
@@ -28,27 +68,68 @@ fn latest_file<'a>(files: &'a [InternFile], path: &str) -> Option<&'a InternFile
         .max_by_key(|f| f.version)
 }
 
+fn grid(columns: u16) -> gpui::Div {
+    div().grid().grid_cols(columns).gap(px(parts::GAP))
+}
+
+fn tile_label(text: &'static str) -> gpui::Div {
+    div()
+        .text_size(crate::typography::ui_rems(12.0))
+        .line_height(crate::typography::ui_rems(16.0))
+        .text_color(parts::quiet())
+        .child(text)
+}
+
 impl Shell {
-    /// The folder new files and folders go in: the selected folder, or the
-    /// selected file's folder, as a path prefix.
-    fn intern_tree_prefix(&self) -> String {
-        let Some(selected) = &self.intern_ui.tree_selected else {
-            return String::new();
+    pub(in crate::shell) fn follow_in_drive(
+        &mut self,
+        intern: &str,
+        step: DriveStep,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_drive_folder(intern.to_owned(), step.folder, cx);
+        let Some((from, to)) = step.moved else {
+            return;
         };
-        let folder = match selected.split_once(':') {
-            Some(("d", path)) => path,
-            Some((_, path)) => path.rsplit_once('/').map_or("", |(parent, _)| parent),
-            None => "",
-        };
-        if folder.is_empty() {
-            String::new()
-        } else {
-            format!("{folder}/")
+        let page = InternPage::File(from);
+        let tabs = &self.intern_ui.tabs;
+        if self.intern_ui.tabs_intern.as_deref() != Some(intern)
+            || !tabs.open_tabs().contains(&page)
+        {
+            return;
+        }
+        let active = tabs.is_active(&page);
+        self.close_intern_page(&page, cx);
+        if active {
+            self.show_intern_page(InternPage::File(to), cx);
         }
     }
 
-    /// Drive: what the Intern is and keeps, each with its first words, then the
-    /// files and folders as a tree. Folders toggle, files open in their own tab.
+    pub(super) fn open_drive_folder(
+        &mut self,
+        intern: String,
+        folder: String,
+        cx: &mut Context<Self>,
+    ) {
+        let drive = &mut self.intern_ui.drive;
+        drive.places.insert(intern, folder);
+        drive.search = None;
+        drive.more = 0;
+        cx.notify();
+    }
+
+    /// What a file is called in the panel: its role, else its own title.
+    pub(super) fn intern_file_label(&self, path: &str) -> String {
+        match (
+            reserved_role(path),
+            latest_file(&self.intern_ui.files, path),
+        ) {
+            (Some(role), _) => role.to_owned(),
+            (None, Some(file)) => document_title(file),
+            (None, None) => file_name(path).to_owned(),
+        }
+    }
+
     pub(super) fn intern_drive(
         &mut self,
         intern: &Intern,
@@ -56,348 +137,773 @@ impl Shell {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        use zuse_protocol::presentation::intern_files::initially_open;
-        let loaded = self.intern_ui.files_intern.as_deref() == Some(intern.id.as_str());
-        if loaded && self.intern_ui.tree_intern.as_deref() != Some(intern.id.as_str()) {
-            self.intern_ui.tree_intern = Some(intern.id.clone());
-            self.intern_ui.tree_open = initially_open(files, &intern.folders);
-            self.intern_ui.tree_selected = None;
+        if let Some(search) = self.intern_ui.drive.search.clone() {
+            return self.drive_search(&search, files, theme, cx);
         }
-        self.intern_ui.tree_folders = intern.folders.clone();
-        let focus = self
+        let at = self
             .intern_ui
-            .tree_focus
-            .get_or_insert_with(|| cx.focus_handle().tab_stop(true))
-            .clone();
-        let rows = drive_rows(files, &intern.folders, &self.intern_ui.tree_open);
-        let name = match intern.config.name.trim() {
-            "" => "this Intern",
-            name => name,
+            .drive
+            .places
+            .get(&intern.id)
+            .map(|at| nearest_folder(files, &intern.folders, at))
+            .unwrap_or_default();
+        if at.is_empty() {
+            self.drive_front(intern, files, theme, cx)
+        } else {
+            self.drive_folder(intern, &at, files, theme, cx)
+        }
+    }
+
+    /// The front of Drive: the Intern's own documents by what they say, the
+    /// files saved last, then every folder.
+    fn drive_front(
+        &mut self,
+        intern: &Intern,
+        files: &[InternFile],
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let loaded = self.intern_ui.files_intern.as_deref() == Some(intern.id.as_str());
+        let page = folder_page(files, &intern.folders, "");
+        let mut recent = recent_files(files);
+        recent.truncate(RECENT);
+        let loose: Vec<_> = page
+            .files
+            .iter()
+            .copied()
+            .filter(|f| !recent.iter().any(|r| r.path == f.path))
+            .collect();
+        let title = if recent.iter().any(|f| f.updated_at.is_some()) {
+            "Recent files"
+        } else {
+            "Files"
         };
-        let mut about = div()
+        let mut view = div()
             .flex()
             .flex_col()
-            .child(section(format!("About {name}"), theme));
-        for path in ABOUT_FILES {
-            about = about.child(self.intern_about_row(path, files, theme, cx));
-        }
-        let mut tree = div().flex().flex_col().child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(section("Files", theme))
-                .child(self.intern_new_buttons(intern, theme, cx)),
-        );
+            .gap(px(8.0))
+            .child(self.drive_identity(intern, files, cx))
+            .child(grid(2).children(MAIN.map(|path| self.drive_document(path, true, files, cx))))
+            .child(grid(3).children(MORE.map(|path| self.drive_document(path, false, files, cx))))
+            .child(
+                parts::heading(title)
+                    .mt(px(12.0))
+                    .child(self.drive_tools(intern, "", cx)),
+            );
         if !loaded && files.is_empty() {
-            tree = tree.child(muted("Loading files…", theme));
-        } else if rows.is_empty() {
-            tree = tree.child(muted(
-                format!("Files you or {name} save show up here."),
-                theme,
-            ));
+            return view.child(parts::hint("Loading files…")).into_any_element();
         }
-        tree = tree.child(
-            div()
-                .id("intern-files-tree")
-                .role(gpui::Role::Tree)
-                .aria_label("Intern files")
-                .track_focus(&focus)
-                .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-                    this.intern_tree_key(event, cx)
-                }))
-                .mx(px(-8.0))
-                .flex()
-                .flex_col()
-                .children(
-                    rows.iter()
-                        .map(|row| self.intern_file_row(intern, row, files, theme, cx)),
-                ),
-        );
+        if recent.is_empty() {
+            view = view.child(parts::hint(format!(
+                "Files you or {} save show up here.",
+                intern.config.name
+            )));
+        } else {
+            view = view.child(self.drive_card(&recent, true, theme, cx));
+        }
+        if !page.folders.is_empty() {
+            view = view.child(self.drive_folders(intern, page.folders, 3, cx));
+        }
+        if !loose.is_empty() {
+            view = view.child(self.drive_files(&loose, false, false, theme, cx));
+        }
+        view.into_any_element()
+    }
+
+    /// How the Intern thinks and speaks, in its own colour beside its face.
+    fn drive_identity(
+        &self,
+        intern: &Intern,
+        files: &[InternFile],
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        use zuse_viewport::intern_avatar::{has_picture, round_picture};
+        let (fill, ink) = parts::own_color(intern);
+        let text = latest_file(files, IDENTITY)
+            .and_then(|file| document_preview(&file.content))
+            .unwrap_or_else(|| format!("How {} thinks and speaks", intern.config.name));
+        let face = super::super::intern_avatar::intern_face_in(
+            self.intern_state(cx).read(cx),
+            self.state.read(cx),
+            intern,
+            cx,
+        )
+        .on_own_color();
+        let face = if has_picture(&face) {
+            round_picture(&face, 68.0).right(px(22.0)).bottom(px(22.0))
+        } else {
+            intern_mascot(&face, 108.0).right(px(-2.0)).bottom(px(-8.0))
+        };
+        // In a row, so the tile takes the width and its text the height.
         div()
             .flex()
-            .flex_col()
-            .gap(px(20.0))
-            .child(about)
-            .child(tree)
+            .child(
+                parts::color_tile("intern-about-SOUL.md", fill, ink)
+                    .aria_label("Identity")
+                    .pl(px(16.0))
+                    .pr(px(116.0))
+                    .pt(px(16.0))
+                    .pb(px(18.0))
+                    .child(tile_label("Identity").text_color(ink.opacity(0.78)))
+                    .child(
+                        div()
+                            .mt(px(6.0))
+                            .min_h(crate::typography::ui_rems(46.0))
+                            .text_size(crate::typography::ui_rems(17.0))
+                            .line_height(crate::typography::ui_rems(23.0))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .line_clamp(3)
+                            .child(SensitiveText::new(text)),
+                    )
+                    .child(face.absolute())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.show_intern_page(InternPage::File(IDENTITY.into()), cx)
+                    })),
+            )
             .into_any_element()
     }
 
-    /// One of the Intern's own files: its role and how it begins. One nobody
-    /// wrote yet is only a quiet name.
-    fn intern_about_row(
+    /// One of the Intern's own documents: its role and how it begins.
+    fn drive_document(
         &self,
         path: &'static str,
+        tall: bool,
         files: &[InternFile],
-        theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let role = reserved_role(path).unwrap_or(path);
         let preview = latest_file(files, path).and_then(|file| document_preview(&file.content));
         let written = preview.is_some();
-        div()
-            .id(SharedString::from(format!("intern-about-{path}")))
-            .debug_selector(move || format!("intern-about-{path}"))
-            .role(gpui::Role::Button)
-            .tab_index(0)
+        let text = div()
+            .text_size(crate::typography::ui_rems(12.5))
+            .line_height(crate::typography::ui_rems(18.0))
+            .text_color(if written {
+                parts::strong()
+            } else {
+                parts::faint()
+            })
+            .child(SensitiveText::new(
+                preview.unwrap_or_else(|| "Nothing yet".into()),
+            ));
+        parts::tile(format!("intern-about-{path}"))
             .aria_label(if written {
                 role.to_owned()
             } else {
                 format!("{role}, empty")
             })
-            .when(!written, |d| d.tip("Nothing here yet"))
-            .mx(px(-8.0))
-            .h(px(ROW_HEIGHT))
-            .px(px(8.0))
-            .flex()
-            .items_center()
-            .gap(px(12.0))
-            .rounded(px(6.0))
-            .cursor_pointer()
-            .hover(|d| d.bg(theme.element_hover))
-            .focus_visible(|d| d.bg(theme.element_hover))
-            .text_size(crate::typography::ui_rems(12.5))
-            .child(
-                div()
-                    .w(crate::typography::ui_rems(84.0))
-                    .flex_none()
-                    .text_color(if written {
-                        theme.text
-                    } else {
-                        theme.text_faint
-                    })
-                    .child(role),
-            )
-            .children(preview.map(|preview| {
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_color(theme.text_muted)
-                    .child(SensitiveText::new(preview))
-            }))
+            .rounded(px(14.0))
+            .px(px(14.0))
+            .map(|d| {
+                if tall {
+                    d.h(crate::typography::ui_rems(100.0)).pt(px(12.0))
+                } else {
+                    d.h(crate::typography::ui_rems(56.0)).pt(px(10.0))
+                }
+            })
+            .child(tile_label(role))
+            .child(if tall {
+                text.mt(px(5.0)).line_clamp(3)
+            } else {
+                text.mt(px(2.0)).truncate()
+            })
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.show_intern_page(InternPage::File(path.into()), cx)
             }))
             .into_any_element()
     }
 
-    /// New file and New folder, which start in the selected folder.
-    fn intern_new_buttons(
-        &self,
-        intern: &Intern,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let (file, folder) = (intern.clone(), intern.clone());
-        div()
-            .mr(px(-5.0))
-            .flex()
-            .gap(px(2.0))
-            .child(heading_button(
+    /// Search, New file and New folder; new ones start in `folder`.
+    fn drive_tools(&self, intern: &Intern, folder: &str, cx: &mut Context<Self>) -> gpui::Div {
+        let prefix = if folder.is_empty() {
+            String::new()
+        } else {
+            format!("{folder}/")
+        };
+        let (for_file, for_folder) = (intern.clone(), intern.clone());
+        let path = prefix.clone();
+        parts::tools()
+            .child(tool(
+                "intern-search-files",
+                icons::MAGNIFER,
+                "Search files",
+                |this, _, window, cx| this.open_drive_search("", window, cx),
+                cx,
+            ))
+            .child(tool(
                 "intern-new-document",
                 icons::DOCUMENT_ADD,
                 "New file",
-                theme,
                 move |this, _, _, cx| {
                     let new = InternFile {
-                        path: this.intern_tree_prefix(),
+                        path: path.clone(),
                         ..Default::default()
                     };
-                    this.open_intern_dialog(file.clone(), Kind::File(new), cx)
+                    this.open_intern_dialog(for_file.clone(), Kind::File(new), cx)
                 },
                 cx,
             ))
-            .child(heading_button(
+            .child(tool(
                 "intern-new-folder",
                 icons::FOLDER_ADD,
                 "New folder",
-                theme,
                 move |this, _, _, cx| {
-                    let path = this.intern_tree_prefix();
-                    this.open_intern_dialog(folder.clone(), Kind::Folder(path), cx)
+                    this.open_intern_dialog(for_folder.clone(), Kind::Folder(prefix.clone()), cx)
                 },
                 cx,
             ))
-            .into_any_element()
     }
 
-    /// The file tree's keys, like the workspace explorer: Up and Down move
-    /// the selection, Right opens a folder or steps into it, Left closes it
-    /// or steps out, Enter opens a file or toggles a folder, F2 renames or
-    /// moves and Delete deletes, both behind their dialogs.
-    fn intern_tree_key(&mut self, event: &gpui::KeyDownEvent, cx: &mut Context<Self>) {
-        use zuse_protocol::presentation::intern_files::{TreeKey, tree_key};
-        let Some(intern) = self.selected_intern(cx) else {
-            return;
-        };
-        let files = self.intern_ui.files.clone();
-        let rows = drive_rows(&files, &intern.folders, &self.intern_ui.tree_open);
-        let Some(action) = tree_key(
-            &rows,
-            self.intern_ui.tree_selected.as_deref(),
-            event.keystroke.key.as_str(),
-        ) else {
-            return;
-        };
-        cx.stop_propagation();
-        match action {
-            TreeKey::Select(key) => self.intern_ui.tree_selected = Some(key),
-            TreeKey::Expand(path) => {
-                self.intern_ui.tree_open.insert(path);
-            }
-            TreeKey::Collapse(path) => {
-                self.intern_ui.tree_open.remove(&path);
-            }
-            TreeKey::Open(path) => return self.show_intern_page(InternPage::File(path), cx),
-            TreeKey::Move(row) | TreeKey::Delete(row) => {
-                let delete = matches!(event.keystroke.key.as_str(), "delete" | "backspace");
-                let kind =
-                    super::super::intern_forms::file_action(&row, &files, &intern.folders, delete);
-                return self.open_intern_dialog(intern, kind, cx);
-            }
-        }
+    pub(super) fn open_drive_search(
+        &mut self,
+        query: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let search = cx.new(|cx| TextInput::new("Search files", window, cx));
+        cx.observe(&search, |this, _, cx| {
+            this.intern_ui.drive.more = 0;
+            cx.notify()
+        })
+        .detach();
+        search.update(cx, |search, cx| {
+            search.set_value(query.to_owned(), cx);
+            search.focus(cx)
+        });
+        self.intern_ui.drive.search = Some(search);
         cx.notify();
     }
 
-    fn intern_file_row(
-        &self,
-        intern: &Intern,
-        row: &zuse_protocol::presentation::intern_files::FileRow,
+    fn drive_search(
+        &mut self,
+        search: &Entity<TextInput>,
         files: &[InternFile],
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        use crate::file_icons::FileIconIdentity;
-        let key = row.key();
-        let group = SharedString::from(format!("intern-file-{key}"));
-        let selected = self.intern_ui.tree_selected.as_deref() == Some(key.as_str());
-        let path = row.path.clone();
-        let folder = row.folder;
-        let inside = (folder && !row.expanded)
-            .then(|| files_under(files, &row.path).len())
-            .filter(|count| *count > 0);
-        let trailing = |id: &str, glyph: &'static str, tip: &'static str, delete: bool| {
-            let intern = intern.clone();
-            let kind = super::super::intern_forms::file_action(row, files, &intern.folders, delete);
-            div()
-                .id(SharedString::from(format!("{id}-{}", row.path)))
-                .role(gpui::Role::Button)
-                .aria_label(SharedString::from(format!("{tip} {}", row.path)))
-                .tip(tip)
-                .size(px(22.0))
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(5.0))
-                .cursor_pointer()
-                .hover(|d| d.bg(theme.element_hover))
-                .child(icon(glyph).size(px(13.0)).text_color(theme.text_muted))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.open_intern_dialog(intern.clone(), kind.clone(), cx)
-                }))
+        let query = search.read(cx).value(cx);
+        let found = search_files(files, &query);
+        let close = |this: &mut Self, cx: &mut Context<Self>| {
+            this.intern_ui.drive.search = None;
+            this.intern_ui.drive.more = 0;
+            cx.notify();
         };
-        // Beside the pointer, or on the row the keyboard is on.
-        let actions = div()
-            .flex_none()
-            .flex()
-            .gap(px(2.0))
-            .when(!selected, |d| {
-                d.invisible().group_hover(group.clone(), |d| d.visible())
-            })
-            .child(trailing(
-                "intern-file-move",
-                icons::PEN,
-                "Rename or move",
-                false,
-            ))
-            .child(trailing(
-                "intern-file-delete",
-                icons::TRASH_BIN_MINIMALISTIC,
-                "Delete",
-                true,
-            ));
-        div()
-            .id(SharedString::from(format!("intern-file-row-{key}")))
-            .group(group)
-            .role(gpui::Role::TreeItem)
-            .aria_label(SharedString::from(row.path.clone()))
-            .aria_selected(selected)
-            .when(folder, |d| d.aria_expanded(row.expanded))
-            .debug_selector({
-                let key = key.clone();
-                move || format!("intern-file:{key}")
-            })
-            .h(px(ROW_HEIGHT))
-            .w_full()
-            .pl(px(8.0 + row.depth as f32 * ROW_INDENT))
-            .pr(px(4.0))
+        let bar = div()
             .flex()
             .items_center()
             .gap(px(8.0))
-            .rounded(px(6.0))
-            .cursor_pointer()
-            .text_size(crate::typography::ui_rems(12.5))
-            .when(selected, |d| d.bg(crate::theme::wash(0.08)))
-            .when(!selected, |d| d.hover(|s| s.bg(theme.element_hover)))
-            .child(if folder {
-                icon(if row.expanded {
-                    icons::FOLDER_OPEN
-                } else {
-                    icons::FOLDER
-                })
-                .size(px(14.0))
-                .flex_none()
-                .text_color(theme.text_muted)
-                .into_any_element()
-            } else {
-                crate::file_icons::icon(FileIconIdentity::file(&row.name), theme.appearance)
-                    .size(px(14.0))
-                    .into_any_element()
-            })
+            .pt(px(4.0))
+            .pb(px(8.0))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .text_color(theme.text)
-                    .child(SensitiveText::new(row.name.clone())),
+                    .h(px(36.0))
+                    .px(px(12.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .rounded(px(10.0))
+                    .bg(parts::tile_fill())
+                    .text_size(crate::typography::ui_rems(13.0))
+                    .child(
+                        icon(icons::MAGNIFER)
+                            .size(px(14.0))
+                            .flex_none()
+                            .text_color(theme.text_muted),
+                    )
+                    .child(div().flex_1().min_w_0().child(search.clone()))
+                    .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, _, cx| {
+                        if event.keystroke.key == "escape" {
+                            cx.stop_propagation();
+                            close(this, cx);
+                        }
+                    })),
             )
-            .when(row.conflict, |d| {
-                d.child(
-                    div()
-                        .flex_none()
-                        .text_size(crate::typography::ui_rems(11.0))
-                        .text_color(theme.warning)
-                        .child("conflicts with folder"),
+            .child(tool(
+                "intern-search-close",
+                icons::CLOSE,
+                "Close search",
+                move |this, _, _, cx| close(this, cx),
+                cx,
+            ));
+        let view = div().flex().flex_col().child(bar);
+        if found.is_empty() {
+            return view
+                .child(parts::hint(format!("No file matches “{query}”.")))
+                .into_any_element();
+        }
+        view.child(self.drive_files(&found, true, false, theme, cx))
+            .into_any_element()
+    }
+
+    /// One folder's own page: its folders on top, then its files newest first.
+    fn drive_folder(
+        &mut self,
+        intern: &Intern,
+        at: &str,
+        files: &[InternFile],
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let page = folder_page(files, &intern.folders, at);
+        let inside = format!("{at}/");
+        let count = latest(files)
+            .iter()
+            .filter(|f| f.path.starts_with(&inside))
+            .count();
+        let above = parent(at).to_owned();
+        let up = {
+            let (id, above) = (intern.id.clone(), above.clone());
+            div()
+                .id("intern-drive-up")
+                .debug_selector(|| "intern-drive-up".into())
+                .role(gpui::Role::Button)
+                .aria_label("Back")
+                .tab_index(0)
+                .self_start()
+                .h(px(28.0))
+                .mt(px(4.0))
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .cursor_pointer()
+                .text_size(crate::typography::ui_rems(13.0))
+                .text_color(theme.text_muted)
+                .hover(|d| d.text_color(theme.text_strong))
+                .child(
+                    icon(icons::ARROW_LEFT)
+                        .size(px(15.0))
+                        .text_color(theme.text_muted),
                 )
-            })
-            .child(actions)
-            .children(inside.map(|count| {
-                div()
-                    .flex_none()
-                    .pr(px(5.0))
-                    .text_size(crate::typography::ui_rems(11.5))
-                    .text_color(theme.text_faint)
-                    .child(count.to_string())
-            }))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                if let Some(focus) = &this.intern_ui.tree_focus {
-                    focus.focus(window, cx);
-                }
-                this.intern_ui.tree_selected = Some(key.clone());
-                if folder {
-                    if !this.intern_ui.tree_open.remove(&path) {
-                        this.intern_ui.tree_open.insert(path.clone());
-                    }
-                    cx.notify();
+                .child(if above.is_empty() {
+                    "Drive".to_owned()
                 } else {
-                    this.show_intern_page(InternPage::File(path.clone()), cx);
+                    file_name(&above).to_owned()
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.open_drive_folder(id.clone(), above.clone(), cx)
+                }))
+        };
+        let menu = self.drive_menu(at, None, theme, cx);
+        let title = div()
+            .flex()
+            .items_end()
+            .justify_between()
+            .gap(px(8.0))
+            .pt(px(4.0))
+            .pb(px(6.0))
+            .child(
+                div()
+                    .min_w_0()
+                    .flex()
+                    .items_end()
+                    .gap(px(8.0))
+                    .child(
+                        parts::huge(SensitiveText::new(file_name(at).to_owned()), 32.0, 38.0)
+                            .min_w_0()
+                            .truncate(),
+                    )
+                    .child(
+                        parts::huge(count.to_string(), 24.0, 24.0)
+                            .flex_none()
+                            .pb(px(5.0))
+                            .text_color(parts::faint()),
+                    ),
+            )
+            .child(self.drive_tools(intern, at, cx).pb(px(4.0)).child(menu));
+        let empty = page.folders.is_empty() && page.files.is_empty();
+        let mut view = div().flex().flex_col().gap(px(8.0)).child(up).child(title);
+        if !page.folders.is_empty() {
+            view = view.child(self.drive_folders(intern, page.folders, 2, cx));
+        }
+        if !page.files.is_empty() {
+            view = view.child(self.drive_files(&page.files, false, true, theme, cx));
+        }
+        if empty {
+            view = view.child(parts::hint("Nothing in this folder yet."));
+        }
+        let id = intern.id.clone();
+        view.id("intern-drive-folder")
+            .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, _, cx| {
+                if event.keystroke.key == "left" {
+                    cx.stop_propagation();
+                    this.open_drive_folder(id.clone(), above.clone(), cx);
                 }
             }))
             .into_any_element()
+    }
+
+    fn drive_folders(
+        &self,
+        intern: &Intern,
+        folders: Vec<FolderEntry>,
+        columns: u16,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        grid(columns).children(folders.into_iter().map(|folder| {
+            let (id, path) = (intern.id.clone(), folder.path.clone());
+            parts::tile(format!("intern-folder:{path}"))
+                .aria_label(SharedString::from(format!(
+                    "{}, {} {}",
+                    folder.name(),
+                    folder.files,
+                    if folder.files == 1 { "file" } else { "files" }
+                )))
+                .rounded(px(14.0))
+                .h(px(68.0))
+                .px(px(14.0))
+                .pt(px(12.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            icon(icons::FOLDER)
+                                .size(px(17.0))
+                                .flex_none()
+                                .text_color(parts::quiet()),
+                        )
+                        .when(folder.files > 0, |d| {
+                            d.child(
+                                div()
+                                    .text_size(crate::typography::ui_rems(13.0))
+                                    .line_height(px(17.0))
+                                    .text_color(parts::faint())
+                                    .child(folder.files.to_string()),
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .mt(px(9.0))
+                        .truncate()
+                        .text_size(crate::typography::ui_rems(13.0))
+                        .line_height(px(18.0))
+                        .text_color(parts::strong())
+                        .child(SensitiveText::new(folder.name().to_owned())),
+                )
+                .on_key_down(Self::drive_keys(path.clone(), None, cx))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.open_drive_folder(id.clone(), path.clone(), cx)
+                }))
+        }))
+    }
+
+    /// Asks before renaming, moving or deleting the file at `version`, or the
+    /// folder without one, with everything it acts on as Drive shows it.
+    fn act_in_drive(
+        &mut self,
+        path: &str,
+        version: Option<u32>,
+        delete: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(intern) = self.selected_intern(cx) else {
+            return;
+        };
+        let kind = file_action(
+            path,
+            version,
+            &self.intern_ui.files,
+            &intern.folders,
+            delete,
+        );
+        self.open_intern_dialog(intern, kind, cx);
+    }
+
+    /// Up and Down walk the files and folders, F2 renames or moves the one
+    /// with focus and Delete deletes it, both behind their dialogs.
+    fn drive_keys(
+        path: String,
+        version: Option<u32>,
+        cx: &mut Context<Self>,
+    ) -> impl Fn(&gpui::KeyDownEvent, &mut Window, &mut App) + 'static {
+        let fixed = reserved_role(&path).is_some();
+        cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
+            match event.keystroke.key.as_str() {
+                "down" => window.focus_next(cx),
+                "up" => window.focus_prev(cx),
+                "f2" if !fixed => this.act_in_drive(&path, version, false, cx),
+                "delete" | "backspace" if !fixed => this.act_in_drive(&path, version, true, cx),
+                _ => return,
+            }
+            cx.stop_propagation();
+        })
+    }
+
+    /// Files in cards, [`PAGE`] at a time, under their age when `grouped`.
+    fn drive_files(
+        &self,
+        listed: &[&InternFile],
+        folder: bool,
+        grouped: bool,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let shown = &listed[..listed.len().min(PAGE * (self.intern_ui.drive.more + 1))];
+        let midnight = chrono::Local::now()
+            .date_naive()
+            .and_hms_opt(0, 0, 0)
+            .and_then(|day| day.and_local_timezone(chrono::Local).earliest())
+            .map_or(0, |day| day.timestamp_millis());
+        let group = |file: &InternFile| age_group(file.updated_at, midnight);
+        // Nothing is dated yet when everything is Earlier, so the heading
+        // would say nothing.
+        let named = grouped && shown.iter().any(|f| group(f) != "Earlier");
+        let mut view = div().flex().flex_col().gap(px(8.0));
+        for run in shown.chunk_by(|a, b| !named || group(a) == group(b)) {
+            if named {
+                view = view.child(parts::heading(group(run[0])));
+            }
+            view = view.child(self.drive_card(run, folder, theme, cx));
+        }
+        let left = listed.len() - shown.len();
+        view.when(left > 0, |d| {
+            d.child(
+                div()
+                    .id("intern-files-more")
+                    .role(gpui::Role::Button)
+                    .tab_index(0)
+                    .h(px(34.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(10.0))
+                    .cursor_pointer()
+                    .text_size(crate::typography::ui_rems(13.0))
+                    .text_color(theme.text_muted)
+                    .hover(|d| d.bg(parts::tile_fill()))
+                    .child(format!("Show {} more", left.min(PAGE)))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.intern_ui.drive.more += 1;
+                        cx.notify();
+                    })),
+            )
+        })
+    }
+
+    fn drive_card(
+        &self,
+        listed: &[&InternFile],
+        folder: bool,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        parts::card().children(
+            listed
+                .iter()
+                .map(|file| self.drive_file(file, folder, theme, cx)),
+        )
+    }
+
+    /// A file by its title, with the folder it is in when that isn't clear
+    /// from the page. Its actions take the place of its age on hover.
+    fn drive_file(
+        &self,
+        file: &InternFile,
+        folder: bool,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        use crate::file_icons::FileIconIdentity;
+        let path = file.path.clone();
+        let reserved = reserved_role(&path);
+        let title = reserved.map_or_else(|| document_title(file), str::to_owned);
+        let group = SharedString::from(format!("intern-file-{path}"));
+        let button = |id: &str, glyph: &'static str, label: &'static str, delete: bool| {
+            let (target, version) = (path.clone(), file.version);
+            div()
+                .id(SharedString::from(format!("{id}-{path}")))
+                .role(gpui::Role::Button)
+                .aria_label(SharedString::from(format!("{label} {path}")))
+                .tip(label)
+                .size(px(26.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(7.0))
+                .cursor_pointer()
+                .hover(|d| d.bg(parts::tile_hover()))
+                .child(icon(glyph).size(px(13.0)).text_color(theme.text_muted))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.act_in_drive(&target, Some(version), delete, cx)
+                }))
+        };
+        let actions = reserved.is_none().then(|| {
+            div()
+                .absolute()
+                .right(px(-6.0))
+                .top(px(5.0))
+                .flex()
+                .gap(px(2.0))
+                .invisible()
+                .group_hover(group.clone(), |d| d.visible())
+                .child(button(
+                    "intern-file-move",
+                    icons::PEN,
+                    "Rename or move",
+                    false,
+                ))
+                .child(button(
+                    "intern-file-delete",
+                    icons::TRASH_BIN_MINIMALISTIC,
+                    "Delete",
+                    true,
+                ))
+        });
+        let place = (folder && !parent(&path).is_empty()).then(|| file_name(parent(&path)));
+        let facts = div()
+            .flex()
+            .items_center()
+            .justify_end()
+            .gap(px(10.0))
+            .when(actions.is_some(), |d| {
+                d.group_hover(group.clone(), |d| d.invisible())
+            })
+            .children(place.map(|place| {
+                parts::line_note(SensitiveText::new(place.to_owned()))
+                    .max_w(px(110.0))
+                    .truncate()
+            }))
+            .children(file.updated_at.map(|at| parts::line_age(short_time(at))));
+        let open = path.clone();
+        parts::line(format!("intern-file:{path}"))
+            .group(group)
+            .aria_label(SharedString::from(title.clone()))
+            .child(
+                crate::file_icons::icon(FileIconIdentity::file(file_name(&path)), theme.appearance)
+                    .size(px(15.0))
+                    .flex_none(),
+            )
+            .child(parts::line_title(SensitiveText::new(title)))
+            .child(
+                div()
+                    .relative()
+                    .flex_none()
+                    .h_full()
+                    .min_w(px(if actions.is_some() { 44.0 } else { 0.0 }))
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .child(facts)
+                    .children(actions),
+            )
+            .on_key_down(Self::drive_keys(path, Some(file.version), cx))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.show_intern_page(InternPage::File(open.clone()), cx)
+            }))
+            .into_any_element()
+    }
+
+    /// The `…` of the open folder, or of the open file at `version`.
+    fn drive_menu(
+        &self,
+        path: &str,
+        version: Option<u32>,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let open = self.intern_ui.drive.menu.get().is_some();
+        let button = parts::tool("intern-file-menu", icons::MORE_HORIZONTAL, "More", false)
+            .aria_expanded(open)
+            .when(open, |d| d.bg(parts::tile_hover()))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, _| {
+                    window.prevent_default();
+                    this.intern_ui.drive.menu.note_trigger_press();
+                }),
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                if this.intern_ui.drive.menu.take_press_was_open() {
+                    this.close_drive_menu(cx);
+                } else {
+                    this.intern_ui.drive.menu.open(());
+                    cx.notify();
+                }
+            }));
+        if !open {
+            return button.into_any_element();
+        }
+        let popup = theme.for_popup();
+        let row = |id: &'static str, glyph: &'static str, label: &'static str, danger: bool| {
+            let color = if danger { popup.danger } else { popup.text };
+            popover::menu_row(&popup, false, id)
+                .id(id)
+                .debug_selector(move || id.into())
+                .role(gpui::Role::MenuItem)
+                .aria_label(label)
+                .text_size(crate::typography::text_sm())
+                .text_color(color)
+                .py(px(5.0))
+                .child(icon(glyph).size(px(14.0)).flex_none().text_color(color))
+                .child(label)
+        };
+        let act = |delete: bool| {
+            let path = path.to_owned();
+            cx.listener(move |this: &mut Self, _: &gpui::ClickEvent, _, cx| {
+                this.close_drive_menu(cx);
+                this.act_in_drive(&path, version, delete, cx)
+            })
+        };
+        let menu = popover::popover_card(&popup)
+            .w(px(200.0))
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_drive_menu(cx)))
+            .child(
+                row(
+                    "intern-file-menu-move",
+                    icons::PEN,
+                    "Rename or move…",
+                    false,
+                )
+                .on_click(act(false)),
+            )
+            .when(version.is_some(), |d| {
+                d.child(
+                    row(
+                        "intern-file-menu-history",
+                        icons::HISTORY,
+                        "Version history",
+                        false,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.close_drive_menu(cx);
+                        this.show_intern_page(InternPage::History, cx);
+                    })),
+                )
+            })
+            .child(
+                row(
+                    "intern-file-menu-delete",
+                    icons::TRASH_BIN_MINIMALISTIC,
+                    if version.is_some() {
+                        "Delete…"
+                    } else {
+                        "Delete folder…"
+                    },
+                    true,
+                )
+                .on_click(act(true)),
+            )
+            .into_any_element();
+        button
+            .relative()
+            .child(popover::anchored_menu_below_end(
+                "intern-file-menu-card",
+                menu,
+                self.intern_ui.drive.menu.closing_since(),
+            ))
+            .into_any_element()
+    }
+
+    fn close_drive_menu(&mut self, cx: &mut Context<Self>) {
+        if self.intern_ui.drive.menu.begin_close() {
+            popover::reap_popup(cx, |shell: &mut Self| &mut shell.intern_ui.drive.menu);
+            cx.notify();
+        }
     }
 
     /// A Drive document in its own tab, rendered as markdown. Edit opens the
@@ -413,17 +919,23 @@ impl Shell {
     ) -> AnyElement {
         let Some(file) = latest_file(files, path).cloned() else {
             if self.intern_ui.loading || self.intern_history_view() {
-                return muted("Loading document…", theme).into_any_element();
+                return parts::hint("Loading document…").into_any_element();
             }
             // A reserved file an older Intern never wrote can be written here.
             if reserved_role(path).is_none() {
-                return muted("This file was moved or deleted.", theme).into_any_element();
+                return parts::hint("This file was moved or deleted.").into_any_element();
             }
             let file = InternFile {
                 path: path.to_owned(),
                 ..Default::default()
             };
             return self.intern_document_page(intern, file, None, theme, cx);
+        };
+        // The title already says the heading it came from.
+        let text = if reserved_role(path).is_some() {
+            &file.content
+        } else {
+            document_body(&file)
         };
         const MAX_INTERN_DOCUMENTS: usize = 64;
         self.intern_ui.documents_tick = self.intern_ui.documents_tick.wrapping_add(1);
@@ -434,7 +946,7 @@ impl Shell {
                 tree.clone()
             }
             _ => {
-                let tree = std::sync::Arc::new(crate::markdown::parse_full(&file.content));
+                let tree = std::sync::Arc::new(crate::markdown::parse_full(text));
                 if !self.intern_ui.documents.contains_key(path)
                     && self.intern_ui.documents.len() >= MAX_INTERN_DOCUMENTS
                 {
@@ -457,14 +969,14 @@ impl Shell {
         let options = crate::markdown::render::RenderOptions::settled(
             format!("intern-document-{path}").into(),
         );
-        let body = (!file.content.trim().is_empty()).then(|| {
+        let body = (!text.trim().is_empty()).then(|| {
             crate::markdown::render::render_tree(&tree, &options, theme, window, &|_| None)
         });
         self.intern_document_page(intern, file, body, theme, cx)
     }
 
-    /// A document's page: its name, where it is kept and Edit, what it is for,
-    /// then its text.
+    /// A document's page: its title, where it is kept, what it is for, then
+    /// its text.
     fn intern_document_page(
         &self,
         intern: &Intern,
@@ -473,79 +985,79 @@ impl Shell {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let (folder, name) = file
-            .path
-            .rsplit_once('/')
-            .map_or((None, file.path.as_str()), |(folder, name)| {
-                (Some(folder), name)
-            });
         let role = reserved_role(&file.path);
-        let version = (file.version > 0).then(|| format!("Version {}", file.version));
-        let place = role.map(|_| name).or(folder);
-        let detail = place
-            .map(str::to_owned)
-            .into_iter()
-            .chain(version)
-            .collect::<Vec<_>>()
-            .join("  ·  ");
-        let title = role.unwrap_or(name).to_owned();
-        let written = body.is_some();
+        let title = role.map_or_else(|| document_title(&file), str::to_owned);
+        let facts = [
+            Some(file.path.clone()),
+            (file.version > 0).then(|| format!("Version {}", file.version)),
+            file.updated_at.map(short_time),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ");
         let about = reserved_about(&file.path);
+        let menu = role
+            .is_none()
+            .then(|| self.drive_menu(&file.path, Some(file.version), theme, cx));
+        let edit = if file.content.trim().is_empty() {
+            "Write"
+        } else {
+            "Edit"
+        };
         let owner = intern.clone();
         div()
             .flex()
             .flex_col()
+            .gap(px(10.0))
+            .pt(px(8.0))
             .child(
                 div()
                     .flex()
                     .items_start()
+                    .justify_between()
                     .gap(px(12.0))
                     .child(
-                        div()
+                        parts::huge(SensitiveText::new(title), 28.0, 32.0)
                             .flex_1()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_size(crate::typography::ui_rems(16.0))
-                                    .line_height(crate::typography::ui_rems(22.0))
-                                    .font_weight(gpui::FontWeight::MEDIUM)
-                                    .text_color(theme.text_strong)
-                                    .child(SensitiveText::new(title)),
-                            )
-                            .child(
-                                div()
-                                    .mt(px(2.0))
-                                    .truncate()
-                                    .text_size(crate::typography::ui_rems(12.0))
-                                    .text_color(theme.text_faint)
-                                    .child(SensitiveText::new(detail)),
-                            ),
+                            .min_w_0(),
                     )
                     .child(
-                        crate::card::pill_button("intern-document-edit", theme)
-                            .child(if written { "Edit" } else { "Write" })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.open_intern_dialog(owner.clone(), Kind::File(file.clone()), cx)
-                            })),
+                        parts::tools()
+                            .pt(px(2.0))
+                            .child(tool(
+                                "intern-document-edit",
+                                icons::PEN,
+                                edit,
+                                move |this, _, _, cx| {
+                                    this.open_intern_dialog(
+                                        owner.clone(),
+                                        Kind::File(file.clone()),
+                                        cx,
+                                    )
+                                },
+                                cx,
+                            ))
+                            .children(menu),
                     ),
             )
-            .children(about.map(|about| {
+            .child(
                 div()
-                    .mt(px(10.0))
+                    .mt(px(-2.0))
                     .text_size(crate::typography::ui_rems(12.5))
                     .line_height(crate::typography::ui_rems(18.0))
-                    .text_color(theme.text_muted)
-                    .child(about)
-            }))
+                    .text_color(theme.text_faint)
+                    .child(SensitiveText::new(facts)),
+            )
+            .children(about.map(parts::hint))
             .child(
                 div()
                     .min_w_0()
-                    .mt(px(20.0))
+                    .mt(px(6.0))
                     .text_size(crate::typography::ui_rems(13.0))
                     .map(|d| match body {
                         Some(body) => d.child(body),
-                        None => d.text_color(theme.text_faint).child("Nothing here yet."),
+                        None => d.child(parts::hint("Nothing here yet.")),
                     }),
             )
             .into_any_element()
@@ -568,57 +1080,54 @@ impl Shell {
                 versions
             },
         );
-        let mut view = div()
+        let view = div()
             .flex()
             .flex_col()
-            .gap(px(2.0))
-            .child(section("Document versions", theme));
+            .gap(px(8.0))
+            .child(parts::heading("File history"));
         if files.is_empty() {
-            view = view.child(muted(
-                if self.intern_ui.loading {
+            return view
+                .child(parts::hint(if self.intern_ui.loading {
                     "Loading history…"
                 } else {
                     "No versions yet."
-                },
-                theme,
-            ));
+                }))
+                .into_any_element();
         }
         let mut files = files;
         files.sort_by(|a, b| a.path.cmp(&b.path).then(b.version.cmp(&a.version)));
+        let mut rows = parts::card();
         for file in files {
             let current = *latest.get(&file.path).unwrap_or(&file.version);
             let z = intern.clone();
-            view = view.child(
+            let name = reserved_role(&file.path).unwrap_or(&file.path).to_owned();
+            let mut facts = format!("Version {}", file.version);
+            if let Some(at) = file.updated_at {
+                facts = format!("{facts} · {}", short_time(at));
+            }
+            if file.deleted {
+                facts = format!("{facts} · deleted");
+            } else if current == file.version {
+                facts = format!("{facts} · current");
+            }
+            rows = rows.child(
                 div()
+                    .min_h(px(36.0))
+                    .px(px(parts::INSET))
                     .flex()
                     .items_center()
-                    .gap(px(8.0))
-                    .py(px(5.0))
-                    .child(
-                        icon(icons::DOCUMENT)
-                            .size(px(13.0))
-                            .text_color(theme.text_faint),
-                    )
+                    .gap(px(10.0))
+                    .text_size(crate::typography::ui_rems(13.0))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_size(crate::typography::ui_rems(12.5))
-                            .text_color(theme.text)
-                            .child(SensitiveText::new(file.path.clone())),
+                            .text_color(theme.text_strong)
+                            .child(SensitiveText::new(name)),
                     )
-                    .child(
-                        div()
-                            .text_size(crate::typography::ui_rems(11.0))
-                            .text_color(theme.text_faint)
-                            .child(if current == file.version {
-                                format!("v{} · current", file.version)
-                            } else {
-                                format!("v{}", file.version)
-                            }),
-                    )
-                    .when(current > file.version, |d| {
+                    .child(parts::line_note(facts))
+                    .when(current > file.version && !file.deleted, |d| {
                         d.child(action(
                             format!("intern-restore-{}-{}", file.path, file.version),
                             "Restore",
@@ -641,6 +1150,6 @@ impl Shell {
                     }),
             );
         }
-        view.into_any_element()
+        view.child(rows).into_any_element()
     }
 }

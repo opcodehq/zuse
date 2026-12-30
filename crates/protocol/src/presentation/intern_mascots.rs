@@ -207,6 +207,15 @@ impl Mood {
     pub fn busy(self) -> bool {
         matches!(self, Mood::Working | Mood::Delegating)
     }
+
+    /// The mood to show on a surface in the mascot's own color, where only
+    /// its face can be seen: some moods hide it to make a shape of the body.
+    pub fn on_own_color(self) -> Self {
+        match self {
+            Mood::NeedsYou | Mood::Done => Mood::Awake,
+            mood => mood,
+        }
+    }
 }
 
 /// How quickly eyes and head catch up with a look target, in ms.

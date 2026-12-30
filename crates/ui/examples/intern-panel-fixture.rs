@@ -328,12 +328,21 @@ fn sample_intern(device: &str) -> Intern {
             max_followups: 3,
             avatar: Some(InternAvatar {
                 mascot: "bolt".into(),
-                color: "violet".into(),
+                // INTERN_FIXTURE_COLOR shows another one behind the Overview.
+                color: std::env::var("INTERN_FIXTURE_COLOR").unwrap_or_else(|_| "violet".into()),
             }),
             weekly_review: false,
             auto_memory: true,
             collaborators: vec![],
-            avatar_image: None,
+            // INTERN_FIXTURE_PICTURE is a small PNG it wears instead.
+            avatar_image: std::env::var("INTERN_FIXTURE_PICTURE").ok().map(|path| {
+                use base64::Engine as _;
+                let png = std::fs::read(path).unwrap();
+                format!(
+                    "data:image/png;base64,{}",
+                    base64::engine::general_purpose::STANDARD.encode(png)
+                )
+            }),
         },
         status: InternStatus::Active,
         coordinator_chat_id: COORDINATOR.into(),
@@ -448,14 +457,67 @@ fn seed_list(interns: &mut Vec<Intern>, chats: &mut Vec<zuse_protocol::Chat>) {
 }
 
 fn files() -> Vec<InternFile> {
+    let now = chrono::Utc::now().timestamp_millis();
+    // The Intern's own documents, newest first below them what was added.
     let file = |path: &str, version, content: &str| InternFile {
-        item_id: None,
         path: path.into(),
         version,
         content: content.into(),
-        deleted: false,
+        ..Default::default()
     };
-    vec![
+    let mut added = Vec::new();
+    let mut add = |path: &str, title: &str, hours: i64| {
+        added.push(InternFile {
+            path: path.into(),
+            version: 1,
+            content: format!("# {title}\n\nWhat was found, and what to do about it."),
+            updated_at: Some(now - hours * 3_600_000),
+            ..Default::default()
+        })
+    };
+    add("reports/2026-11-26.md", "Weekly report, 26 November", 2);
+    add(
+        "handoffs/conversational-pr-research.md",
+        "Conversational review study",
+        5,
+    );
+    add(
+        "decisions/base-image.md",
+        "Rebuild the base image weekly",
+        26,
+    );
+    add(
+        "handoffs/design-references/composer.md",
+        "Composer references",
+        30,
+    );
+    add(
+        "handoffs/design-references/sidebar.md",
+        "Sidebar references",
+        52,
+    );
+    add("handoffs/release-checklist.md", "Release checklist", 3);
+    add(
+        "handoffs/panel-tabs.md",
+        "Panel tabs, picked up from the last thread",
+        75,
+    );
+    add(
+        "handoffs/old-smoke-tests.md",
+        "Smoke tests we stopped running",
+        400,
+    );
+    add("runbooks/rollback.md", "Rolling back a release", 90);
+    add("runbooks/hotfix.md", "Shipping a hotfix", 91);
+    add("customers/interviews.md", "Customer interviews", 200);
+    for week in 0..11 {
+        add(
+            &format!("reports/older/week-{:02}.md", 46 - week),
+            &format!("Weekly report, week {}", 46 - week),
+            170 + week * 168,
+        );
+    }
+    let mut files = vec![
         file(
             "SOUL.md",
             3,
@@ -471,14 +533,6 @@ fn files() -> Vec<InternFile> {
             2,
             "# Rules\n\n- Ask before opening pull requests that touch billing.\n- Keep threads to one issue each.",
         ),
-        file(
-            "handoffs/conversational-pr-research.md",
-            1,
-            "# Research\n\nNotes from the conversational review study.",
-        ),
-        file("handoffs/design-references/composer.md", 2, "# Composer"),
-        file("handoffs/design-references/sidebar.md", 1, "# Sidebar"),
-        file("reports/2026-11-26.md", 1, "# Weekly report"),
         file("INSTRUCTIONS.md", 2, "I keep the release train moving."),
         file(
             "DIGEST.md",
@@ -491,7 +545,9 @@ fn files() -> Vec<InternFile> {
             3,
             "# Workers / decisions log\n\n- panel-tabs: running",
         ),
-    ]
+    ];
+    files.extend(added);
+    files
 }
 
 fn conversation_frame(device: &str, step: &str) -> anyhow::Result<zuse_doc::TranscriptFrame> {
@@ -738,25 +794,8 @@ fn main() -> anyhow::Result<()> {
                         window.update(cx, |s, _, cx| s.fixture_intern_panel(files(), step, cx))?;
                         pause(cx, 900).await;
                         window.update(cx, |s, _, cx| s.fixture_intern_settle(step, cx))?;
-                        if step == "drive-keyboard" {
-                            // Out of a nested file, close its folder, up to
-                            // handoffs, then F2 to rename or move it.
-                            window.update(cx, |s, window, cx| s.fixture_intern_tree_focus(window, cx))?;
-                            pause(cx, 200).await;
-                            let any: gpui::AnyWindowHandle = window.into();
-                            for key in ["left", "left", "up", "f2"] {
-                                any.update(cx, |_, window, cx| {
-                                    window.dispatch_event(
-                                        gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
-                                            keystroke: gpui::Keystroke::parse(key).unwrap(),
-                                            is_held: false,
-                                            prefer_character_input: false,
-                                        }),
-                                        cx,
-                                    );
-                                })?;
-                                pause(cx, 150).await;
-                            }
+                        if step == "drive-search" {
+                            window.update(cx, |s, window, cx| s.fixture_intern_search("research", window, cx))?;
                         }
                         pause(cx, 300).await;
                         capture(window.into(), cx, &output, step).await?;

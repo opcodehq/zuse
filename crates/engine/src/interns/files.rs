@@ -7,6 +7,8 @@
 //! failing. Folder moves and deletes name every file they touch at the
 //! version the caller saw, and run in the command's transaction, so a file
 //! added or edited meanwhile, or one a client didn't show, is never swept up.
+//! When a version was written is kept beside it in `intern_file_times`, not as
+//! a column: older engines share this database and insert whole rows.
 use super::*;
 use std::collections::BTreeMap;
 
@@ -31,7 +33,9 @@ pub(super) fn create_tables(db: &Connection) -> Result<()> {
         "CREATE TABLE IF NOT EXISTS intern_folders(intern TEXT NOT NULL, path TEXT NOT NULL,
             PRIMARY KEY(intern,path));
         CREATE TABLE IF NOT EXISTS intern_file_deletions(intern TEXT NOT NULL, path TEXT NOT NULL,
-            version INTEGER NOT NULL, PRIMARY KEY(intern,path,version));",
+            version INTEGER NOT NULL, PRIMARY KEY(intern,path,version));
+        CREATE TABLE IF NOT EXISTS intern_file_times(intern TEXT NOT NULL, path TEXT NOT NULL,
+            version INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(intern,path,version));",
     )?;
     Ok(())
 }
@@ -145,11 +149,10 @@ impl Interns {
         for row in rows {
             match row? {
                 (path, version, Some(content)) => reserved.push(InternFile {
-                    item_id: None,
                     path,
                     version,
                     content,
-                    deleted: false,
+                    ..Default::default()
                 }),
                 _ => others += 1,
             }
@@ -250,6 +253,20 @@ pub(super) fn insert(
         "INSERT INTO intern_files VALUES(?1,?2,?3,?4)",
         params![intern, path, version, content],
     )?;
+    dated(tx, intern, path, version, crate::now_ms())
+}
+
+fn dated(
+    tx: &rusqlite::Transaction<'_>,
+    intern: &str,
+    path: &str,
+    version: u32,
+    at: i64,
+) -> Result<()> {
+    tx.execute(
+        "INSERT OR REPLACE INTO intern_file_times VALUES(?1,?2,?3,?4)",
+        params![intern, path, version, at],
+    )?;
     Ok(())
 }
 
@@ -279,12 +296,30 @@ pub(super) fn delete_file(
     Ok(content)
 }
 
-/// Writes `content` as a new file at `to`, continuing any history a deleted
-/// file there left.
-fn create_at(tx: &rusqlite::Transaction<'_>, intern: &str, to: &str, content: &str) -> Result<()> {
+/// Moves a live file to `to`, continuing any history a deleted file there
+/// left. It keeps its date: moving a file does not change what it says.
+fn relocate(
+    tx: &rusqlite::Transaction<'_>,
+    intern: &str,
+    path: &str,
+    to: &str,
+    expected: u32,
+) -> Result<()> {
+    let content = delete_file(tx, intern, path, expected)?;
     check_free(tx, intern, to)?;
-    let version = check_write(tx, intern, to)?;
-    insert(tx, intern, to, version + 1, content)
+    let version = check_write(tx, intern, to)? + 1;
+    insert(tx, intern, to, version, &content)?;
+    let written: Option<i64> = tx
+        .query_row(
+            "SELECT at FROM intern_file_times WHERE intern=?1 AND path=?2 AND version=?3",
+            params![intern, path, expected],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(at) = written {
+        dated(tx, intern, to, version, at)?;
+    }
+    Ok(())
 }
 
 pub(super) fn move_file(
@@ -297,8 +332,7 @@ pub(super) fn move_file(
     ensure!(path != to, "{path} is already there");
     check_not_reserved(to)?;
     check_new(to)?;
-    let content = delete_file(tx, intern, path, expected)?;
-    create_at(tx, intern, to, &content)
+    relocate(tx, intern, path, to, expected)
 }
 
 pub(super) fn create_folder(
@@ -366,13 +400,8 @@ pub(super) fn move_folder(
     check_free(tx, intern, to)?;
     let rows = folder_rows(tx, intern, folder)?;
     for (path, version) in &files {
-        let content = delete_file(tx, intern, path, *version)?;
-        create_at(
-            tx,
-            intern,
-            &format!("{to}{}", &path[folder.len()..]),
-            &content,
-        )?;
+        let moved = format!("{to}{}", &path[folder.len()..]);
+        relocate(tx, intern, path, &moved, *version)?;
     }
     for row in rows {
         tx.execute(
@@ -463,6 +492,49 @@ mod tests {
                 version: f.version,
             })
             .collect()
+    }
+
+    /// An older engine sharing this database inserts whole four-value rows,
+    /// so dates must never become a column of `intern_files`.
+    #[test]
+    fn files_carry_dates_and_older_engines_can_still_write() {
+        let (_dir, store) = store();
+        write(&store, "reports/a.md", "one", 0).unwrap();
+        store
+            .inner
+            .db
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO intern_files VALUES('release','reports/b.md',1,'older')",
+                [],
+            )
+            .unwrap();
+        run(
+            &store,
+            InternAction::MoveFile {
+                path: "reports/a.md".into(),
+                to: "handoffs/a.md".into(),
+                expected_version: 1,
+            },
+        )
+        .unwrap();
+        let all = store.files("release", true).unwrap();
+        let at = |path: &str| all.iter().find(|f| f.path == path).unwrap().updated_at;
+        let first = all
+            .iter()
+            .find(|f| f.path == "reports/a.md" && f.version == 1)
+            .unwrap();
+        assert!(first.updated_at.is_some());
+        assert_eq!(
+            at("handoffs/a.md"),
+            first.updated_at,
+            "a move keeps the date"
+        );
+        assert_eq!(at("reports/b.md"), None);
+        let live = live_paths(&store);
+        assert_eq!(live[0].0, "handoffs/a.md");
+        assert_eq!(live[1].0, "reports/b.md");
     }
 
     #[test]
@@ -736,11 +808,12 @@ mod tests {
             },
         )
         .unwrap();
-        let moved: Vec<_> = live_paths(&store)
+        let mut moved: Vec<_> = live_paths(&store)
             .into_iter()
             .filter(|f| f.0.contains('/'))
             .map(|f| (f.0, f.2))
             .collect();
+        moved.sort();
         assert_eq!(
             moved,
             [

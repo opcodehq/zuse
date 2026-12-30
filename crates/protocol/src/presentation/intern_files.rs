@@ -1,88 +1,29 @@
-//! An Intern's files as the tree the native and browser Drive show: folders
-//! are the parents of live files plus the folders people created (see the
-//! engine's `interns/files.rs`), folders sort before files, and the reserved
-//! root files always have a row so an older Intern without one can write it.
+//! An Intern's files as the native and browser Drive show them: the reserved
+//! root files by what they are for, then folders as places to open and files
+//! newest first under their own titles. Folders are the parents of live files
+//! plus the folders people created (see the engine's `interns/files.rs`).
 use crate::interns::{InternFile, InternFileVersion, RESERVED_FILES};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// A folder, with how many files it holds at any depth.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FileRow {
+pub struct FolderEntry {
     pub path: String,
-    pub name: String,
-    pub depth: usize,
-    pub folder: bool,
-    pub expanded: bool,
-    /// The file's current version; None for folders and for a reserved file
-    /// not written yet.
-    pub version: Option<u32>,
-    pub reserved: bool,
-    /// A file at a path that is also a folder, which only an older engine
-    /// writes. Both rows show, so neither hides the other.
-    pub conflict: bool,
+    pub files: usize,
 }
 
-impl FileRow {
-    /// Identifies the row: a conflicting file and its folder share a path.
-    pub fn key(&self) -> String {
-        format!("{}:{}", if self.folder { "d" } else { "f" }, self.path)
+impl FolderEntry {
+    pub fn name(&self) -> &str {
+        file_name(&self.path)
     }
 }
 
-/// What a key does in the tree, given the selected row's key.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TreeKey {
-    /// Select the row with this key.
-    Select(String),
-    Expand(String),
-    Collapse(String),
-    /// Open a file in its tab.
-    Open(String),
-    /// Rename or move, or delete, the selected row.
-    Move(FileRow),
-    Delete(FileRow),
-}
-
-/// The workspace explorer's keys: Up, Down, Home and End move; Right opens a
-/// folder or steps into it; Left closes it or steps to its parent; Enter or
-/// Space opens a file or toggles a folder; F2 moves and Delete or Backspace
-/// deletes, except reserved files.
-pub fn tree_key(rows: &[FileRow], selected: Option<&str>, key: &str) -> Option<TreeKey> {
-    if rows.is_empty() {
-        return None;
-    }
-    let at = selected.and_then(|s| rows.iter().position(|r| r.key() == s));
-    let pick = |i: usize| Some(TreeKey::Select(rows[i.min(rows.len() - 1)].key()));
-    let row = at.map(|i| &rows[i]);
-    match key {
-        "down" => pick(at.map_or(0, |i| i + 1)),
-        "up" => pick(at.map_or(0, |i| i.saturating_sub(1))),
-        "home" => pick(0),
-        "end" => pick(rows.len() - 1),
-        "right" => match row? {
-            r if r.folder && !r.expanded => Some(TreeKey::Expand(r.path.clone())),
-            r if r.folder => pick(at? + 1),
-            _ => None,
-        },
-        "left" => match row? {
-            r if r.folder && r.expanded => Some(TreeKey::Collapse(r.path.clone())),
-            r => {
-                let (parent, _) = r.path.rsplit_once('/')?;
-                Some(TreeKey::Select(format!("d:{parent}")))
-            }
-        },
-        "enter" | "space" => match row? {
-            r if r.folder && r.expanded => Some(TreeKey::Collapse(r.path.clone())),
-            r if r.folder => Some(TreeKey::Expand(r.path.clone())),
-            r => Some(TreeKey::Open(r.path.clone())),
-        },
-        "f2" => row
-            .filter(|r| !r.reserved)
-            .map(|r| TreeKey::Move(r.clone())),
-        "delete" | "backspace" => row
-            .filter(|r| !r.reserved)
-            .map(|r| TreeKey::Delete(r.clone())),
-        _ => None,
-    }
+/// What one folder holds itself. The root is `""` and leaves the reserved
+/// files out: Drive shows those by role.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FolderPage<'a> {
+    pub folders: Vec<FolderEntry>,
+    pub files: Vec<&'a InternFile>,
 }
 
 /// A reserved root file's role, shown beside its name so a look-alike name
@@ -102,8 +43,8 @@ pub fn reserved_role(path: &str) -> Option<&'static str> {
 }
 
 /// The reserved files in the order they matter to a person: who the Intern is,
-/// what it keeps, then the rules set for it. Drive names them by role above
-/// the tree, which then holds only what was added.
+/// what it keeps, then the rules set for it. Drive shows them by role, above
+/// what was added.
 pub const ABOUT_FILES: [&str; 8] = [
     "SOUL.md",
     "INSTRUCTIONS.md",
@@ -137,21 +78,22 @@ pub fn document_preview(content: &str) -> Option<String> {
     heading
 }
 
-/// Each live file's newest version; `files` may be a whole history.
+/// Each live file's newest version, in the order the files came; `files` may
+/// be a whole history.
 pub fn latest(files: &[InternFile]) -> Vec<&InternFile> {
-    let mut newest: BTreeMap<&str, &InternFile> = BTreeMap::new();
+    let mut newest: BTreeMap<&str, u32> = BTreeMap::new();
     for file in files {
-        if newest
-            .get(file.path.as_str())
-            .is_none_or(|f| f.version < file.version)
-        {
-            newest.insert(&file.path, file);
-        }
+        let version = newest.entry(&file.path).or_default();
+        *version = (*version).max(file.version);
     }
-    newest.into_values().filter(|f| !f.deleted).collect()
+    files
+        .iter()
+        .filter(|f| !f.deleted && newest.get(f.path.as_str()) == Some(&f.version))
+        .collect()
 }
 
-fn parent(path: &str) -> &str {
+/// The folder `path` is in; the root is `""`.
+pub fn parent(path: &str) -> &str {
     path.rsplit_once('/').map_or("", |(parent, _)| parent)
 }
 
@@ -171,97 +113,114 @@ fn all_folders(files: &[&InternFile], folders: &[String]) -> BTreeSet<String> {
     all
 }
 
-/// The rows shown with `expanded` folders open.
-pub fn tree_rows(
-    files: &[InternFile],
-    folders: &[String],
-    expanded: &BTreeSet<String>,
-) -> Vec<FileRow> {
+pub fn file_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+/// What a file calls itself: a Markdown file's first heading, else its name.
+pub fn document_title(file: &InternFile) -> String {
+    let name = file_name(&file.path);
+    if !name.to_lowercase().ends_with(".md") {
+        return name.to_owned();
+    }
+    file.content
+        .lines()
+        .find_map(|line| line.trim_end().strip_prefix("# "))
+        .map(|title| title.replace("**", "").replace('`', "").trim().to_owned())
+        .filter(|title| !title.is_empty())
+        .unwrap_or_else(|| name.to_owned())
+}
+
+/// The text under the title, without the heading the title came from when
+/// the file opens with it.
+pub fn document_body(file: &InternFile) -> &str {
+    let content = file.content.trim_start();
+    if !file.path.to_lowercase().ends_with(".md") || !content.starts_with("# ") {
+        return &file.content;
+    }
+    content.split_once('\n').map_or("", |(_, rest)| rest)
+}
+
+/// The newest first. Files without a date keep the order they came in, last.
+fn newest_first(files: &mut [&InternFile]) {
+    files.sort_by_key(|f| std::cmp::Reverse(f.updated_at));
+}
+
+fn is_reserved(file: &InternFile) -> bool {
+    RESERVED_FILES.contains(&file.path.as_str())
+}
+
+/// Every file people and the Intern added, newest first.
+pub fn recent_files(files: &[InternFile]) -> Vec<&InternFile> {
+    let mut found = latest(files);
+    found.retain(|f| !is_reserved(f));
+    newest_first(&mut found);
+    found
+}
+
+/// What `at` holds directly: its folders by name and its files newest first.
+pub fn folder_page<'a>(files: &'a [InternFile], folders: &[String], at: &str) -> FolderPage<'a> {
     let live = latest(files);
-    let all = all_folders(&live, folders);
-    let mut children: BTreeMap<&str, Vec<FileRow>> = BTreeMap::new();
-    let name = |path: &str| path.rsplit('/').next().unwrap_or(path).to_owned();
-    for folder in &all {
-        children.entry(parent(folder)).or_default().push(FileRow {
-            path: folder.clone(),
-            name: name(folder),
-            depth: 0,
-            folder: true,
-            expanded: expanded.contains(folder),
-            version: None,
-            reserved: false,
-            conflict: false,
-        });
-    }
+    let mut counts: BTreeMap<String, usize> = all_folders(&live, folders)
+        .into_iter()
+        .filter(|f| parent(f) == at)
+        .map(|f| (f, 0))
+        .collect();
     for file in &live {
-        children
-            .entry(parent(&file.path))
-            .or_default()
-            .push(FileRow {
-                path: file.path.clone(),
-                name: name(&file.path),
-                depth: 0,
-                folder: false,
-                expanded: false,
-                version: Some(file.version),
-                reserved: RESERVED_FILES.contains(&file.path.as_str()),
-                conflict: all.contains(&file.path),
-            });
-    }
-    for path in RESERVED_FILES {
-        if !live.iter().any(|f| f.path == path) {
-            children.entry("").or_default().push(FileRow {
-                path: path.to_owned(),
-                name: path.to_owned(),
-                depth: 0,
-                folder: false,
-                expanded: false,
-                version: None,
-                reserved: true,
-                conflict: false,
-            });
-        }
-    }
-    for rows in children.values_mut() {
-        rows.sort_by(|a, b| {
-            b.folder
-                .cmp(&a.folder)
-                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-        });
-    }
-    let mut out = Vec::new();
-    fn walk(
-        at: &str,
-        depth: usize,
-        children: &BTreeMap<&str, Vec<FileRow>>,
-        out: &mut Vec<FileRow>,
-    ) {
-        for row in children.get(at).into_iter().flatten() {
-            out.push(FileRow {
-                depth,
-                ..row.clone()
-            });
-            if row.folder && row.expanded {
-                walk(&row.path, depth + 1, children, out);
+        for above in ancestors(&file.path) {
+            if let Some(count) = counts.get_mut(&above) {
+                *count += 1;
             }
         }
     }
-    walk("", 0, &children, &mut out);
-    out
+    let mut folders: Vec<_> = counts
+        .into_iter()
+        .map(|(path, files)| FolderEntry { path, files })
+        .collect();
+    folders.sort_by_key(|f| f.name().to_lowercase());
+    let mut own: Vec<_> = live
+        .into_iter()
+        .filter(|f| parent(&f.path) == at && !is_reserved(f))
+        .collect();
+    newest_first(&mut own);
+    FolderPage {
+        folders,
+        files: own,
+    }
 }
 
-/// Top-level folders holding something, opened the first time Drive shows.
-pub fn initially_open(files: &[InternFile], folders: &[String]) -> BTreeSet<String> {
-    let live = latest(files);
-    all_folders(&live, folders)
-        .into_iter()
-        .filter(|f| !f.contains('/'))
-        .filter(|f| {
-            let inside = format!("{f}/");
-            live.iter().any(|file| file.path.starts_with(&inside))
-                || folders.iter().any(|g| g.starts_with(&inside))
-        })
-        .collect()
+/// `at`, or the nearest folder above it that is still there: one deleted or
+/// moved elsewhere leaves you there.
+pub fn nearest_folder(files: &[InternFile], folders: &[String], at: &str) -> String {
+    let all = all_folders(&latest(files), folders);
+    let mut at = at;
+    while !at.is_empty() && !all.contains(at) {
+        at = parent(at);
+    }
+    at.to_owned()
+}
+
+/// Files whose title or path holds every word of `query`, newest first.
+pub fn search_files<'a>(files: &'a [InternFile], query: &str) -> Vec<&'a InternFile> {
+    let query = query.to_lowercase();
+    let mut found = latest(files);
+    found.retain(|f| {
+        let role = reserved_role(&f.path).unwrap_or_default();
+        let text = format!("{} {} {role}", document_title(f), f.path).to_lowercase();
+        query.split_whitespace().all(|word| text.contains(word))
+    });
+    newest_first(&mut found);
+    found
+}
+
+/// The heading a file sits under. `midnight` is the start of the reader's day.
+pub fn age_group(updated_at: Option<i64>, midnight: i64) -> &'static str {
+    const DAY: i64 = 86_400_000;
+    match updated_at {
+        Some(at) if at >= midnight => "Today",
+        Some(at) if at >= midnight - 6 * DAY => "This week",
+        _ => "Earlier",
+    }
 }
 
 /// Every live file under `folder` at its newest version: what a folder move
@@ -336,10 +295,10 @@ pub fn reserved_about(path: &str) -> Option<&'static str> {
 mod tests {
     use super::*;
 
-    /// Drive leaves reserved files out of its tree, so one missing here could
-    /// not be opened at all.
+    /// Drive leaves reserved files out of its folders, so one missing here
+    /// could not be opened at all.
     #[test]
-    fn every_reserved_file_has_a_row_in_drive() {
+    fn every_reserved_file_is_shown_in_drive() {
         let (mut about, mut reserved) = (ABOUT_FILES, RESERVED_FILES);
         about.sort();
         reserved.sort();

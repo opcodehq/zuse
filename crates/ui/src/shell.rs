@@ -9688,7 +9688,7 @@ impl Shell {
             return None;
         }
 
-        let theme = Theme::of(cx);
+        let theme = &self.intern_top_theme(Theme::of(cx), cx);
         let (maximize_id, maximize_glyph) = if window.is_maximized() {
             ("window-restore", "\u{e923}")
         } else {
@@ -9818,10 +9818,11 @@ impl Shell {
             return Vec::new();
         };
         let theme = Theme::of(cx);
+        let right_theme = self.intern_top_theme(theme, cx);
         let is_maximized = window.is_maximized();
         // Ids can be per-button (not per-side): the layout parser dedups, so
         // a button never appears on both sides at once.
-        let strip = |buttons: &[Option<gpui::WindowButton>]| {
+        let strip = |buttons: &[Option<gpui::WindowButton>], theme: &Theme| {
             div()
                 .absolute()
                 .top_0()
@@ -9866,10 +9867,14 @@ impl Shell {
         };
         let mut out = Vec::new();
         if layout.left[0].is_some() {
-            out.push(strip(&layout.left).left_0().into_any_element());
+            out.push(strip(&layout.left, theme).left_0().into_any_element());
         }
         if layout.right[0].is_some() {
-            out.push(strip(&layout.right).right_0().into_any_element());
+            out.push(
+                strip(&layout.right, &right_theme)
+                    .right_0()
+                    .into_any_element(),
+            );
         }
         out
     }

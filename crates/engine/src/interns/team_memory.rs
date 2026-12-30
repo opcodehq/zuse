@@ -200,11 +200,10 @@ impl Interns {
             )
             .with_context(|| format!("Team memory file {path} version {version} not found"))?;
         Ok(InternFile {
-            item_id: None,
             path: path.to_owned(),
             version,
             content,
-            deleted: false,
+            ..Default::default()
         })
     }
 

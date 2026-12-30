@@ -2559,3 +2559,4 @@ pub fn initialize(cx: &mut App) {
 pub mod intern_avatar;
 pub mod intern_issue_timeline;
 pub mod intern_issues;
+pub mod intern_panel_parts;

@@ -1,11 +1,14 @@
 //! Coordinator chrome; commands use the same engine authority as external clients.
 mod drive;
+mod overview;
 use super::intern_forms::{Form, InternAfter, Kind};
 use super::*;
+pub(super) use drive::DriveStep;
 use zuse_protocol::interns::*;
 use zuse_protocol::presentation::intern_panel::{
     INTERN_SECTIONS, InternPage, InternPanelTabs, InternTab, finished_intern_threads,
 };
+use zuse_viewport::intern_panel_parts as parts;
 
 #[derive(Default)]
 pub(super) struct InternUi {
@@ -55,15 +58,7 @@ pub(super) struct InternUi {
     files: Vec<InternFile>,
     /// The Intern `files` came from, kept while a reload is in flight.
     files_intern: Option<String>,
-    /// Drive's open folders and selected row, for the Intern in `tree_intern`.
-    tree_open: std::collections::BTreeSet<String>,
-    tree_selected: Option<String>,
-    tree_intern: Option<String>,
-    /// The created folders of the Intern Drive last showed.
-    tree_folders: Vec<String>,
-    /// Keyboard focus of the file tree: arrows move, Enter opens, F2 moves,
-    /// Delete deletes.
-    tree_focus: Option<FocusHandle>,
+    drive: drive::Drive,
     /// Threads just archived here. The engine applies it on its next pass, a
     /// few seconds later; until then the row should already be gone.
     archiving: std::collections::HashMap<String, std::time::Instant>,
@@ -118,32 +113,15 @@ fn section(text: impl Into<SharedString>, theme: &Theme) -> gpui::Div {
         .text_color(theme.text_muted)
         .child(text.into())
 }
-/// A section heading's quiet icon button, at the panel's right edge.
-fn heading_button(
+/// A filled icon button beside a heading.
+fn tool(
     id: &'static str,
     glyph: &'static str,
     label: &'static str,
-    theme: &Theme,
     callback: impl Fn(&mut Shell, &gpui::ClickEvent, &mut Window, &mut Context<Shell>) + 'static,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
-    div()
-        .id(id)
-        .debug_selector(move || id.into())
-        .role(gpui::Role::Button)
-        .aria_label(label)
-        .tab_index(0)
-        .tip(label)
-        .size(px(24.0))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(6.0))
-        .cursor_pointer()
-        .hover(|d| d.bg(theme.element_hover))
-        .focus_visible(|d| d.bg(theme.element_hover))
-        .child(icon(glyph).size(px(14.0)).text_color(theme.text_muted))
+    parts::tool(id, glyph, label, false)
         .on_click(cx.listener(callback))
         .into_any_element()
 }
@@ -223,7 +201,7 @@ fn thread_action(
         .items_center()
         .justify_center()
         .rounded(px(6.0))
-        .bg(gpui::rgb(0x242424))
+        .bg(theme.surface_raised)
         .cursor_pointer()
         .tip(label)
         .child(
@@ -310,19 +288,8 @@ fn section_icon(tab: InternTab) -> &'static str {
     }
 }
 
-/// Side of a collapsed section button.
+/// Height of the strip's buttons, and side of a folded section.
 const SECTION_BUTTON: f32 = 28.0;
-
-/// Gap between section buttons.
-const SECTION_GAP: f32 = 2.0;
-
-/// Width of the expanded section button, sized for the longest visible
-/// label so the group keeps one width whichever section is open.
-fn section_width(visible: &[InternTab]) -> f32 {
-    let label = visible.iter().map(|t| t.label_width()).fold(0.0, f32::max);
-    // Padding, the 13px icon and the gap before the label.
-    10.0 + 13.0 + 6.0 + label + 10.0
-}
 
 /// The tab label for `url`: `#123`.
 fn pull_request_label(url: &str) -> String {
@@ -1391,81 +1358,74 @@ impl Shell {
         }
     }
 
-    /// Fixed section buttons, the open tabs, then the page actions and the
-    /// `…` menu. Sections are icons; the current one shows its label at a
-    /// fixed width so nothing after it moves when switching.
+    /// The sections by name, then the page actions and the `…` menu. While
+    /// pages are open the sections fold to icons to make room for their tabs.
     fn intern_tab_bar(
         &self,
         intern: &Intern,
-        visible: &[InternTab],
         editing: bool,
-        theme: &Theme,
+        panel: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let theme = &self.intern_top_theme(panel, cx);
         let tabs = &self.intern_ui.tabs;
-        let expanded_section = tabs.expanded_section().filter(|_| !editing);
-        let expanded_width = crate::typography::ui_rems(section_width(visible));
-        let mut sections = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            // Sized to its buttons: with an issue or pull request tab
-            // active every section is an icon, and the tabs follow the
-            // separator right after them instead of after reserved room.
-            .gap(crate::typography::ui_rems(SECTION_GAP));
-        for &tab in visible {
+        let folded = !tabs.open_tabs().is_empty() || editing;
+        let current = tabs.expanded_section().filter(|_| !editing);
+        let mut sections =
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(if folded { 2.0 } else { 20.0 }));
+        for tab in INTERN_SECTIONS {
             let label = if tab == InternTab::Issues {
                 "Work"
             } else {
                 tab.label()
             };
-            let expanded = Some(tab) == expanded_section;
-            let active = expanded;
+            let active = Some(tab) == current;
             let color = if active {
-                super::tabs::active_tab_text_color(theme)
+                theme.text_strong
             } else {
                 theme.text_muted
             };
-            let button = crate::surface_chrome::workspace_tab(
-                SharedString::from(format!("intern-tab-{label}")),
-                active,
-                theme,
-            )
-            .role(gpui::Role::Tab)
-            .aria_label(label)
-            .aria_selected(active)
-            .debug_selector(move || format!("intern-tab-{label}"))
-            .h(px(SECTION_BUTTON))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .gap(px(6.0))
-            .cursor_pointer()
-            .text_size(crate::typography::ui_rems(12.5))
-            .text_color(color)
-            .when(active, |d| d.font_weight(gpui::FontWeight::MEDIUM))
-            .map(|d| {
-                if tabs.open_tabs().is_empty() && !editing {
-                    return d.px(px(8.)).child(div().whitespace_nowrap().child(label));
-                }
-                let d = d.child(
-                    icon(section_icon(tab))
-                        .size(px(13.))
-                        .flex_none()
-                        .text_color(color),
-                );
-                if expanded {
-                    d.w(expanded_width)
-                        .child(div().whitespace_nowrap().child(label))
-                } else {
-                    d.w(crate::typography::ui_rems(SECTION_BUTTON)).tip(label)
-                }
-            })
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.show_intern_page(InternPage::Section(tab), cx);
-            }));
-            sections = sections.child(button);
+            let id = SharedString::from(format!("intern-tab-{label}"));
+            let button = if folded {
+                crate::surface_chrome::workspace_tab(id, active, theme)
+                    .w(px(SECTION_BUTTON))
+                    .tip(label)
+                    .child(
+                        icon(section_icon(tab))
+                            .size(px(14.))
+                            .flex_none()
+                            .text_color(color),
+                    )
+            } else {
+                let strong = theme.text_strong;
+                div()
+                    .id(id)
+                    .hover(move |d| d.text_color(strong))
+                    .child(div().whitespace_nowrap().child(label))
+            };
+            sections = sections.child(
+                button
+                    .role(gpui::Role::Tab)
+                    .aria_label(label)
+                    .aria_selected(active)
+                    .debug_selector(move || format!("intern-tab-{label}"))
+                    .h(px(SECTION_BUTTON))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .text_size(crate::typography::ui_rems(13.0))
+                    .text_color(color)
+                    .when(active, |d| d.font_weight(gpui::FontWeight::MEDIUM))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.show_intern_page(InternPage::Section(tab), cx);
+                    })),
+            );
         }
 
         let mut open = div()
@@ -1526,7 +1486,7 @@ impl Shell {
             }));
         let overflow = if overflow_open {
             let closing = self.intern_ui.overflow.closing_since();
-            let menu = self.intern_overflow_menu(intern, theme, cx);
+            let menu = self.intern_overflow_menu(intern, panel, cx);
             overflow
                 .relative()
                 .child(popover::anchored_menu_below_end(
@@ -1546,9 +1506,9 @@ impl Shell {
             .gap(px(4.0))
             .h(px(40.0))
             .flex_none()
-            .px(px(8.0))
-            .border_b_1()
-            .border_color(theme.border)
+            .pl(px(if folded { 8.0 } else { 16.0 }))
+            .pr(px(8.0))
+            .bg(theme.panel_bg())
             .child(sections)
             .child(
                 div()
@@ -1609,8 +1569,8 @@ impl Shell {
             }
             InternPage::File(path) => (
                 format!("file-{path}"),
-                path.clone(),
-                None,
+                self.intern_file_label(path),
+                Some(path.clone()),
                 glyph(icons::DOCUMENT),
             ),
             InternPage::PullRequest(url) => (
@@ -1924,12 +1884,11 @@ impl Shell {
         } else {
             vec![]
         };
-        let visible = INTERN_SECTIONS;
         let editing = self.intern_editor_open(cx);
-        let tab_bar = self.intern_tab_bar(&intern, &visible, editing, &theme, cx);
+        let tab_bar = self.intern_tab_bar(&intern, editing, &theme, cx);
         if editing {
             let editor = self.render_intern_editor(&intern, window, cx);
-            return self.intern_inspector_frame(&theme, tab_bar, editor);
+            return self.intern_inspector_frame(&theme, tab_bar, editor, cx);
         }
         // A subagent or a diff opened from the coordinator chat fills the
         // panel below its strip, as it would the surface host.
@@ -1942,7 +1901,7 @@ impl Shell {
             let content = self
                 .render_surface_body(surface, cx)
                 .unwrap_or_else(|| Empty.into_any_element());
-            return self.intern_inspector_frame(&theme, tab_bar, content);
+            return self.intern_inspector_frame(&theme, tab_bar, content, cx);
         }
         if let InternPage::PullRequest(url) = self.intern_ui.tabs.active().clone() {
             let page = self
@@ -1996,6 +1955,7 @@ impl Shell {
                     &theme,
                     tab_bar,
                     content.child(page).into_any_element(),
+                    cx,
                 );
             }
             let device = intern.config.home_device_id.clone();
@@ -2035,40 +1995,14 @@ impl Shell {
                     .text_color(theme.text_muted)
                     .child("Loading pull request…")
                     .into_any_element(),
+                cx,
             );
         }
-        let body = match self.intern_ui.tabs.active().clone() {
-            InternPage::Section(InternTab::Overview) => {
-                let header = self.intern_overview(&intern, &theme, cx);
-                let work = self.intern_issue_surface(&intern, true, cx);
-                // A task being written has the page to itself.
-                let creating = self
-                    .intern_ui
-                    .issues
-                    .as_ref()
-                    .is_some_and(|panel| panel.read(cx).creating());
-                let repositories = (!creating)
-                    .then(|| self.intern_repositories(&intern, &theme, cx))
-                    .flatten();
-                let snapshot = self.intern_ui.snapshot;
-                let automations = (!creating)
-                    .then(|| self.intern_automations_section(&intern, snapshot, &theme, cx));
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(20.))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(12.))
-                            .child(header)
-                            .children(repositories),
-                    )
-                    .child(work)
-                    .children(automations)
-                    .into_any_element()
-            }
+        let page = self.intern_ui.tabs.active().clone();
+        // The Overview's stage reaches the panel's edges.
+        let padded = page != InternPage::Section(InternTab::Overview);
+        let body = match page {
+            InternPage::Section(InternTab::Overview) => self.intern_overview(&intern, &theme, cx),
             InternPage::Section(InternTab::Issues) | InternPage::Issue(_) => {
                 self.intern_issue_surface(&intern, false, cx)
             }
@@ -2088,14 +2022,10 @@ impl Shell {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .px(px(16.0))
-            .py(px(16.0))
-            .flex()
-            .flex_col()
-            .gap(px(18.0))
+            .when(padded, |d| d.px(px(16.0)).pt(px(8.0)).pb(px(24.0)))
             .child(body)
             .into_any_element();
-        self.intern_inspector_frame(&theme, tab_bar, body)
+        self.intern_inspector_frame(&theme, tab_bar, body, cx)
     }
 
     /// The panel sits in the same inset card as a chat's right pane.
@@ -2104,8 +2034,10 @@ impl Shell {
         theme: &Theme,
         tab_bar: AnyElement,
         body: AnyElement,
+        cx: &App,
     ) -> AnyElement {
         let gutter = self.workspace_gutter();
+        let top = self.intern_top_theme(theme, cx).panel_bg();
         let card = div()
             .id("intern-inspector")
             .debug_selector(|| "intern-inspector".into())
@@ -2114,8 +2046,6 @@ impl Shell {
             .flex_col()
             .bg(theme.panel_bg())
             .overflow_hidden()
-            // The content row spans the window; clear the title bar's controls.
-            .pt(px(Theme::TITLEBAR_HEIGHT - gutter))
             .map(|card| {
                 if gutter > 0.0 {
                     Self::inset_pane_card(card)
@@ -2123,6 +2053,17 @@ impl Shell {
                     card.border_l_1().border_color(theme.border)
                 }
             })
+            // The content row spans the window; clear the title bar's controls.
+            .child(
+                div()
+                    .h(px(Theme::TITLEBAR_HEIGHT - gutter))
+                    .flex_none()
+                    .bg(top)
+                    // A card clips to its box, not to its rounded corners.
+                    .when(gutter > 0.0, |d| {
+                        d.rounded_t(px(zuse_viewport::workspace_style::RADIUS - 1.0))
+                    }),
+            )
             .child(tab_bar)
             .when(self.intern_ui.snapshot, |card| {
                 card.child(muted("Saved snapshot", theme).px(px(18.)).py(px(4.)))
@@ -2283,143 +2224,6 @@ impl Shell {
         panel.into_any_element()
     }
 
-    /// Status, pause control and purpose. The shared issue surface follows.
-    fn intern_overview(
-        &mut self,
-        intern: &Intern,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let working = self
-            .intern_thread_list(intern, true, cx)
-            .iter()
-            .filter(|entry| entry.mark == ThreadPhase::Working)
-            .count();
-        let computer = self.state.read(cx).cloud_intern_computer_status(&intern.id);
-        let (status_color, status) = match intern.status {
-            InternStatus::Active if working > 0 => (
-                theme.success,
-                if working == 1 {
-                    "1 thread working".to_owned()
-                } else {
-                    format!("{working} threads working")
-                },
-            ),
-            InternStatus::Active => (theme.success, "Active".to_owned()),
-            InternStatus::Paused => (theme.warning, "Paused".to_owned()),
-            InternStatus::Stopped => (theme.text_faint, "Stopped".to_owned()),
-            InternStatus::Archived => (theme.text_faint, "Archived".to_owned()),
-        };
-        // Active is the normal state, so only work in progress and a stopped
-        // Intern get a status line. A cloud Intern's computer always shows
-        // whether it is starting, running, asleep or failed.
-        let idle = intern.status == InternStatus::Active && working == 0;
-        let (status_color, status) = match computer {
-            Some(computer) if idle => (
-                if computer == zuse_protocol::interns::ComputerStatus::Failed {
-                    theme.danger
-                } else {
-                    status_color
-                },
-                computer.label().to_owned(),
-            ),
-            Some(computer) => (status_color, format!("{status} · {}", computer.label())),
-            None => (status_color, status),
-        };
-        let idle = idle && computer.is_none();
-        let tracked = intern
-            .issues
-            .iter()
-            .filter(|i| i.details.status != InternIssueStatus::Canceled)
-            .count();
-        let done = intern
-            .issues
-            .iter()
-            .filter(|i| i.details.status == InternIssueStatus::Done)
-            .count();
-        let progress = (tracked > 0).then(|| format!("{done} of {tracked} done"));
-        let line = match (idle, progress) {
-            (true, progress) => progress,
-            (false, Some(progress)) => Some(format!("{status} · {progress}")),
-            (false, None) => Some(status),
-        };
-        let face = super::intern_avatar::intern_face_in(
-            self.intern_state(cx).read(cx),
-            self.state.read(cx),
-            intern,
-            cx,
-        );
-        let identity = div()
-            .flex_1()
-            .min_w_0()
-            .child(
-                div()
-                    .truncate()
-                    .text_size(crate::typography::ui_rems(17.))
-                    .line_height(crate::typography::ui_rems(24.))
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_color(theme.text_strong)
-                    .child(intern.config.name.clone()),
-            )
-            .when_some(line, |d, line| {
-                d.child(
-                    div()
-                        .debug_selector(|| "intern-overview-status".into())
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .text_size(crate::typography::ui_rems(12.))
-                        .line_height(crate::typography::ui_rems(18.))
-                        .text_color(theme.text_muted)
-                        .when(!idle, |d| {
-                            d.child(
-                                div()
-                                    .size(px(6.))
-                                    .flex_none()
-                                    .rounded_full()
-                                    .bg(status_color),
-                            )
-                        })
-                        .child(div().min_w_0().truncate().child(line)),
-                )
-            });
-        // Issues and decisions waiting on the user are the Needs you section
-        // of the shared issue surface below.
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(12.))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(14.))
-                    .child(intern_mascot(&face, 48.))
-                    .child(identity),
-            )
-            .children(self.intern_setup_issue(intern, computer, theme, cx))
-            // The purpose's first words; its document has the rest.
-            .when(!intern.config.purpose.trim().is_empty(), |d| {
-                d.child(
-                    div()
-                        .id("intern-overview-purpose")
-                        .role(gpui::Role::Button)
-                        .aria_label("Open purpose")
-                        .cursor_pointer()
-                        .text_size(crate::typography::ui_rems(13.))
-                        .line_height(crate::typography::ui_rems(20.0))
-                        .text_color(theme.text_muted)
-                        .hover(|d| d.text_color(theme.text))
-                        .line_clamp(3)
-                        .child(SensitiveText::new(intern.config.purpose.clone()))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.show_intern_page(InternPage::File("INSTRUCTIONS.md".into()), cx)
-                        })),
-                )
-            })
-            .into_any_element()
-    }
-
     /// Why the Intern's computer couldn't be set up, in the computer menu's
     /// words, with Retry for the Intern's owner while the server takes one.
     fn intern_setup_issue(
@@ -2529,58 +2333,6 @@ impl Shell {
         })
         .detach();
         cx.notify();
-    }
-
-    /// The repositories this Intern works in, as a quiet line.
-    fn intern_repositories(
-        &mut self,
-        intern: &Intern,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let names: Vec<(String, String)> = {
-            let state = self.intern_state(cx).read(cx);
-            intern
-                .config
-                .repositories
-                .iter()
-                .filter_map(|repository| {
-                    let space = state.spaces.iter().find(|s| s.id == repository.space_id)?;
-                    let name = space
-                        .name
-                        .clone()
-                        .or_else(|| space.path.rsplit('/').next().map(str::to_owned))?;
-                    Some((space.id.clone(), name))
-                })
-                .collect()
-        };
-        // Not every Intern needs a repository; Edit adds one.
-        if names.is_empty() {
-            return None;
-        }
-        Some(
-            div()
-                .flex()
-                .flex_wrap()
-                .gap_x(px(14.0))
-                .gap_y(px(6.0))
-                .text_size(crate::typography::ui_rems(12.0))
-                .text_color(theme.text_muted)
-                .children(names.into_iter().map(|(id, name)| {
-                    div()
-                        .id(SharedString::from(format!("intern-overview-repo-{id}")))
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .child(
-                            icon(icons::FOLDER)
-                                .size(px(13.0))
-                                .text_color(theme.text_faint),
-                        )
-                        .child(name)
-                }))
-                .into_any_element(),
-        )
     }
 
     pub(super) fn intern_manage(
@@ -2706,29 +2458,24 @@ impl Shell {
     ) -> AnyElement {
         let workers = self.intern_thread_list(intern, true, cx);
         let new_intern = intern.clone();
-        let mut threads = div().flex().flex_col().gap(px(2.0)).child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(section(format!("Threads · {}", workers.len()), theme))
-                .child(heading_button(
-                    "intern-new-worker",
-                    icons::PLUS,
-                    "New thread",
-                    theme,
-                    move |this, _, _, cx| {
-                        this.open_intern_dialog(new_intern.clone(), Kind::Thread(None), cx)
-                    },
-                    cx,
-                )),
+        let mut threads = div().flex().flex_col().gap(px(8.0)).child(
+            parts::heading(format!("Threads · {}", workers.len())).child(tool(
+                "intern-new-worker",
+                icons::PLUS,
+                "New thread",
+                move |this, _, _, cx| {
+                    this.open_intern_dialog(new_intern.clone(), Kind::Thread(None), cx)
+                },
+                cx,
+            )),
         );
         if workers.is_empty() {
-            threads = threads.child(muted(
+            threads = threads.child(parts::hint(
                 "Threads this Intern starts or adopts appear here.",
-                theme,
             ));
         }
+        let mut card = parts::card();
+        let any = !workers.is_empty();
         for worker in workers {
             let id = worker.chat_id.clone();
             // The same mark and name the strip above the composer shows.
@@ -2739,7 +2486,7 @@ impl Shell {
             let row_group = SharedString::from(format!("intern-thread-row-{id}"));
             let mut actions = div()
                 .absolute()
-                .right(px(4.0))
+                .right(px(8.0))
                 .top(px(0.0))
                 .bottom(px(0.0))
                 .flex()
@@ -2793,22 +2540,12 @@ impl Shell {
                     cx,
                 ));
             }
-            threads = threads.child(
-                div()
-                    .id(SharedString::from(format!("intern-open-{id}")))
-                    .group(row_group)
-                    .role(gpui::Role::Button)
+            card = card.child(
+                parts::line(format!("intern-open-{id}"))
+                    .group(row_group.clone())
                     .aria_label(SharedString::from(name.clone()))
                     .relative()
-                    .mx(px(-8.0))
-                    .flex()
-                    .items_center()
-                    .gap(px(10.0))
-                    .px(px(8.0))
-                    .py(px(5.0))
-                    .rounded(px(6.0))
-                    .cursor_pointer()
-                    .hover(|d| d.bg(theme.element_hover))
+                    .h(px(48.0))
                     .child(zuse_viewport::intern_issues::thread_mark_icon(
                         format!("intern-threads-mark-{id}"),
                         mark,
@@ -2822,24 +2559,20 @@ impl Shell {
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(crate::typography::ui_rems(13.0))
-                                    .text_color(theme.text)
+                                    .line_height(px(18.0))
                                     .child(SensitiveText::new(name)),
                             )
                             .child(
                                 div()
-                                    .text_size(crate::typography::ui_rems(11.0))
+                                    .text_size(crate::typography::ui_rems(12.0))
+                                    .line_height(px(16.0))
                                     .text_color(theme.text_faint)
                                     .child(status),
                             ),
                     )
                     .children(self.intern_worker_usage(intern, &id, cx).map(|cost| {
-                        div()
-                            .flex_none()
-                            .pr(px(18.))
-                            .text_size(px(11.))
-                            .text_color(theme.text_muted)
-                            .child(SensitiveText::new(cost))
+                        parts::line_note(SensitiveText::new(cost))
+                            .group_hover(row_group.clone(), |d| d.invisible())
                     }))
                     .child(actions)
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -2848,7 +2581,10 @@ impl Shell {
                     })),
             );
         }
-        let mut view = div().flex().flex_col().gap(px(14.0)).child(threads);
+        if any {
+            threads = threads.child(card);
+        }
+        let mut view = div().flex().flex_col().gap(px(20.0)).child(threads);
         if let Some(finished) = self.intern_finished_threads(intern, theme, cx) {
             view = view.child(finished);
         }
@@ -2856,39 +2592,43 @@ impl Shell {
         if intern.previous_coordinator_chats.is_empty() {
             return view.into_any_element();
         }
-        let mut coordinator = div()
+        let row = |id: String, glyph: &'static str, title: String| {
+            parts::line(id)
+                .aria_label(SharedString::from(title.clone()))
+                .child(
+                    icon(glyph)
+                        .size(px(14.0))
+                        .flex_none()
+                        .text_color(theme.text_muted),
+                )
+                .child(parts::line_title(title))
+        };
+        let current = intern.coordinator_chat_id.clone();
+        let mut card = parts::card().child(
+            row(
+                "intern-current-conversation".into(),
+                icons::CHAT_ROUND_LINE,
+                "Current conversation".into(),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| this.open_chat(current.clone(), cx))),
+        );
+        for (index, id) in intern.previous_coordinator_chats.iter().enumerate().rev() {
+            let open = id.clone();
+            card = card.child(
+                row(
+                    format!("intern-history-{id}"),
+                    icons::HISTORY,
+                    format!("Conversation {}", index + 1),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.open_chat(open.clone(), cx))),
+            );
+        }
+        let coordinator = div()
             .flex()
             .flex_col()
-            .gap(px(2.0))
-            .child(section("Conversations", theme));
-        let current = intern.coordinator_chat_id.clone();
-        coordinator = coordinator.child(list_row(
-            "intern-current-conversation",
-            icons::CHAT_ROUND_LINE,
-            theme.text_muted,
-            "Current conversation".to_owned(),
-            None,
-            theme,
-            move |this, _, _, cx| {
-                this.open_chat(current.clone(), cx);
-            },
-            cx,
-        ));
-        for (index, id) in intern.previous_coordinator_chats.iter().enumerate().rev() {
-            let id = id.clone();
-            coordinator = coordinator.child(list_row(
-                format!("intern-history-{id}"),
-                icons::HISTORY,
-                theme.text_faint,
-                format!("Conversation {}", index + 1),
-                None,
-                theme,
-                move |this, _, _, cx| {
-                    this.open_chat(id.clone(), cx);
-                },
-                cx,
-            ));
-        }
+            .gap(px(8.0))
+            .child(parts::heading("Conversations"))
+            .child(card);
         view = view.child(coordinator);
         view.into_any_element()
     }
@@ -2909,7 +2649,7 @@ impl Shell {
             return None;
         }
         let open = self.intern_ui.finished_open;
-        let mut group = div().flex().flex_col().gap(px(2.0)).child(
+        let group = div().flex().flex_col().gap(px(8.0)).child(
             div()
                 .id("intern-finished-threads")
                 .role(gpui::Role::Button)
@@ -2919,9 +2659,10 @@ impl Shell {
                 )))
                 .flex()
                 .items_center()
-                .gap(px(4.0))
+                .gap(px(6.0))
                 .cursor_pointer()
-                .child(section(format!("Finished · {}", finished.len()), theme))
+                .tab_index(0)
+                .child(parts::heading(format!("Finished · {}", finished.len())))
                 .child(
                     icon(if open {
                         icons::ALT_ARROW_DOWN
@@ -2939,6 +2680,7 @@ impl Shell {
         if !open {
             return Some(group.into_any_element());
         }
+        let mut card = parts::card();
         for id in finished {
             let title = {
                 let state = self.intern_state(cx).read(cx);
@@ -2959,29 +2701,35 @@ impl Shell {
                 (code, cost) => code.or(cost),
             };
             let open = id.clone();
-            group = group.child(list_row(
-                format!("intern-finished-{id}"),
-                icons::CHAT_ROUND_LINE,
-                theme.text_faint,
-                title,
-                code,
-                theme,
-                move |this, _, _, cx| this.open_chat(open.clone(), cx),
-                cx,
-            ));
+            card = card.child(
+                parts::line(format!("intern-finished-{id}"))
+                    .aria_label(SharedString::from(title.clone()))
+                    .child(
+                        icon(icons::CHAT_ROUND_LINE)
+                            .size(px(14.0))
+                            .flex_none()
+                            .text_color(theme.text_faint),
+                    )
+                    .child(parts::line_title(SensitiveText::new(title)))
+                    .children(code.map(|code| parts::line_note(SensitiveText::new(code))))
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_chat(open.clone(), cx))),
+            );
         }
-        Some(group.into_any_element())
+        Some(group.child(card).into_any_element())
     }
 }
 
 /// Native visual QA of the Intern panel with seeded documents.
 #[cfg(feature = "appshots-fixture")]
 impl Shell {
-    /// Focuses Drive's tree, so key presses the window receives reach it.
-    pub fn fixture_intern_tree_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(focus) = self.intern_ui.tree_focus.clone() {
-            focus.focus(window, cx);
-        }
+    /// Searches Drive for `query`, as typing in its field would.
+    pub fn fixture_intern_search(
+        &mut self,
+        query: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_drive_search(query, window, cx);
     }
 
     /// Keep a seeded pull request tab offline once its page exists.
@@ -3012,6 +2760,7 @@ impl Shell {
         self.intern_ui.loaded =
             Some((intern.id.clone(), intern.revision, intern.activity_revision));
         self.intern_ui.dialog = None;
+        self.intern_ui.automations.fixture_show(&intern.id);
         self.close_intern_overflow(cx);
         let issue = intern
             .issues
@@ -3051,19 +2800,6 @@ impl Shell {
         match step {
             "chat" | "working" | "question" | "approval" => self.intern_ui.panel_chat = None,
             "overview" => self.show_intern_page(InternPage::Section(InternTab::Overview), cx),
-            // The Overview with Open issues and Drive folded to their headers.
-            "overview-folded" => {
-                self.show_intern_page(InternPage::Section(InternTab::Overview), cx);
-                if let Some(panel) = self.intern_ui.issues.clone() {
-                    panel.update(cx, |p, cx| {
-                        for title in ["Open issues", "Drive"] {
-                            if !p.overview_collapsed(title) {
-                                p.toggle_overview_section(title, cx);
-                            }
-                        }
-                    });
-                }
-            }
             "issue" => {
                 self.show_intern_page(InternPage::Section(InternTab::Issues), cx);
                 if let Some(page) = issue {
@@ -3088,12 +2824,11 @@ impl Shell {
                 }
             }
             "drive" => self.show_intern_page(InternPage::Section(InternTab::Drive), cx),
-            // `drive-nested`, `drive-delete`, `drive-move`, `drive-folder`,
-            // `drive-empty`: the file tree opened, with a dialog for the action.
+            // `drive-folder`, `drive-delete`, `drive-move`, `drive-new-folder`
+            // and `drive-empty`: a folder's page, a dialog over Drive, or
+            // Drive before anything was added.
             step if step.starts_with("drive-") => {
-                use zuse_protocol::{
-                    interns::RESERVED_FILES, presentation::intern_files::tree_rows,
-                };
+                use super::intern_forms::file_action;
                 if step == "drive-empty" {
                     self.intern_ui
                         .files
@@ -3104,50 +2839,31 @@ impl Shell {
                         }
                     });
                 }
-                let folders = if step == "drive-empty" {
-                    vec![]
+                let at = if step == "drive-folder" {
+                    "handoffs"
                 } else {
-                    intern.folders.clone()
+                    ""
                 };
-                self.intern_ui.tree_intern = Some(intern.id.clone());
-                self.intern_ui.tree_open = ["handoffs", "handoffs/design-references", "reports"]
-                    .map(String::from)
-                    .into();
-                self.intern_ui.tree_selected = Some("f:NOTES.md".into());
+                self.open_drive_folder(intern.id.clone(), at.into(), cx);
                 self.show_intern_page(InternPage::Section(InternTab::Drive), cx);
-                let files = self.intern_ui.files.clone();
-                let row = |path: &str| {
-                    tree_rows(&files, &folders, &self.intern_ui.tree_open)
-                        .into_iter()
-                        .find(|r| r.path == path)
+                let act = |path: &str, delete| {
+                    file_action(path, None, &self.intern_ui.files, &intern.folders, delete)
                 };
-                if step == "drive-keyboard" {
-                    self.intern_ui.tree_selected =
-                        Some("f:handoffs/design-references/sidebar.md".into());
-                }
-                if step == "drive-conflict" {
-                    // What an older engine leaves: a file over a folder.
-                    self.intern_ui.files.push(InternFile {
-                        item_id: None,
-                        path: "handoffs".into(),
-                        version: 1,
-                        content: "Written by an older engine".into(),
-                        deleted: false,
-                    });
-                    self.intern_ui.tree_selected = Some("f:handoffs".into());
-                }
                 let kind = match step {
-                    "drive-delete" => row("handoffs")
-                        .map(|r| super::intern_forms::file_action(&r, &files, &folders, true)),
-                    "drive-move" => row("reports")
-                        .map(|r| super::intern_forms::file_action(&r, &files, &folders, false)),
-                    "drive-folder" => Some(Kind::Folder("handoffs/".into())),
+                    "drive-delete" => Some(act("handoffs", true)),
+                    "drive-move" => Some(act("reports", false)),
+                    "drive-new-folder" => Some(Kind::Folder("handoffs/".into())),
                     _ => None,
                 };
                 if let Some(kind) = kind {
                     self.open_intern_dialog(intern.clone(), kind, cx);
                 }
             }
+            // One of the files people add, with a title of its own.
+            "note" => self.show_intern_page(
+                InternPage::File("handoffs/conversational-pr-research.md".into()),
+                cx,
+            ),
             // The Intern's identity, and a file it has not written.
             "identity" => self.show_intern_page(InternPage::File("SOUL.md".into()), cx),
             "unwritten" => self.show_intern_page(InternPage::File("USER.md".into()), cx),

@@ -635,7 +635,7 @@ impl RemoteFiles for DriveFiles {
                 path: text(&file["path"])?,
                 version,
                 content,
-                deleted: false,
+                ..Default::default()
             });
         }
         self.texts().insert(intern.to_owned(), texts);
@@ -706,6 +706,7 @@ impl RemoteFiles for DriveFiles {
             path: path.into(),
             version: version(&file["version"])?,
             content: file["content"].as_str().unwrap_or_default().into(),
+            updated_at: file["updatedAt"].as_i64(),
             deleted: false,
         })
     }

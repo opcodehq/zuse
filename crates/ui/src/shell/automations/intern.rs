@@ -5,6 +5,7 @@ use super::format as f;
 use super::*;
 use zuse_protocol::control::INTERN_AUTOMATIONS;
 use zuse_protocol::interns::Intern;
+use zuse_viewport::intern_panel_parts as parts;
 
 const REFRESH: std::time::Duration = std::time::Duration::from_secs(15);
 const CHECK_IN_CRON: &str = "0 * * * *";
@@ -23,6 +24,33 @@ pub(in crate::shell) struct InternAutomations {
     /// The automation shown expanded, with its review and switch.
     pub(in crate::shell) open: Option<String>,
     confirm_delete: Option<String>,
+}
+
+#[cfg(feature = "appshots-fixture")]
+impl InternAutomations {
+    /// Two automations that are on, for native visual QA.
+    pub(in crate::shell) fn fixture_show(&mut self, intern: &str) {
+        let row = |id: &str, name: &str, cron: &str, only_when_new: bool| {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "revision": 1, "createdAt": 0, "updatedAt": 0, "nextRunAt": null,
+                "config": {
+                    "projectId": a::intern_scope(intern), "name": name, "enabled": true,
+                    "triggers": [{"_tag": "schedule", "cron": cron, "timezone": "UTC"}],
+                    "action": "zapper", "prompt": name, "onlyWhenNew": only_when_new,
+                    "agent": {"harness": "codex", "model": null, "reasoning": null, "sandbox": "workspace-write"}
+                }
+            }))
+            .expect("a sample automation")
+        };
+        *self = Self {
+            intern: Some(intern.to_owned()),
+            rows: Some(vec![
+                row("check-in", "Check-ins", CHECK_IN_CRON, true),
+                row("weekly", "Weekly report", "0 9 * * 5", false),
+            ]),
+            ..Self::default()
+        };
+    }
 }
 
 fn check_in() -> a::InternAutomationDraft {
@@ -51,13 +79,13 @@ fn last_run(run: &a::AutomationRun) -> String {
 }
 
 fn line() -> gpui::Div {
-    div().min_h(px(32.0)).flex().items_center().gap(px(12.0))
+    div().min_h(px(36.0)).flex().items_center().gap(px(12.0))
 }
 
 fn name(theme: &Theme, text: String) -> gpui::Div {
     div()
-        .text_size(crate::typography::ui_rems(12.5))
-        .text_color(theme.text)
+        .text_size(crate::typography::ui_rems(13.0))
+        .text_color(theme.text_strong)
         .truncate()
         .child(SensitiveText::new(text))
 }
@@ -234,22 +262,15 @@ impl Shell {
                 .text_size(crate::typography::ui_rems(12.0))
                 .line_height(crate::typography::ui_rems(17.0))
                 .text_color(theme.text_muted)
+                .px(px(parts::OUTSET))
                 .child(SensitiveText::new(text))
         };
-        let mut section = div()
+        let section = div()
             .debug_selector(|| "intern-automations".into())
             .flex()
             .flex_col()
-            .gap(px(4.0))
-            .child(
-                div()
-                    .h(px(28.0))
-                    .flex()
-                    .items_center()
-                    .text_size(crate::typography::ui_rems(12.5))
-                    .text_color(theme.text_muted)
-                    .child("Automations"),
-            );
+            .gap(px(8.0))
+            .child(parts::heading("Automations").px(px(parts::OUTSET)));
         let Some(rows) = ui.rows.clone() else {
             if let Some(error) = &ui.error {
                 return section.child(muted(error.clone())).into_any_element();
@@ -261,7 +282,7 @@ impl Shell {
             let target = intern.clone();
             return section
                 .child(
-                    div().flex().child(
+                    div().flex().px(px(parts::OUTSET)).child(
                         controls::btn(
                             theme,
                             "intern-automations-show",
@@ -280,11 +301,13 @@ impl Shell {
                 )
                 .into_any_element();
         };
+        let mut card = parts::card();
         if !rows.iter().any(|r| r.automation.config.only_when_new) {
             let target = intern.clone();
             let busy = self.intern_ui.automations.pending.contains("check-in");
-            section = section.child(
+            card = card.child(
                 line()
+                    .px(px(parts::INSET))
                     .child(
                         div()
                             .id("intern-check-ins-name")
@@ -319,9 +342,9 @@ impl Shell {
             .iter()
             .partition(|r| r.automation.config.only_when_new && !r.automation.needs_approval);
         for row in check_ins.into_iter().chain(others) {
-            section = section.child(self.intern_automation_row(intern, row, theme, cx));
+            card = card.child(self.intern_automation_row(intern, row, theme, cx));
         }
-        section.into_any_element()
+        section.child(card).into_any_element()
     }
 
     fn intern_automation_row(
@@ -425,6 +448,7 @@ impl Shell {
             .child(name(theme, config.name.clone()).flex_1().min_w_0())
             .children(note.map(|note| note.flex_none().max_w(px(140.0)).truncate()));
         let mut view = div()
+            .px(px(parts::INSET))
             .flex()
             .flex_col()
             .gap(px(8.0))

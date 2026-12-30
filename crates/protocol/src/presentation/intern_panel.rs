@@ -41,12 +41,6 @@ impl InternTab {
             Self::History => "history",
         }
     }
-
-    /// Width the expanded label grows to, from a per-character estimate at
-    /// the 12px tab type size. Generous so the label never clips.
-    pub fn label_width(self) -> f32 {
-        self.label().chars().count() as f32 * 7.5 + 4.0
-    }
 }
 
 /// Selection with the previous page kept so both the expanding and the
@@ -331,6 +325,64 @@ pub fn ordered_intern_threads<'a>(
         }
     });
     threads
+}
+
+/// How much of an Intern's work is done. Canceled work doesn't count; `live`
+/// is what is under way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Progress {
+    pub done: usize,
+    pub live: usize,
+    pub total: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Segment {
+    Done,
+    Live,
+    Rest,
+}
+
+impl Progress {
+    pub fn of(issues: &[crate::interns::InternIssue]) -> Self {
+        use crate::interns::InternIssueStatus as S;
+        let count = |statuses: &[S]| {
+            issues
+                .iter()
+                .filter(|i| statuses.contains(&i.details.status))
+                .count()
+        };
+        Self {
+            done: count(&[S::Done]),
+            live: count(&[S::InProgress, S::InReview]),
+            total: issues.len() - count(&[S::Canceled]),
+        }
+    }
+
+    /// The progress bar's blocks: one per task, or scaled to `max` blocks
+    /// when there are more. A started share never rounds away, and only
+    /// finished work fills the bar.
+    pub fn segments(self, max: usize) -> Vec<Segment> {
+        let size = self.total.min(max);
+        let share = |n: usize| {
+            if self.total <= max || n == 0 {
+                n
+            } else if n == self.total {
+                size
+            } else {
+                ((n * size + self.total / 2) / self.total).clamp(1, size - 1)
+            }
+        };
+        let done = share(self.done);
+        let live = share(self.live).min(size - done);
+        (0..size)
+            .map(|i| match i {
+                i if i < done => Segment::Done,
+                i if i < done + live => Segment::Live,
+                _ => Segment::Rest,
+            })
+            .collect()
+    }
 }
 
 /// One thing in the browser Threads page's "Needs you" list: something that

@@ -1232,11 +1232,10 @@ impl WorkspaceView {
                     quiet_icon("intern-new-document", "document-add", "New document").on_click(
                         cx.listener(move |this, _, window, cx| {
                             let file = InternFile {
-                                item_id: None,
                                 path: String::new(),
                                 version: 0,
                                 content: String::new(),
-                                deleted: false,
+                                ..Default::default()
                             };
                             this.open_intern_form(
                                 Some(doc.clone()),

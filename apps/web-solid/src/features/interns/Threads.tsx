@@ -11,6 +11,7 @@ import { openChat, view } from "@/core/view";
 import { isInternChat } from "@/core/interns";
 import type { Intern, InternWorker } from "@/core/intern-types";
 import { Button, Dialog, IconButton } from "@/ui/primitives";
+import { Chip, Heading } from "./panel-parts";
 import {
   act,
   command,
@@ -64,8 +65,8 @@ export function Threads(props: { intern: Intern }) {
   };
   return (
     <div class="zp-threads">
-      <div class="zp-list-head"><h3>Threads · {workers().length}</h3><IconButton size="sm" icon="plus" iconSize={14} label="New thread" onClick={() => setStarting(true)} /></div>
-      <For each={workers()} fallback={<p class="zp-ov-empty">Threads this Intern starts or adopts appear here.</p>}>
+      <Heading title={`Threads · ${workers().length}`}><Chip icon="plus" label="New thread" onClick={() => setStarting(true)} /></Heading>
+      <Show when={workers().length} fallback={<p class="zp-hint">Threads this Intern starts or adopts appear here.</p>}><div class="zp-box"><For each={workers()}>
         {worker => (
           <Thread intern={props.intern} id={worker.chatId} status={status(worker)} usage={cost(worker.chatId)}>
             <span class="zp-thread-actions">
@@ -76,21 +77,21 @@ export function Threads(props: { intern: Intern }) {
             </span>
           </Thread>
         )}
-      </For>
+      </For></div></Show>
       <Show when={finished().length}>
         <button type="button" class="zp-disclosure" aria-expanded={finishedOpen() ? "true" : "false"} onClick={() => setFinishedOpen(open => !open)}>Finished · {finished().length}<Icon name={finishedOpen() ? "alt-arrow-down" : "alt-arrow-right"} size={11} /></button>
-        <Show when={finishedOpen()}><For each={finished()}>{id => <Thread intern={props.intern} id={id} status={issueCode(id)} usage={cost(id)} />}</For></Show>
+        <Show when={finishedOpen()}><div class="zp-box"><For each={finished()}>{id => <Thread intern={props.intern} id={id} status={issueCode(id)} usage={cost(id)} />}</For></div></Show>
       </Show>
       {/* The current conversation is already open beside this panel. */}
       <Show when={props.intern.previousCoordinatorChats.length}>
-        <div class="zp-list-head"><h3>Conversations</h3></div>
-        <For each={[props.intern.coordinatorChatId, ...props.intern.previousCoordinatorChats]}>
+        <Heading title="Conversations" />
+        <div class="zp-box"><For each={[props.intern.coordinatorChatId, ...props.intern.previousCoordinatorChats]}>
           {(id, index) => (
             <button type="button" class="zp-line" aria-current={view.selectedChatId === id ? "page" : undefined} onClick={() => openChat(id)}>
               <Icon name="chat-round-line" size={13} /><span class="zp-line-title">{index() ? `Conversation ${index()}` : "Current conversation"}</span>
             </button>
           )}
-        </For>
+        </For></div>
       </Show>
       <Show when={starting()}><WorkerDialog intern={props.intern} mode="delegate" close={() => setStarting(false)} /></Show>
       <Dialog open={!!message()} onOpenChange={open => { if (!open) setMessage(null); }} title="Send a message">

@@ -36,15 +36,17 @@ pub(super) enum Kind {
     Decision(InternDecision),
 }
 
-/// The move or delete dialog for a Drive row, with what it acts on as shown.
+/// The move or delete dialog for a file at `version`, or a folder without
+/// one, with what it acts on as shown.
 pub(super) fn file_action(
-    row: &zuse_protocol::presentation::intern_files::FileRow,
+    path: &str,
+    version: Option<u32>,
     files: &[InternFile],
     folders: &[String],
     delete: bool,
 ) -> Kind {
     use zuse_protocol::presentation::intern_files::{files_under, folders_under};
-    let (path, folder, version) = (row.path.clone(), row.folder, row.version.unwrap_or(0));
+    let (path, folder, version) = (path.to_owned(), version.is_none(), version.unwrap_or(0));
     let inner = if folder {
         files_under(files, &path)
     } else {
@@ -1384,6 +1386,8 @@ impl Shell {
             }
         }
         self.intern_ui.retry = Some(command.clone());
+        let drive = super::interns::DriveStep::after(&command.action)
+            .map(|step| (command.intern_id.clone(), step));
         let command_id = command.command_id.clone();
         let deleting =
             matches!(command.action, InternAction::Delete).then(|| command.intern_id.clone());
@@ -1437,6 +1441,9 @@ impl Shell {
                             panel.update(cx, |p, cx| p.committed(cx));
                         }
                         this.intern_ui.loaded = None;
+                        if let Some((intern, step)) = drive {
+                            this.follow_in_drive(&intern, step, cx);
+                        }
                         // Its computer went with it, and every conversation
                         // on it and on its threads' computers: their tabs
                         // close (`close_ended_conversations`).

@@ -1306,10 +1306,7 @@ impl Interns {
                     ("USER.md", ""),
                     ("MEMORY.md", ""),
                 ] {
-                    tx.execute(
-                        "INSERT INTO intern_files VALUES(?1,?2,1,?3)",
-                        params![intern.id, path, content],
-                    )?;
+                    files::insert(&tx, &intern.id, path, 1, content)?;
                 }
                 for folder in files::DEFAULT_FOLDERS {
                     files::create_folder(&tx, &intern.id, folder)?;
@@ -1820,10 +1817,13 @@ impl Interns {
             return self.remote_listing_files(remote.as_ref(), &intern, history);
         }
         let deleted = "EXISTS(SELECT 1 FROM intern_file_deletions d WHERE d.intern=f.intern AND d.path=f.path AND d.version=f.version)";
+        let at = "(SELECT at FROM intern_file_times t WHERE t.intern=f.intern AND t.path=f.path AND t.version=f.version)";
         let mut stmt = db.prepare(&if history {
-            format!("SELECT f.path,f.version,f.content,{deleted} FROM intern_files f WHERE intern=?1 ORDER BY path,version DESC")
+            format!("SELECT f.path,f.version,f.content,{deleted},{at} FROM intern_files f WHERE intern=?1 ORDER BY path,version DESC")
         } else {
-            format!("SELECT f.path,f.version,f.content,0 FROM intern_files f WHERE intern=?1 AND version=(SELECT MAX(version) FROM intern_files WHERE intern=f.intern AND path=f.path) AND NOT {deleted} ORDER BY path")
+            // Newest first, so files saved before dates were kept still
+            // list in the order they were written.
+            format!("SELECT f.path,f.version,f.content,0,{at} FROM intern_files f WHERE intern=?1 AND version=(SELECT MAX(version) FROM intern_files WHERE intern=f.intern AND path=f.path) AND NOT {deleted} ORDER BY f.rowid DESC")
         })?;
         Ok(stmt
             .query_map([id], |r| {
@@ -1833,6 +1833,7 @@ impl Interns {
                     version: r.get(1)?,
                     content: r.get(2)?,
                     deleted: r.get(3)?,
+                    updated_at: r.get(4)?,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?)
@@ -3338,11 +3339,10 @@ mod purpose_tests {
         // A purpose stored only in config, with an empty doc, still reaches the prompt.
         let intern = store.get("release").unwrap();
         let empty = InternFile {
-            item_id: None,
             path: PURPOSE_FILE.into(),
             version: 1,
             content: String::new(),
-            deleted: false,
+            ..Default::default()
         };
         assert_eq!(
             purpose_section(&intern, Some(&empty)),

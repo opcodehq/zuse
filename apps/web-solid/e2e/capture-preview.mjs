@@ -37,7 +37,7 @@ try {
  await page.waitFor("document.querySelectorAll('.zp-work .zp-line').length === 2 && !document.querySelector('.app-right')");
  await page.screenshot(`${out}/intern-work.png`);
  await strip('Overview');
- await page.waitFor("!!document.querySelector('.zp-ov-section[data-section=\"Work\"]')");
+ await page.waitFor("!!document.querySelector('[data-section=\"Work\"]')");
  await page.screenshot(`${out}/intern-overview.png`);
 
  // The Intern's name folds the panel away and brings it back.

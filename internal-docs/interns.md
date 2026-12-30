@@ -167,11 +167,15 @@ replace the native WebKitGTK/browser build or desktop interaction acceptance.
 
 ## Issues and linked delivery
 
-An Intern owns a durable issue backlog in its home profile. The Overview groups
-issues by status, followed by threads, pull requests and Drive documents. The
-Issues page supports search, assigned-to-Intern and mention filters, grouped/collapsible
-statuses and issue details. Native and browser clients embed the same GPUI
-component for these surfaces and for attributed Intern message headers.
+An Intern owns a durable issue backlog in its home profile. The Overview counts
+what needs the person and how much is done, then lists the work under way, live
+threads no open issue tells about, and automations. Work lists every issue
+under its board status, with unanswered decisions under Needs you, a search and
+a filter for what needs the person. The desktop pages are
+`crates/viewport/src/intern_issues/panel.rs`; the browser's are in
+`apps/web-solid/src/features/interns`. Both draw from the same small set of
+parts (`intern_panel_parts.rs`, `panel-parts.tsx`) and the same progress count
+(`presentation/intern_panel.rs`).
 
 Issues have stable caller-minted IDs, sequential display numbers within their
 Intern, title, description, status, priority, assignment, optional calendar due date,
@@ -436,32 +440,36 @@ their writes aren't guarded the way this version's are:
 - They show a deleted file as an empty one, and saving it brings it back.
 - They can write a file at a path that is also a folder.
 
-This version doesn't hide such a collision. Both trees show the folder and
-the file side by side. Rows are keyed by kind and path, and the file is
-marked "conflicts with folder". Moving or deleting that file acts on the file
-alone: the folder, its children and their history stay as they are.
+This version doesn't hide such a collision: Drive shows both the folder and
+the file. Moving or deleting that file acts on the file alone: the folder, its
+children and their history stay as they are.
+
+When a version was saved is kept beside `intern_files`, in `intern_file_times`,
+so an older engine still writes the four columns it knows. What it writes, and
+every file saved before dates were kept, has none. A move keeps the date.
+Listings come newest saved first, and `InternFile.updatedAt` is optional.
 
 `Intern.folders` and `InternFile.deleted` are additive and optional on the
 wire. Older clients ignore them: they list current files as before, and a
 history shows a deletion as an empty version.
 
-**Clients.** Native and browser Drive open with "About" the Intern: one row for
-each reserved file, with its role and how the document begins
-(`document_preview`). A file nobody has written is faint. The other files follow
-as a tree. Folders come first, nesting is an indent, a closed folder shows how
-many files it holds, and the open file is quietly selected.
-Folders toggle and files open in their own tab. Both clients create files and
-folders in the selected folder, rename or move, and delete only after a
-confirmation that lists everything the delete removes. Reserved files offer
-no move or delete.
+**Clients.** Native and browser Drive open with what the Intern is and keeps:
+its identity in its own colour, then a card for every other reserved file with
+its role and how it begins (`document_preview`). Below are the four files saved
+last, then a tile for each folder with how many files it holds, then the files
+that are in no folder. A folder opens as its own page, its folders on top and
+its files newest first under Today, This week and Earlier, 50 at a time. Files
+show their own title (`document_title`); a file's page and search know its path
+too. The panel keeps each Intern's open folder, and one that was deleted or
+moved leaves the person in the nearest folder still there.
 
-Both trees work from the keyboard, as the workspace explorer does:
-- Up, Down, Home and End move the selection.
-- Right opens a folder and Left closes it or steps to its parent.
-- Enter or Space opens a file or toggles a folder.
-- F2 renames or moves, and Delete or Backspace deletes, each through its dialog.
-- In the browser, Shift+F10 or the context-menu key opens a row's action menu, which also offers new file and new folder in that folder.
-- The native New file and New folder buttons can be reached with Tab and pressed with Enter or Space. A failed save keeps the draft. On a version conflict the
+New files and folders start in the open folder, and Drive opens where they went.
+Both clients delete only after a confirmation that lists everything the delete
+removes. Reserved files offer no move or delete.
+
+From the keyboard, Tab, Up and Down walk the files and folders, Enter opens one,
+Left goes up a folder, F2 renames or moves and Delete deletes, each through its
+dialog. A failed save keeps the draft. On a version conflict the
 editor rebases onto the current version and says that saving replaces it; the
 browser also shows the latest text beside the draft.
 
