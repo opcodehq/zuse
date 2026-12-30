@@ -14,6 +14,9 @@ pub struct Relay {
     pub account: Option<bool>,
     pub connected: bool,
     pub idle: bool,
+    /// Other apps may ask for this computer, at `apps` once that is known.
+    pub apps_on: bool,
+    pub apps: Option<String>,
     pub problem: Option<Problem>,
     pub paused_until: Option<i64>,
 }

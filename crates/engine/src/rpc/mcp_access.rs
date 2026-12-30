@@ -1,5 +1,6 @@
 //! External connections: persisted grants and the engine checks shared by MCP transports.
 use super::*;
+mod asking;
 mod delegated;
 use anyhow::{Result, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -24,6 +25,7 @@ type ToolCache = HashMap<String, (i64, Arc<zuse_mcp::Tools>)>;
 pub(crate) struct Access {
     db: Arc<Mutex<Connection>>,
     changed: watch::Sender<u64>,
+    pub(crate) asked: Arc<asking::Asked>,
     agents: Arc<Mutex<HashMap<String, (String, String)>>>,
     tools: Option<Arc<Mutex<ToolCache>>>,
     /// Chats this connection created on another computer, until the row syncs here.
@@ -53,6 +55,7 @@ impl Access {
         Ok(Self {
             db: Arc::new(Mutex::new(db)),
             changed: watch::channel(0).0,
+            asked: Arc::default(),
             agents: Arc::default(),
             tools: Some(Arc::default()),
             remote_chats: Arc::default(),
@@ -169,6 +172,27 @@ impl EngineRpc {
     pub(crate) async fn mcp_manage(&self, params: Value) -> Result<RpcReply, RpcError> {
         let access = self.mcp_access.as_ref().ok_or_else(denied)?;
         match params["action"].as_str() {
+            Some("answer") => {
+                let id = params["id"].as_str().ok_or_else(denied)?;
+                if params["allow"] != true {
+                    access.deny(id);
+                    return RpcReply::value(&json!({"allowed":false}));
+                }
+                let request = access.request_of(id).ok_or_else(|| {
+                    RpcError::BadParams(
+                        "This request is no longer waiting. Start again from the app.".into(),
+                    )
+                })?;
+                let may_run = request["scope"]
+                    .as_str()
+                    .is_some_and(|scope| scope.split_whitespace().any(|s| s == "execute"));
+                let granted = json!({"action":"authorize","request":request,"projects":params["projects"],"execute":may_run && params["execute"] == true});
+                let RpcReply::Value(code) = Box::pin(self.mcp_manage(granted)).await? else {
+                    return Err(denied());
+                };
+                access.allow(id, &code).map_err(failure)?;
+                RpcReply::value(&json!({"allowed":true}))
+            }
             Some("authorize") => {
                 let projects: BTreeSet<String> =
                     serde_json::from_value(params["projects"].clone()).map_err(|_| denied())?;
@@ -891,6 +915,8 @@ impl EngineRpc {
                 )
                 .and_then(|c| Ok(serde_json::to_value(c)?)),
             Some("exchange") => access.exchange(&params["input"]),
+            Some("ask") => access.ask(&params["request"]),
+            Some("asked") => Ok(access.asked(params["waiting"].as_str().unwrap_or(""))),
             _ => return Err(denied()),
         };
         RpcReply::value(&result.map_err(|_| RpcError::BadParams("Invalid OAuth request".into()))?)

@@ -1,10 +1,12 @@
-//! Devices asking to connect over the tailnet. Every request needs the owner's
+//! Devices asking to connect over the tailnet, and apps asking over Zuse Relay. Every request needs the owner's
 //! OK, so it is shown wherever they are: a card over every screen with Allow
 //! and Deny, and a desktop notification when Zuse is in the background.
+mod app;
+
 use crate::{settings::widgets, state::AppState, theme::Theme};
 use gpui::{prelude::*, *};
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use zuse_rpc::methods;
 
 const ENGINE_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
@@ -26,12 +28,17 @@ struct PairAlerts {
     requests: Vec<Value>,
     /// Requests already announced, so each notifies once.
     announced: HashSet<String>,
+    /// What was picked for each waiting app.
+    picks: HashMap<String, app::Pick>,
 }
 impl Global for PairAlerts {}
 
 /// One line on who is asking: their Tailscale account when known, and the code
 /// that must match the one on their screen.
 pub(crate) fn request_detail(request: &Value) -> String {
+    if app::is_app(request) {
+        return app::detail(request);
+    }
     let code = request["code"].as_str().unwrap_or_default();
     let source = match request["account"].as_str() {
         Some(account) if request["sameAccount"] == true => {
@@ -65,7 +72,7 @@ pub fn start(state: Entity<AppState>, cx: &mut App) {
             };
             match engine
                 .client()
-                .subscribe_checked(methods::WATCH_PAIR_REQUESTS, json!({}))
+                .subscribe_checked(methods::WATCH_PAIR_REQUESTS, json!({"apps": true}))
                 .await
             {
                 Ok(mut stream) => {
@@ -74,7 +81,10 @@ pub fn start(state: Entity<AppState>, cx: &mut App) {
                         let Value::Array(requests) = value else {
                             break;
                         };
-                        cx.update(|cx| update(requests, cx));
+                        let apps = cx.update(|cx| update(requests, cx));
+                        for id in apps {
+                            app::load(&engine, id, cx);
+                        }
                     }
                 }
                 Err(zuse_rpc::RpcError::UnknownMethod(_)) => loop {
@@ -85,7 +95,9 @@ pub fn start(state: Entity<AppState>, cx: &mut App) {
                         .await
                     {
                         Ok(Value::Array(requests)) => {
-                            cx.update(|cx| update(requests, cx));
+                            cx.update(|cx| {
+                                update(requests, cx);
+                            });
                         }
                         Ok(_) => {}
                         Err(_) => break,
@@ -110,7 +122,8 @@ pub fn start(state: Entity<AppState>, cx: &mut App) {
     .detach();
 }
 
-fn update(requests: Vec<Value>, cx: &mut App) {
+/// Returns the apps that weren't waiting before.
+fn update(requests: Vec<Value>, cx: &mut App) -> Vec<String> {
     let ids: Vec<String> = requests
         .iter()
         .filter_map(|r| r["id"].as_str().map(str::to_owned))
@@ -127,6 +140,7 @@ fn update(requests: Vec<Value>, cx: &mut App) {
         .collect();
     let changed = alerts.requests != requests;
     alerts.announced.retain(|id| ids.contains(id));
+    alerts.picks.retain(|id, _| ids.contains(id));
     alerts.announced.extend(ids);
     alerts.requests = requests;
     if !fresh.is_empty() {
@@ -146,24 +160,37 @@ fn update(requests: Vec<Value>, cx: &mut App) {
     if changed {
         cx.refresh_windows();
     }
+    fresh
+        .iter()
+        .filter(|request| app::is_app(request))
+        .filter_map(|request| request["id"].as_str().map(str::to_owned))
+        .collect()
 }
 
 fn answer(state: &Entity<AppState>, id: String, allow: bool, cx: &mut App) {
-    cx.global_mut::<PairAlerts>()
+    let alerts = cx.global_mut::<PairAlerts>();
+    let for_app = alerts
+        .requests
+        .iter()
+        .any(|r| app::is_app(r) && r["id"].as_str() == Some(id.as_str()));
+    alerts
         .requests
         .retain(|r| r["id"].as_str() != Some(id.as_str()));
+    let pick = alerts.picks.remove(&id).unwrap_or_default();
     cx.refresh_windows();
     let Some(engine) = state.read(cx).engine().cloned() else {
         return;
     };
     cx.spawn(async move |cx| {
-        let result = engine
-            .client()
-            .call(
+        let (method, params) = if for_app {
+            (app::MANAGE, pick.answer(&id, allow))
+        } else {
+            (
                 methods::ANSWER_PAIR_REQUEST,
                 json!({"id": id, "allow": allow}),
             )
-            .await;
+        };
+        let result = engine.client().call(method, params).await;
         if let Err(error) = result {
             let _ = cx.update(|cx| crate::toast::error(cx, error.to_string()));
         }
@@ -173,7 +200,8 @@ fn answer(state: &Entity<AppState>, id: String, allow: bool, cx: &mut App) {
 
 /// The waiting requests as cards in the top-right corner, or `None`.
 pub(crate) fn render(state: &Entity<AppState>, cx: &mut App) -> Option<AnyElement> {
-    let requests = cx.try_global::<PairAlerts>()?.requests.clone();
+    let alerts = cx.try_global::<PairAlerts>()?;
+    let (requests, picks) = (alerts.requests.clone(), alerts.picks.clone());
     if requests.is_empty() {
         return None;
     }
@@ -186,6 +214,9 @@ pub(crate) fn render(state: &Entity<AppState>, cx: &mut App) -> Option<AnyElemen
             let id = request["id"].as_str().unwrap_or_default().to_owned();
             let deny = id.clone();
             let (allow_state, deny_state) = (state.clone(), state.clone());
+            let for_app = app::is_app(&request);
+            let pick = picks.get(&id).cloned().unwrap_or_default();
+            let ready = !for_app || pick.ready();
             let phone = matches!(request["platform"].as_str(), Some("ios" | "android"));
             div()
                 .id(("pair-alert", index))
@@ -208,7 +239,9 @@ pub(crate) fn render(state: &Entity<AppState>, cx: &mut App) -> Option<AnyElemen
                         .gap(px(10.))
                         .items_start()
                         .child(
-                            zuse_viewport::remote_access_style::glyph(if phone {
+                            zuse_viewport::remote_access_style::glyph(if for_app {
+                                "link"
+                            } else if phone {
                                 "smartphone"
                             } else {
                                 "laptop"
@@ -221,11 +254,19 @@ pub(crate) fn render(state: &Entity<AppState>, cx: &mut App) -> Option<AnyElemen
                             &theme,
                             &request_title(&request),
                             &format!(
-                                "{}. Allow it only if the code on that device matches.",
-                                request_detail(&request)
+                                "{}. Allow it only if the code {} matches.",
+                                request_detail(&request),
+                                if for_app {
+                                    "in your browser"
+                                } else {
+                                    "on that device"
+                                },
                             ),
                         )),
                 )
+                .when(for_app, |card| {
+                    card.child(app::choices(&theme, &request, &pick))
+                })
                 .child(
                     div()
                         .flex()
@@ -247,8 +288,11 @@ pub(crate) fn render(state: &Entity<AppState>, cx: &mut App) -> Option<AnyElemen
                                 .role(Role::Button)
                                 .px(px(12.))
                                 .child("Allow")
+                                .when(!ready, |v| v.opacity(0.5).cursor_default())
                                 .on_click(move |_, _, cx| {
-                                    answer(&allow_state, id.clone(), true, cx)
+                                    if ready {
+                                        answer(&allow_state, id.clone(), true, cx)
+                                    }
                                 }),
                         ),
                 )

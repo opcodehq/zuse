@@ -391,6 +391,7 @@ export const M = {
   SET_PR_WATCH_DEFAULTS: "SetPrWatchDefaults",
   SET_PULL_REQUEST_FILES_VIEWED: "SetPullRequestFilesViewed",
   SET_PULL_REQUEST_POLICY: "SetPullRequestPolicy",
+  SET_RELAY_APPS: "SetRelayApps",
   SET_RELAY_AUTO_START: "SetRelayAutoStart",
   SET_REVIEW_THREAD_RESOLVED: "SetReviewThreadResolved",
   SET_STORAGE_SETTINGS: "SetStorageSettings",

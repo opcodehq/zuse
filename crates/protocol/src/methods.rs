@@ -510,6 +510,8 @@ pub const RELAY_ACCESS_STATUS: &str = "RelayAccessStatus";
 pub const RESUME_RELAY_ACCESS: &str = "ResumeRelayAccess";
 /// Persist the next-launch preference; `{enabled}`. Does not start/stop a connector.
 pub const SET_RELAY_AUTO_START: &str = "SetRelayAutoStart";
+/// Whether other apps may ask for this computer over the relay.
+pub const SET_RELAY_APPS: &str = "SetRelayApps";
 pub const START_RELAY_ACCESS: &str = "StartRelayAccess";
 pub const STOP_RELAY_ACCESS: &str = "StopRelayAccess";
 /// Whether a chat on this computer has a link others can watch it with.

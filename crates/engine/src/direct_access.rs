@@ -31,6 +31,7 @@ use zuse_remote::{
 use zuse_serve::{BrowserServer, PairedSessions, TlsConfig};
 mod requests;
 pub use requests::Waiting;
+pub(crate) use requests::confirmation_code;
 
 pub const DEFAULT_PORT: u16 = 27657;
 /// Tailscale HTTPS uses the standard port on the embedded `tsnet` node, so the

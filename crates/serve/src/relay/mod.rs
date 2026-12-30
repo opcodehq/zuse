@@ -1,6 +1,8 @@
 //! Zuse Relay, both ends of it. Pairing keys never reach the relay.
 mod accounts;
+mod apps;
 mod broker;
+mod exchange;
 mod host;
 mod standby;
 use axum::extract::ws::{Message, WebSocket};

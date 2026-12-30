@@ -88,7 +88,12 @@ impl Fixture {
             origin: origin.clone(),
             token: token.clone(),
         });
-        let host = tokio::spawn(serve_host(server, login, HostStatus::default()));
+        let host = tokio::spawn(serve_host(
+            server,
+            login,
+            tokio::sync::watch::channel(None).1,
+            HostStatus::default(),
+        ));
         Self {
             root,
             authority,
@@ -213,7 +218,12 @@ impl Relay {
             origin: self.origin.clone(),
             bearer: account.into(),
         }));
-        tokio::spawn(serve_host(server, login, status.clone()));
+        tokio::spawn(serve_host(
+            server,
+            login,
+            tokio::sync::watch::channel(None).1,
+            status.clone(),
+        ));
         status
     }
     async fn device(&self, invitation: &Invitation) -> Option<zuse_rpc::RpcClient> {
@@ -352,4 +362,117 @@ async fn a_computer_from_before_still_answers_for_its_pairings() {
         Message::Binary(vec![4])
     );
     fixture.close().await;
+}
+
+/// Answers like a computer whose owner allowed one app.
+struct AppHost;
+#[async_trait::async_trait]
+impl RpcService for AppHost {
+    async fn handle(&self, method: &str, params: Value) -> Result<RpcReply, RpcError> {
+        match method {
+            "ExternalMcpRequest" if params["token"] == "a".repeat(64) => RpcReply::value(
+                &json!({"at":params["resource"],"echo":"x".repeat(200_000),"request":params["request"]}),
+            ),
+            "ExternalMcpRequest" => Err(RpcError::Capability("mcp.invalid_token".into())),
+            _ => RpcReply::value(&json!({"method":method})),
+        }
+    }
+}
+#[tokio::test]
+async fn an_app_reaches_the_mcp_server_and_nothing_else_on_the_computer() {
+    let relay = Relay::new(1 << 30).await;
+    let root = tempfile::tempdir().unwrap();
+    let authority = Authority::open(root.path()).unwrap();
+    let open = |account: &str, seed: &str| {
+        let server = BrowserServer::new(Arc::new(AppHost), BrowserServer::random_token(), None)
+            .unwrap()
+            .with_pairings(authority.clone(), "host-device")
+            .with_shutdown_token(relay.stop.clone());
+        let login = Arc::new(Named(Admission {
+            origin: relay.origin.clone(),
+            bearer: account.into(),
+        }));
+        let (seeds, apps) = tokio::sync::watch::channel(Some(seed.to_owned()));
+        let status = HostStatus::default();
+        tokio::spawn(serve_host(server, login, apps, status.clone()));
+        (seeds, status)
+    };
+    let seed = "5".repeat(32);
+    // No paired device is needed.
+    let (seeds, status) = open("one", &seed);
+    let address = soon(async || status.report().apps).await;
+    // Another account that learned the seed still gets an address of its own.
+    let (_other, other) = open("two", &seed);
+    assert_ne!(soon(async || other.report().apps).await, address);
+
+    let http = reqwest::Client::new();
+    let ask = |token: String, body: Value| {
+        let request = http.post(format!("{address}/mcp")).bearer_auth(token);
+        request.json(&body).send()
+    };
+    let ping = json!({"jsonrpc":"2.0","id":1,"method":"ping","params":{"long":"y".repeat(90_000)}});
+    let reply = ask("a".repeat(64), ping.clone()).await.unwrap();
+    assert_eq!(reply.status(), 200);
+    assert_eq!(reply.headers()["content-type"], "application/json");
+    let reply: Value = reply.json().await.unwrap();
+    assert_eq!(reply["at"], format!("{address}/mcp"));
+    assert_eq!(reply["request"], ping);
+    assert_eq!(reply["echo"].as_str().unwrap().len(), 200_000);
+
+    // Nothing of a reply is lost when many come and go.
+    for _ in 0..40 {
+        assert_eq!(
+            ask(
+                "a".repeat(64),
+                json!({"jsonrpc":"2.0","id":2,"method":"ping"})
+            )
+            .await
+            .unwrap()
+            .status(),
+            200
+        );
+    }
+
+    // A stranger is told where to sign in, at the relay's address.
+    let refused = ask("b".repeat(64), ping).await.unwrap();
+    assert_eq!(refused.status(), 401);
+    let metadata = format!("{address}/.well-known/oauth-protected-resource/mcp");
+    let header = refused.headers()["www-authenticate"].to_str().unwrap();
+    assert!(header.contains(&metadata), "{header}");
+    let metadata: Value = http
+        .get(metadata)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(metadata["authorization_servers"], json!([address]));
+    let at_root = address.replace("/apps/", "/.well-known/oauth-authorization-server/apps/");
+    let server: Value = http
+        .get(at_root)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(server["issuer"], address);
+
+    // The owner's pages stay on the computer.
+    for path in [
+        "/mcp/connect",
+        "/mcp/sign-in.js",
+        "/api/session",
+        "/api/rpc",
+    ] {
+        let reply = http.get(format!("{address}{path}")).send().await.unwrap();
+        let text = reply.text().await.unwrap();
+        assert!(!text.contains("Connected apps"), "{path}: {text}");
+    }
+    seeds.send_replace(None);
+    soon(async || status.report().apps.is_none().then_some(())).await;
+    let gone = http.post(format!("{address}/mcp")).json(&json!({})).send();
+    assert_eq!(gone.await.unwrap().status(), 503);
+    relay.stop.cancel();
 }

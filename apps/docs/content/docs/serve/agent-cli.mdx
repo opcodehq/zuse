@@ -103,29 +103,32 @@ zuse usage --since "$(date +%F)" --json | jq .total.costUsd
 
 ## Connect another app
 
-In the desktop app, open the device connection settings and choose **Connect
-external apps → Manage connections**. Zuse starts a loopback browser listener
-if needed and opens the MCP connection page with owner sign-in. This uses the
-full browser server; the LAN pairing listener does not expose MCP or owner sessions.
+Apps that support MCP servers with OAuth, such as Claude and Cursor, can use
+Zuse on your computer, also when they run in the cloud.
 
-The page shows the MCP URL and connected apps. A loopback URL works only for
-clients on this computer. To connect a hosted assistant, configure browser
-access with a reachable trusted HTTPS origin first, then open **Manage
-connections** again. Starting local MCP access does not publish a tunnel.
+1. In the desktop app, open **Settings → Remote access** and turn on **Connect
+   external apps**. You need to be signed in to Zuse. This also turns on
+   [Zuse Relay](/remote/), which gives your computer its URL.
+2. Copy the URL, add it to the other app as an MCP server, and choose OAuth if
+   it asks.
+3. The app opens a page with a code. Zuse on your computer shows the same code:
+   pick the projects the app may read, and whether it may also start and message
+   chats. Then press **Allow**.
 
-For an app that supports remote MCP, use `https://<computer-address>/mcp` and
-choose OAuth authentication. Open `/mcp/connect` on that computer's browser address
-to see its MCP URL and manage connected apps.
+Approvals for what agents do still appear in Zuse. Access expires after 30 days.
+**Manage** shows the connected apps and lets you revoke them.
 
-Sign in with this computer's private owner browser link before approving a
-connection. Select the projects the app may access. Reading is enabled by
-default; starting, messaging and stopping conversations requires a separate
-execution grant. Approvals still appear in Zuse. Access expires after 30 days,
-and you can revoke it on `/mcp/connect`.
+Your computer must be on with Zuse open. Unlike your paired devices, which are
+end-to-end encrypted, an app talks to your computer over ordinary HTTPS through
+the relay. The relay passes requests on and stores none of them.
 
-The computer must already have a reachable browser listener with a trusted HTTPS
-public origin. This does not create a public tunnel. Local clients can use
-`http://localhost:<browser-port>/mcp`.
+### Without the relay
+
+Where Zuse Relay isn't available, the switch gives you a URL for apps on this
+computer only: `http://localhost:<browser-port>/mcp`. If your computer has its
+own public HTTPS address for browser access, use `https://<computer-address>/mcp`.
+You approve apps, and manage them, on that address's `/mcp/connect` page, signed
+in with this computer's private browser link.
 
 ## Projects on your other computers
 
@@ -142,6 +145,6 @@ projects on it.
 
 The computer at the MCP URL forwards these calls, so it must be online. A
 computer that is offline or runs an older Zuse returns an error, and work never
-moves to another computer. Revoking the app on `/mcp/connect` also tells your
+moves to another computer. Revoking the app also tells your
 other computers; one that is offline hears about it before it takes another call
 from this computer. Revoking does not undo work already accepted.

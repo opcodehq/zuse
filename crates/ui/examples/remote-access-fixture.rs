@@ -21,7 +21,11 @@ impl Engine {
         let on = self
             .relay_turned_on
             .load(std::sync::atomic::Ordering::Relaxed)
-            || matches!(self.scene.as_str(), "relay-on" | "relay-paused");
+            || matches!(
+                self.scene.as_str(),
+                "relay-on" | "relay-paused" | "relay-app" | "relay-apps"
+            );
+        let apps = matches!(self.scene.as_str(), "relay-app" | "relay-apps");
         let problem = match self.scene.as_str() {
             "relay-signin" => Some("signedOut"),
             "relay-soon" => Some("unavailable"),
@@ -32,6 +36,7 @@ impl Engine {
             "running": on, "configured": on, "autoStart": on, "account": true,
             "origin": on.then_some("https://relay.example.com"),
             "connected": on, "sessions": usize::from(self.scene == "relay-on"),
+            "appsOn": apps, "apps": apps.then_some("https://relay.example.com/apps/7c1e09b2f4d85a36c0e7"),
             "problem": problem,
             "pausedUntil": (self.scene == "relay-paused").then_some(midnight),
         })
@@ -139,8 +144,19 @@ impl RpcService for Engine {
                 "error": null,
             })),
             methods::STOP_BROWSER_ACCESS => RpcReply::value(&json!({"running": false})),
+            methods::WATCH_PAIR_REQUESTS if self.scene == "relay-app" => {
+                let app = json!([{"kind": "app", "id": "a1", "name": "Claude", "code": "482 913", "returnsTo": "claude.ai", "canRun": true}]);
+                Ok(RpcReply::Stream(Box::pin(futures::StreamExt::chain(
+                    futures::stream::once(async move { app }),
+                    futures::stream::pending(),
+                ))))
+            }
+            "ManageMcpConnections" if params["action"] == "choices" => RpcReply::value(&json!([
+                {"id": "fixture-local", "local": true, "projects": [{"id": "p1", "name": "storefront"}, {"id": "p2", "name": "billing-api"}, {"id": "p3", "path": "/home/sam/code/docs"}]},
+                {"id": "d2", "name": "build-box", "local": false, "projects": [{"id": "p4", "name": "ml-pipeline"}]},
+            ])),
             "ManageMcpConnections" => {
-                if self.scene == "mcp" {
+                if matches!(self.scene.as_str(), "mcp" | "relay-apps") {
                     RpcReply::value(&json!([
                         {"id": "g1", "name": "Claude Desktop", "projects": ["p1", "p2", "p3"], "execute": true, "expiresAt": now + 86_400 * 28, "resource": "http://127.0.0.1:27656/mcp"},
                         {"id": "g2", "name": "Cursor", "projects": ["p1"], "execute": false, "expiresAt": now + 86_400 * 14, "resource": "http://127.0.0.1:27656/mcp"},

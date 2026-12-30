@@ -29,6 +29,8 @@ Every paired connection is end-to-end encrypted between the device and the compu
 
 Zuse Relay passes encrypted data between your device and your computer and cannot read it. It sees which computer and pairing are talking, how much and when, and stores none of it. It carries up to 5 GB per account per day; after that, Wi-Fi and Tailscale keep working and the relay continues the next day.
 
+Apps you connect over MCP are the exception. They can't use Zuse's encryption, so their requests are ordinary HTTPS up to the relay, which passes them on to your computer and stores none of them. Your computer checks every request against the projects you picked. This is off until you turn on **Connect external apps**.
+
 Direct connections on the local network accept only peers in private address space.
 
 ## Browsers on the local network

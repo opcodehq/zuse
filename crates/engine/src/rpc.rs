@@ -3114,6 +3114,38 @@ impl EngineRpc {
                 id: String,
             }
             return match method {
+                // Clients that know apps may ask too say so; see `mcp_access::asking`.
+                methods::LIST_PAIR_REQUESTS | methods::WATCH_PAIR_REQUESTS
+                    if params["apps"] == true && self.mcp_access.is_some() =>
+                {
+                    let apps = self.mcp_access.as_ref().map(|mcp| mcp.asked.clone());
+                    let apps = apps.unwrap_or_default();
+                    let both = |devices: Vec<crate::direct_access::Waiting>,
+                                apps: Vec<serde_json::Value>| {
+                        let devices = devices.iter().map(|device| serde_json::json!(device));
+                        serde_json::Value::Array(devices.chain(apps).collect())
+                    };
+                    if method == methods::LIST_PAIR_REQUESTS {
+                        return RpcReply::value(&both(access.waiting_requests(), apps.waiting()));
+                    }
+                    let watched = (access.watch_waiting_requests(), apps.watch(), true);
+                    let changes = futures::stream::unfold(
+                        watched,
+                        move |(mut devices, mut asked, first)| async move {
+                            if !first {
+                                tokio::select! {
+                                    more = devices.changed() => more,
+                                    more = asked.changed() => more,
+                                }
+                                .ok()?;
+                            }
+                            let devices_now = devices.borrow_and_update().clone();
+                            let asked_now = asked.borrow_and_update().clone();
+                            Some((both(devices_now, asked_now), (devices, asked, false)))
+                        },
+                    );
+                    Ok(RpcReply::Stream(Box::pin(changes)))
+                }
                 methods::LIST_PAIR_REQUESTS => RpcReply::value(&access.waiting_requests()),
                 methods::WATCH_PAIR_REQUESTS => Ok(RpcReply::Stream(watch_stream(
                     access.watch_waiting_requests(),
@@ -3310,6 +3342,7 @@ impl EngineRpc {
                 | methods::STOP_RELAY_ACCESS
                 | methods::RESUME_RELAY_ACCESS
                 | methods::SET_RELAY_AUTO_START
+                | methods::SET_RELAY_APPS
         ) {
             if params
                 .get("targetDeviceId")
@@ -3341,6 +3374,11 @@ impl EngineRpc {
             methods::RESUME_RELAY_ACCESS => {
                 let status = access.resume(service.clone()).await
                     .map_err(|_| RpcError::Failed("Could not resume relay access. Check the saved configuration and private credential file.".into()))?;
+                RpcReply::value(&status)
+            }
+            methods::SET_RELAY_APPS => {
+                let status = access.set_apps(params["enabled"] == true, service.clone()).await
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
                 RpcReply::value(&status)
             }
             methods::SET_RELAY_AUTO_START => {

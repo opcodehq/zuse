@@ -3,6 +3,7 @@
 use super::{
     HostToken,
     accounts::{Account, Accounts},
+    apps,
     standby::{self, Standby},
 };
 use crate::TlsConfig;
@@ -21,6 +22,7 @@ use futures::{
     SinkExt, StreamExt,
     stream::{SplitSink, SplitStream},
 };
+use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
@@ -60,18 +62,21 @@ const LONGEST: Duration = Duration::from_secs(12 * 3600);
 /// The account a credential belongs to, or `None` for a bad one.
 pub type Admit = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
-struct Host {
+pub(super) struct Host {
     account: Arc<Account>,
     tell: mpsc::Sender<ToHost>,
 }
-struct Calling {
-    pair: String,
+pub(super) struct Calling {
+    /// The pairing or address that was asked for.
+    target: String,
     answer: oneshot::Sender<WebSocket>,
 }
 #[derive(Default)]
-struct Hub {
+pub(super) struct Hub {
     hosts: HashMap<Uuid, Host>,
     pairs: HashMap<String, Uuid>,
+    /// Addresses other apps use, see `apps`.
+    pub(super) apps: HashMap<String, Uuid>,
     calls: HashMap<Uuid, Calling>,
 }
 #[derive(Clone)]
@@ -81,7 +86,7 @@ pub struct RelayBroker {
     hub: Arc<Mutex<Hub>>,
     pub(super) standby: Standby,
     pub(super) hosts: Arc<Semaphore>,
-    sessions: Arc<Semaphore>,
+    pub(super) sessions: Arc<Semaphore>,
     pub(super) shutdown: CancellationToken,
     pub(super) tasks: TaskTracker,
 }
@@ -107,7 +112,7 @@ impl RelayBroker {
         let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
         (self.admit)(value.strip_prefix("Bearer ")?)
     }
-    fn hub(&self) -> MutexGuard<'_, Hub> {
+    pub(super) fn hub(&self) -> MutexGuard<'_, Hub> {
         self.hub.lock().unwrap_or_else(|e| e.into_inner())
     }
     pub fn router(self, assets: PathBuf) -> Router {
@@ -117,6 +122,7 @@ impl RelayBroker {
             .route(&format!("{ANSWER_PATH}/{{call}}"), get(answer))
             .route("/api/paired-rpc/{pair_id}", get(client))
             .route("/api/paired-host/{pair_id}", get(standby::register))
+            .merge(apps::routes())
             .fallback_service(crate::assets::router(assets))
             .with_state(self)
             .layer(SetResponseHeaderLayer::overriding(
@@ -195,7 +201,7 @@ async fn host(
         .on_upgrade(move |socket| {
             broker.tasks.clone().track_future(async move {
                 let _places = (place, permit);
-                serve_host(broker, account, socket).await;
+                serve_host(broker, &name, account, socket).await;
             })
         })
 }
@@ -208,9 +214,21 @@ impl Drop for Registration {
         let mut hub = self.broker.hub();
         hub.hosts.remove(&self.id);
         hub.pairs.retain(|_, host| *host != self.id);
+        hub.apps.retain(|_, host| *host != self.id);
     }
 }
 impl Registration {
+    /// The address is made with the account's name, so only its own computers
+    /// can ever have it.
+    fn open_to_apps(&self, account: &str, seed: Option<String>) -> Option<String> {
+        let mut hub = self.broker.hub();
+        hub.apps.retain(|_, host| *host != self.id);
+        let seed = seed.filter(|seed| PairId::parse(seed).is_ok())?;
+        let address = Sha256::digest(format!("zuse-relay-apps\n{account}\n{seed}"));
+        let address = format!("{address:x}")[..40].to_owned();
+        hub.apps.insert(address.clone(), self.id);
+        Some(address)
+    }
     fn answer_for(&self, account: &Arc<Account>, ids: Vec<String>) {
         let mut hub = self.broker.hub();
         let ids: HashSet<String> = ids
@@ -236,6 +254,7 @@ impl Registration {
 }
 async fn serve_host(
     broker: RelayBroker,
+    name: &str,
     account: Arc<Account>,
     mut socket: WebSocket,
 ) -> Option<()> {
@@ -277,6 +296,12 @@ async fn serve_host(
                 match message?.ok()? {
                     Message::Text(text) => match serde_json::from_str(&text).ok()? {
                         FromHost::Pairs { ids } => registration.answer_for(&account, ids),
+                        FromHost::Apps { seed } => {
+                            if let Some(address) = registration.open_to_apps(name, seed) {
+                                let text = serde_json::to_string(&ToHost::Apps { address }).ok()?;
+                                super::send(&mut socket, Message::Text(text.into())).await?;
+                            }
+                        }
                         FromHost::Unknown => {}
                     },
                     Message::Ping(_) | Message::Pong(_) => {}
@@ -287,7 +312,7 @@ async fn serve_host(
     }
 }
 
-/// The computer dials in for one session. Only it was told the call.
+/// The computer dials in for one session or request. Only it was told the call.
 async fn answer(
     State(broker): State<RelayBroker>,
     Path(call): Path<Uuid>,
@@ -310,7 +335,7 @@ fn session_socket(ws: WebSocketUpgrade) -> WebSocketUpgrade {
         .write_buffer_size(0)
 }
 
-struct Call {
+pub(super) struct Call {
     broker: RelayBroker,
     id: Uuid,
 }
@@ -320,37 +345,39 @@ impl Drop for Call {
     }
 }
 impl RelayBroker {
-    /// Asks the computer behind `pair` to dial in.
-    fn call(
+    /// Asks a computer to dial in for `target`.
+    pub(super) fn call(
         &self,
-        pair: &str,
+        host: Uuid,
+        target: &str,
+        ask: impl FnOnce(Uuid) -> ToHost,
     ) -> Result<(Arc<Account>, Call, oneshot::Receiver<WebSocket>), StatusCode> {
         let mut hub = self.hub();
         let host = hub
-            .pairs
-            .get(pair)
-            .and_then(|host| hub.hosts.get(host))
+            .hosts
+            .get(&host)
             .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
         let (account, tell) = (host.account.clone(), host.tell.clone());
         if let Some(until) = account.paused_until() {
             let _ = tell.try_send(ToHost::Paused { until });
             return Err(StatusCode::TOO_MANY_REQUESTS);
         }
-        let waiting = hub.calls.values().filter(|call| call.pair == pair).count();
+        let waiting = hub
+            .calls
+            .values()
+            .filter(|call| call.target == target)
+            .count();
         if hub.calls.len() >= CALLS || waiting >= CALLS_PER_PAIR {
             return Err(StatusCode::TOO_MANY_REQUESTS);
         }
         let id = Uuid::new_v4();
-        tell.try_send(ToHost::Call {
-            call: id,
-            pair: pair.to_owned(),
-        })
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        tell.try_send(ask(id))
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
         let (answer, answered) = oneshot::channel();
         hub.calls.insert(
             id,
             Calling {
-                pair: pair.to_owned(),
+                target: target.to_owned(),
                 answer,
             },
         );
@@ -370,9 +397,21 @@ impl RelayBroker {
             let account = Arc::new(Account::new(None));
             return Ok((account, socket.ok().flatten().ok_or(gone)?));
         }
-        let (account, _call, answered) = self.call(pair)?;
+        let host = self.hub().pairs.get(pair).copied().ok_or(gone)?;
+        let (account, _call, answered) = self.call(host, pair, |call| ToHost::Call {
+            call,
+            pair: pair.to_owned(),
+        })?;
+        Ok((account, Self::answered(answered).await?))
+    }
+    pub(super) async fn answered(
+        answered: oneshot::Receiver<WebSocket>,
+    ) -> Result<WebSocket, StatusCode> {
         let socket = timeout(ANSWER, answered).await;
-        Ok((account, socket.ok().and_then(Result::ok).ok_or(gone)?))
+        socket
+            .ok()
+            .and_then(Result::ok)
+            .ok_or(StatusCode::SERVICE_UNAVAILABLE)
     }
 }
 

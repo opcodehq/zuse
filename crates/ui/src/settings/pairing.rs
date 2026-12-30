@@ -285,7 +285,7 @@ impl PairingCard {
                     card.relay_status = status;
                     cx.notify();
                     let relay = card.relay();
-                    relay.connected
+                    (relay.connected && (!relay.apps_on || relay.apps.is_some()))
                         || relay.idle
                         || (!relay.running && relay.offer() != Offer::SignIn)
                 });
@@ -398,11 +398,21 @@ impl PairingCard {
                         // The pair dialog turns the relay on for a computer nothing else can reach.
                         let for_code = method == methods::START_RELAY_ACCESS
                             && matches!(card.dialog, Some(Dialog::Pair));
-                        if method == methods::START_RELAY_ACCESS {
+                        if matches!(method, methods::START_RELAY_ACCESS | methods::SET_RELAY_APPS) {
                             card.relay_status = value;
+                        }
+                        if method == methods::START_RELAY_ACCESS {
                             card.follow_relay(cx);
                         }
-                        if for_code {
+                        if method == methods::SET_RELAY_APPS {
+                            let local = card.status["running"] == true && card.status["managed"] == true;
+                            if card.relay().apps_on {
+                                card.follow_relay(cx);
+                            } else if local {
+                                // Off is off everywhere.
+                                card.request(methods::STOP_BROWSER_ACCESS, json!({}), cx);
+                            }
+                        } else if for_code {
                             if card.relay().reachable() {
                                 card.create(cx);
                             } else {
@@ -902,12 +912,37 @@ impl PairingCard {
         window.focus(&self.dialog_focus, cx);
         cx.notify();
     }
-    /// Opens the MCP connections modal and starts the local MCP listener if it isn't running yet.
+    /// Where other apps find this computer's MCP server: from anywhere over
+    /// Zuse Relay, or else only on this computer.
+    fn mcp_url(&self) -> Option<String> {
+        let local = || {
+            let origin = self.status["origin"].as_str()?;
+            (self.status["running"] == true).then(|| origin.to_owned())
+        };
+        let base = self.relay().apps.or_else(local)?;
+        Some(format!("{base}/mcp"))
+    }
+    fn start_mcp(&mut self, cx: &mut Context<Self>) {
+        self.mcp_open_browser = false;
+        let relay = self.relay();
+        if relay.offer() == Offer::Switch {
+            self.request(methods::SET_RELAY_APPS, json!({"enabled": true}), cx);
+        } else {
+            self.request(methods::START_BROWSER_ACCESS, json!({"openMcp": true}), cx);
+        }
+    }
+    fn stop_mcp(&mut self, cx: &mut Context<Self>) {
+        if self.relay().apps_on {
+            self.request(methods::SET_RELAY_APPS, json!({"enabled": false}), cx);
+        } else {
+            self.request(methods::STOP_BROWSER_ACCESS, json!({}), cx);
+        }
+    }
+    /// Opens the MCP connections modal, turning access on if it isn't yet.
     fn open_mcp(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_dialog(Dialog::Mcp, window, cx);
-        if self.status["running"] != true {
-            self.mcp_open_browser = false;
-            self.request(methods::START_BROWSER_ACCESS, json!({"openMcp": true}), cx);
+        if self.mcp_url().is_none() && !self.relay().apps_on {
+            self.start_mcp(cx);
         } else {
             self.refresh(cx);
         }
@@ -1372,14 +1407,11 @@ impl PairingCard {
                         }
                     })),
             );
-        let mcp_url = browser_running
-            .then(|| {
-                self.status["origin"]
-                    .as_str()
-                    .map(|origin| format!("{origin}/mcp"))
-            })
-            .flatten();
+        let mcp_url = self.mcp_url();
+        let apps_on = relay.apps_on;
+        let mcp_on = apps_on || browser_running;
         let mcp_summary = match &mcp_url {
+            None if apps_on => "Connecting…".into(),
             Some(url) => match self.mcp_grants.len() {
                 0 => url.clone(),
                 1 => format!("{url} · 1 app"),
@@ -1411,11 +1443,11 @@ impl PairingCard {
                     })),
                 );
         }
-        if !browser_running || managed {
+        if apps_on || !browser_running || managed {
             mcp_row = mcp_row.child(
                 switch(
                     "native-toggle-mcp",
-                    browser_running,
+                    mcp_on,
                     "Allow external apps over MCP",
                     !busy,
                 )
@@ -1423,11 +1455,10 @@ impl PairingCard {
                     if this.busy {
                         return;
                     }
-                    if browser_running {
-                        this.request(methods::STOP_BROWSER_ACCESS, json!({}), cx);
+                    if mcp_on {
+                        this.stop_mcp(cx);
                     } else {
-                        this.mcp_open_browser = false;
-                        this.request(methods::START_BROWSER_ACCESS, json!({"openMcp": true}), cx);
+                        this.start_mcp(cx);
                     }
                 })),
             );
@@ -2106,11 +2137,10 @@ impl PairingCard {
     fn mcp_dialog(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         use zuse_viewport::{remote_access_style as r, settings_style as s};
         let muted = theme.text_muted;
+        let relay = self.relay();
         let running = self.status["running"] == true;
         let origin = self.status["origin"].as_str().map(str::to_owned);
-        let mcp_url = running
-            .then(|| origin.as_deref().map(|o| format!("{o}/mcp")))
-            .flatten();
+        let mcp_url = self.mcp_url();
         let is_local = origin
             .as_deref()
             .and_then(|o| url::Url::parse(o).ok())
@@ -2156,10 +2186,10 @@ impl PairingCard {
                     .font_family("monospace")
                     .text_color(if mcp_url.is_some() { theme.text } else { muted })
                     .child(SensitiveText::new(mcp_url.clone().unwrap_or_else(|| {
-                        if busy {
-                            "Starting local MCP server…".into()
+                        if busy || relay.apps_on {
+                            "Connecting…".into()
                         } else {
-                            "Local MCP server is off".into()
+                            "Off".into()
                         }
                     }))),
             )
@@ -2173,19 +2203,20 @@ impl PairingCard {
                 None => row_button(theme, widgets::ActionTone::Solid, "native-modal-start-mcp")
                     .child(if busy { "Starting…" } else { "Turn on" })
                     .when(busy, |b| b.opacity(0.5).cursor_default())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.mcp_open_browser = false;
-                        this.request(methods::START_BROWSER_ACCESS, json!({"openMcp": true}), cx);
-                    }))
+                    .on_click(cx.listener(|this, _, _, cx| this.start_mcp(cx)))
                     .into_any_element(),
             });
 
-        let scope_note = if running && is_local {
-            "Local to this computer. Use Advanced settings for a public HTTPS URL."
+        // A local address can become one that works from anywhere.
+        let widen = !relay.apps_on && running && is_local && relay.offer() == Offer::Switch;
+        let scope_note = if relay.apps_on {
+            "Works in apps anywhere, also in the cloud, while this computer is on. You approve each app here."
+        } else if running && is_local {
+            "Only for apps on this computer."
         } else if running {
             "Reachable from external apps over HTTPS."
         } else {
-            "Turn on local MCP access to get a URL for apps on this computer."
+            "Turn it on to get a URL for your other apps."
         };
 
         let grants_header = div()
@@ -2199,7 +2230,7 @@ impl PairingCard {
                     .text_color(theme.text)
                     .child("Connected apps"),
             )
-            .when(running, |v| {
+            .when(running && !relay.apps_on, |v| {
                 v.child(
                     div()
                         .id("native-open-mcp-browser")
@@ -2369,13 +2400,32 @@ impl PairingCard {
                     ),
             )
             .child(
-                div().flex().flex_col().gap(px(6.)).child(url_pill).child(
-                    div()
-                        .text_size(px(11.5))
-                        .text_color(muted)
-                        .text_center()
-                        .child(scope_note),
-                ),
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(url_pill)
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(muted)
+                            .text_center()
+                            .child(scope_note),
+                    )
+                    .when(widen, |v| {
+                        v.child(
+                            div().flex().justify_center().child(
+                                row_button(
+                                    theme,
+                                    widgets::ActionTone::Outlined,
+                                    "native-mcp-anywhere",
+                                )
+                                .child("Use from anywhere")
+                                .when(busy, |b| b.opacity(0.5).cursor_default())
+                                .on_click(cx.listener(|this, _, _, cx| this.start_mcp(cx))),
+                            ),
+                        )
+                    }),
             )
             .child(
                 div()

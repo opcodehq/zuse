@@ -46,6 +46,9 @@ pub struct Status {
     pub connected: bool,
     /// On, with no paired device to connect for yet.
     pub idle: bool,
+    /// Other apps may ask for this computer. `apps` is where, once known.
+    pub apps_on: bool,
+    pub apps: Option<String>,
     /// Why not. While the relay is off: why it can't be turned on.
     pub problem: Option<Problem>,
     /// Set while the account's traffic for the day is used up.
@@ -62,8 +65,21 @@ struct Saved {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     host_token_file: Option<PathBuf>,
     auto_start: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    apps: Option<Apps>,
+}
+/// Turned off, the seed stays: apps that were connected find the computer at
+/// the same address when it is on again.
+#[derive(Clone, Serialize, Deserialize)]
+struct Apps {
+    seed: String,
+    on: bool,
 }
 impl Saved {
+    fn seed(&self) -> Option<String> {
+        let apps = self.apps.as_ref().filter(|apps| apps.on)?;
+        Some(apps.seed.clone())
+    }
     /// The relay someone runs themselves, with its credential.
     fn own(&self) -> Option<(&str, &Path)> {
         Some((self.origin.as_deref()?, self.host_token_file.as_deref()?))
@@ -149,6 +165,12 @@ impl State {
             account: !self.own(),
             connected: report.connected,
             idle: report.idle,
+            apps_on: running
+                && self
+                    .saved
+                    .as_ref()
+                    .is_some_and(|saved| saved.seed().is_some()),
+            apps: report.apps,
             problem: report.problem,
             paused_until: report.paused_until,
         }
@@ -166,6 +188,7 @@ struct Shared {
     closed: CancellationToken,
     account: std::sync::RwLock<Option<Arc<account::Account>>>,
     host: HostStatus,
+    apps: tokio::sync::watch::Sender<Option<String>>,
     state: Mutex<State>,
 }
 #[derive(Clone)]
@@ -198,6 +221,7 @@ impl Owner {
             closed: CancellationToken::new(),
             account: Default::default(),
             host: HostStatus::default(),
+            apps: tokio::sync::watch::Sender::new(None),
             state: Mutex::new(state),
         })))
     }
@@ -345,7 +369,9 @@ impl RelayAccess {
         }
         let host = self.0.host.clone();
         host.forget();
-        let task = tokio::spawn(zuse_serve::relay::serve_host(browser, login, host));
+        self.0.apps.send_replace(saved.seed());
+        let apps = self.0.apps.subscribe();
+        let task = tokio::spawn(zuse_serve::relay::serve_host(browser, login, apps, host));
         state.running = Some(Running { stop, task });
         state.saved = Some(saved);
         state.error = None;
@@ -372,6 +398,7 @@ impl RelayAccess {
             _ => anyhow::bail!("A relay of your own needs its address and its credential file"),
         };
         let mut state = self.0.state.lock().await;
+        let apps = state.saved.as_ref().and_then(|saved| saved.apps.clone());
         let saved = match own {
             Some((origin, token)) => Saved {
                 version: 1,
@@ -379,6 +406,7 @@ impl RelayAccess {
                 origin: Some(origin),
                 host_token_file: Some(token),
                 auto_start: state.own() && state.saved.as_ref().is_some_and(|s| s.auto_start),
+                apps,
             },
             // Zuse's relay is a switch: on also means on after a restart.
             None => Saved {
@@ -387,6 +415,7 @@ impl RelayAccess {
                 origin: None,
                 host_token_file: None,
                 auto_start: true,
+                apps,
             },
         };
         let already = saved.own().is_none() && !state.own() && state.running.is_some();
@@ -405,6 +434,42 @@ impl RelayAccess {
         self.activate(&mut state, saved, false, service)?;
         drop(state);
         self.settled().await
+    }
+    /// Whether other apps may ask for this computer. Needs the relay, so on
+    /// turns that on too.
+    pub async fn set_apps(
+        &self,
+        on: bool,
+        service: Arc<dyn zuse_rpc::RpcService>,
+    ) -> anyhow::Result<Status> {
+        let (running, own) = {
+            let state = self.0.state.lock().await;
+            (state.running.is_some(), state.own())
+        };
+        if on && !running {
+            if own {
+                self.resume(service).await?;
+            } else {
+                self.start(Start::default(), service).await?;
+            }
+        }
+        let mut state = self.0.state.lock().await;
+        anyhow::ensure!(!self.0.closed.is_cancelled(), "The engine is shutting down");
+        if let Some(mut saved) = state.saved.clone() {
+            let seed = match saved.apps.take() {
+                Some(apps) => apps.seed,
+                None => uuid::Uuid::new_v4().simple().to_string(),
+            };
+            saved.apps = Some(Apps { seed, on });
+            write_saved(&self.0.profile, &saved)?;
+            self.0.apps.send_replace(saved.seed());
+            state.saved = Some(saved);
+        }
+        drop(state);
+        let mut host = self.0.host.watch();
+        let known = host.wait_for(|report| report.apps.is_some() == on || report.problem.is_some());
+        let _ = tokio::time::timeout(FIRST_LOGIN, known).await;
+        Ok(self.status().await)
     }
     pub async fn set_auto_start(&self, enabled: bool) -> anyhow::Result<Status> {
         let mut state = self.0.state.lock().await;

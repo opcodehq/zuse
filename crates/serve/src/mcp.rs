@@ -2,11 +2,15 @@
 use super::*;
 use axum::{
     Form,
+    body::Bytes,
     extract::DefaultBodyLimit,
     response::{Html, Redirect},
 };
 use serde_json::{Value, json};
 use std::{collections::HashMap, sync::Mutex};
+use zuse_protocol::phone_relay::{AppReply, AppRequest};
+
+pub(super) const REQUEST_LIMIT: usize = 128 * 1024;
 
 #[derive(Default)]
 pub(super) struct Requests {
@@ -33,7 +37,86 @@ pub(super) fn routes() -> Router<BrowserServer> {
         .route("/mcp/oauth/register", post(register))
         .route("/mcp/oauth/authorize", get(authorize).post(approve))
         .route("/mcp/oauth/token", post(token))
-        .layer(DefaultBodyLimit::max(128 * 1024))
+        .layer(DefaultBodyLimit::max(REQUEST_LIMIT))
+}
+
+/// Answers a request that came over Zuse Relay, at this computer's address
+/// there. Nothing that takes the owner's key is reachable this way: the owner
+/// answers in Zuse instead, see `ask`.
+pub(super) async fn through_relay(
+    mut server: BrowserServer,
+    address: String,
+    request: AppRequest,
+    body: Bytes,
+) -> Option<(AppReply, Bytes)> {
+    server.public_origin = Some(address);
+    let routes = Router::new()
+        .route("/mcp", post(self::request))
+        .route(
+            "/.well-known/oauth-protected-resource/mcp",
+            get(resource_metadata),
+        )
+        .route(
+            "/.well-known/oauth-authorization-server",
+            get(authorization_metadata),
+        )
+        .route("/mcp/oauth/register", post(register))
+        .route("/mcp/oauth/token", post(token))
+        .route("/mcp/oauth/ask", post(ask))
+        .with_state(server);
+    let mut incoming = axum::http::Request::builder()
+        .method(request.method.as_str())
+        .uri(request.path);
+    let headers = [
+        ("authorization", request.authorization),
+        ("content-type", request.content_type),
+        ("mcp-protocol-version", request.mcp_protocol_version),
+    ];
+    for (name, value) in headers {
+        if let Some(value) = value {
+            incoming = incoming.header(name, value);
+        }
+    }
+    let incoming = incoming.body(axum::body::Body::from(body)).ok()?;
+    let Ok(reply) = tower::ServiceExt::oneshot(routes, incoming).await;
+    let head = AppReply {
+        status: reply.status().as_u16(),
+        www_authenticate: reply
+            .headers()
+            .get(header::WWW_AUTHENTICATE)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned),
+    };
+    let body = axum::body::to_bytes(reply.into_body(), usize::MAX)
+        .await
+        .ok()?;
+    Some((head, body))
+}
+/// Puts an app's request in front of the owner, and tells how it stands.
+async fn ask(
+    State(server): State<BrowserServer>,
+    headers: HeaderMap,
+    Json(input): Json<Value>,
+) -> Response {
+    let issuer = match origin(&server, &headers) {
+        Ok(value) => value,
+        Err(status) => return status.into_response(),
+    };
+    let params = if let Some(waiting) = input["waiting"].as_str() {
+        json!({"action":"asked","waiting":waiting})
+    } else {
+        let Ok(request) = serde_json::from_value(input["request"].clone()) else {
+            return error(StatusCode::BAD_REQUEST, "invalid_request");
+        };
+        if let Err(status) = validate_authorization(&server, &issuer, &request).await {
+            return error(status, "invalid_request");
+        }
+        json!({"action":"ask","request":request})
+    };
+    match call(&server, "ExternalMcpOAuth", params).await {
+        Ok(value) => Json(value).into_response(),
+        Err(status) => error(status, "invalid_request"),
+    }
 }
 
 fn origin(server: &BrowserServer, headers: &HeaderMap) -> Result<String, StatusCode> {

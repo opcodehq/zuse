@@ -70,7 +70,7 @@ fn random_hex(bytes: usize) -> String {
     buffer.iter().map(|b| format!("{b:02x}")).collect()
 }
 /// Six digits both screens show, so the owner allows the device in their hand.
-fn confirmation_code() -> String {
+pub(crate) fn confirmation_code() -> String {
     use rand_core::RngCore;
     let n = rand_core::OsRng.next_u32() % 1_000_000;
     format!("{:03} {:03}", n / 1000, n % 1000)

@@ -61,7 +61,7 @@ Three real-engine/control scenarios exercise start/stop/restart with a native pa
 
 A phone reaches a computer from any network through a relay both can dial. `RelayBroker` in `crates/serve/src/relay` is the relay, `serve_host` beside it is the computer's side, `apps/relay` (`zuse-relay`) is the program, and `crates/protocol/src/phone_relay.rs` holds what they say to each other.
 
-1. The computer opens `/api/relay/host` and names the pairings it answers for. It keeps this one quiet connection whatever the number of paired devices, and none at all while nothing is paired.
+1. The computer opens `/api/relay/host` and names the pairings it answers for. It keeps this one quiet connection whatever the number of paired devices, and none at all while nothing is paired and no app may ask.
 2. A device opens the same `/api/paired-rpc/{pairId}` it uses on every other route. The relay holds its upgrade and tells the computer to dial `/api/relay/answer/{call}`; the random call id is known only to that computer. Then it upgrades the device and passes records on. The device sends nothing before its computer is there.
 3. Noise runs between the device and the computer as on a direct connection. The relay sees pairing ids, sizes and times, never contents or keys. A computer that is gone, or takes longer than ten seconds, is a 503.
 
@@ -74,6 +74,14 @@ Each direction is passed on separately, so a large download to a slow phone does
 **On the computer** `RelayAccess` in `crates/engine/src/relay_access.rs` owns whether it is on. `StartRelayAccess {}` means Zuse's relay with the signed-in account, a switch that survives restarts; with `origin` and `hostTokenFile` it is one's own, with the older start, resume and `SetRelayAutoStart` calls. `relay-access.json` holds either. Signing out ends the sessions and waits for the next sign-in. `RelayAccessStatus` reports `problem` even while off, so Settings can offer signing in, or say "Coming soon" where the service has no relay; the wording is `presentation/phone_relay.rs`. While it is on, its address is advertised like every other route, so devices paired before learn it on their next connection, and new codes carry it first with the local addresses beside it. Pairing a device on a computer nothing can reach yet turns it on.
 
 Computers up to 0.30 register at `/api/paired-host/{pairId}` with four waiting connections per pairing. The relay still accepts that (`relay/standby.rs`); the other way round, a newer computer on an older self-run relay is told to update the relay, so update that first.
+
+**Other apps over MCP.** `SetRelayApps {enabled}` gives a computer a public address, `{relay}/apps/{address}/mcp`, for apps that connect to MCP servers with OAuth. Everything about access stays where it was: the computer is the OAuth issuer, and `rpc/mcp_access.rs` owns clients, grants and the calls to the account's other computers. The relay only carries requests (`relay/apps.rs`, `relay/exchange.rs`): it asks the computer to dial in for each one and passes it on.
+
+- The address is a hash of the account and a random seed the computer keeps, so no other account can ever answer at it and collect tokens. It stays the same when access is turned off and on.
+- The relay passes a fixed list of requests and returns only JSON. Phones run the web app from the same origin, so a computer must never be able to put a page or script there. The sign-in page belongs to the relay (`relay/connect.html`).
+- The owner's key never goes through the relay, so approval doesn't happen on that page. It shows a code; Zuse shows the same code with the projects to pick from (`mcp_access/asking.rs`, `pair_alert/app.rs`), and the page then returns to the app. Clients that can show this pass `apps: true` to `WatchPairRequests`; others see only devices.
+- Unlike a phone's session these requests are ordinary HTTPS: the relay could read them, tokens included. It logs and stores none of it.
+- Requests count toward the account's sessions and traffic. A request may take 15 minutes. While the computer is off, apps get 503.
 
 `crates/serve/tests/relay.rs` runs all of this over real sockets. Hosting is described in `infra/cloud/single-host/README.md`.
 
