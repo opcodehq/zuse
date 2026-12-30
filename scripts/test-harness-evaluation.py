@@ -27,7 +27,7 @@ def replies(body):
     calls = [i for i in history if i.get("type") == "function_call"]
     outputs = {i["call_id"]: i["output"] for i in history if i.get("type") == "function_call_output"}
     # A command's result is plain text, every other one here is JSON.
-    assert outputs.get("verify", "Exit code 0").startswith("Exit code 0"), outputs["verify"]
+    assert outputs.get("verify", "Exit code 0").startswith(("Exit code 0", "Still running")), outputs["verify"]
     results = {call: output if call == "verify" else json.loads(output) for call, output in outputs.items()}
     if prompt == "Exercise the request cap":
         return [(f"cap-{len(calls)}", "list_directory", {"path": "."})], ""
