@@ -1,4 +1,5 @@
-//! Operator credits for machine time our faults caused.
+//! Operator credits for machine time our faults caused, and for credit-model
+//! requests whose charge we hand back.
 //!
 //! A credit lowers settled machine time on named usage entries, for example
 //! the hours a computer kept running after a failed archive backup. Each
@@ -16,10 +17,11 @@
 //!
 //! Periods with a settled pay-as-you-go charge are refused: that money was
 //! sent to the payment provider and is refunded there, not here.
-use super::{BillingControl, invalid};
+use super::{BillingControl, invalid, model_usage::MODEL_USAGE};
 use crate::error::ApiError;
 use serde::Serialize;
 use serde_json::{Value, json};
+use sqlx::{Postgres, Transaction};
 use std::collections::BTreeMap;
 
 /// Awake time to take off one settled usage entry.
@@ -36,8 +38,11 @@ pub struct CreditedEntry {
     pub entry_id: String,
     pub period_id: String,
     pub resource_id: String,
-    pub awake_ms_before: i64,
-    pub awake_ms_after: i64,
+    /// Awake time of a machine-time entry; a model request has none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub awake_ms_before: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub awake_ms_after: Option<i64>,
     pub credit_micros: i64,
     pub credit_machine_minutes: i64,
 }
@@ -88,21 +93,10 @@ impl BillingControl {
         apply: bool,
         now: i64,
     ) -> Result<CreditReport, ApiError> {
-        let valid_text = |s: &str| {
-            !s.is_empty()
-                && s.len() <= 128
-                && s.bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"-_.:".contains(&b))
-        };
-        if !valid_text(reference) || !valid_text(reason) || credits.is_empty() {
+        let mut tx = self.begin_credit(owner, reference, reason).await?;
+        if credits.is_empty() {
             return Err(bad("invalid_billing_credit"));
         }
-        let mut tx = self.owned_transaction(owner).await?;
-        // The settlement fence: no usage settles for this account meanwhile.
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,68130))")
-            .bind(owner)
-            .execute(&mut *tx)
-            .await?;
         let mut entries = Vec::new();
         let mut per_period: BTreeMap<String, i64> = BTreeMap::new();
         for credit in credits {
@@ -157,66 +151,173 @@ impl BillingControl {
                 entry_id: credit.entry_id.clone(),
                 period_id: period,
                 resource_id: resource,
-                awake_ms_before: awake,
-                awake_ms_after: after,
+                awake_ms_before: Some(awake),
+                awake_ms_after: Some(after),
                 credit_micros: credited,
                 credit_machine_minutes: pricing.credit_machine_minutes(credited),
             });
         }
-        for (period, credit) in &per_period {
-            let p: Value = sqlx::query_scalar(
-                "SELECT to_jsonb(p) FROM api_cloud_billing_periods p WHERE period_id=$1 FOR UPDATE",
-            )
-            .bind(period)
-            .fetch_one(&mut *tx)
+        finish_credit(
+            tx, owner, reference, reason, entries, per_period, apply, now,
+        )
+        .await
+    }
+
+    /// Hand back what `owner` was charged for the named settled credit-model
+    /// requests. Their `model-usage` rows and charges become zero, with the
+    /// original amount under `metadata.correction`; the request itself and what
+    /// the provider billed us stay as they are. Writes only when `apply`.
+    pub async fn credit_model_usage(
+        &self,
+        owner: &str,
+        reference: &str,
+        reason: &str,
+        requests: &[String],
+        apply: bool,
+        now: i64,
+    ) -> Result<CreditReport, ApiError> {
+        let mut tx = self.begin_credit(owner, reference, reason).await?;
+        if requests.is_empty() {
+            return Err(bad("invalid_billing_credit"));
+        }
+        // No model request of this account is charged meanwhile either.
+        super::model_usage::lock_account(&mut tx, owner).await?;
+        let mut entries = Vec::new();
+        let mut per_period: BTreeMap<String, i64> = BTreeMap::new();
+        for request in requests {
+            let entry = format!("ledger:{MODEL_USAGE}:{owner}:{request}");
+            let row: Option<(String, String, Option<String>, Value, i64, String)> = sqlx::query_as("SELECT m.period_id,m.chat_id,m.membership_id,l.metadata,l.amount_micros,p.price_catalog_version FROM api_cloud_model_usage m JOIN api_cloud_billing_periods p ON p.period_id=m.period_id JOIN api_cloud_billing_ledger l ON l.entry_id=$3 AND l.kind=$4 WHERE m.account_id=$1 AND m.request_id=$2 AND m.state='settled' FOR UPDATE OF m,l")
+                .bind(owner).bind(request).bind(&entry).bind(MODEL_USAGE).fetch_optional(&mut *tx).await?;
+            let (period, chat, member, metadata, amount, version) =
+                row.ok_or_else(|| bad("billing_credit_entry_not_found"))?;
+            if metadata.get("correction").is_some() {
+                return Err(ApiError::conflict("billing_credit_entry_already_corrected"));
+            }
+            let pricing = super::plans::catalog_rate(&version);
+            sqlx::query("UPDATE api_cloud_billing_ledger SET amount_micros=0,metadata=metadata||jsonb_build_object('correction',$2::jsonb) WHERE entry_id=$1")
+                .bind(&entry)
+                .bind(json!({"ref":reference,"reason":reason,"originalAmountMicros":amount,"creditedMicros":amount,"correctedAt":now}))
+                .execute(&mut *tx).await?;
+            sqlx::query("UPDATE api_cloud_model_usage SET charge_micros=0 WHERE account_id=$1 AND request_id=$2")
+                .bind(owner)
+                .bind(request)
+                .execute(&mut *tx)
+                .await?;
+            if let Some(member) = member.filter(|_| amount > 0) {
+                super::member_limits::record(
+                    &mut tx, &period, pricing, owner, &member, -amount, now,
+                )
+                .await?;
+            }
+            *per_period.entry(period.clone()).or_default() += amount;
+            entries.push(CreditedEntry {
+                entry_id: request.clone(),
+                period_id: period,
+                resource_id: chat,
+                awake_ms_before: None,
+                awake_ms_after: None,
+                credit_micros: amount,
+                credit_machine_minutes: pricing.credit_machine_minutes(amount),
+            });
+        }
+        finish_credit(
+            tx, owner, reference, reason, entries, per_period, apply, now,
+        )
+        .await
+    }
+
+    /// Checks a credit run's names and takes the settlement fence.
+    async fn begin_credit(
+        &self,
+        owner: &str,
+        reference: &str,
+        reason: &str,
+    ) -> Result<Transaction<'_, Postgres>, ApiError> {
+        let valid_text = |s: &str| {
+            !s.is_empty()
+                && s.len() <= 128
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_.:".contains(&b))
+        };
+        if !valid_text(reference) || !valid_text(reason) {
+            return Err(bad("invalid_billing_credit"));
+        }
+        let mut tx = self.owned_transaction(owner).await?;
+        // The settlement fence: no usage settles for this account meanwhile.
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,68130))")
+            .bind(owner)
+            .execute(&mut *tx)
             .await?;
-            if super::plans::period_plan(&p).is_none() {
-                return Err(bad("billing_credit_period_not_machine_minutes"));
-            }
-            let (overage, included, charged): (i64, i64, i64) = sqlx::query_as("SELECT COALESCE(SUM(amount_micros) FILTER(WHERE kind='overage-provider-cost'),0)::bigint,COALESCE(SUM(amount_micros) FILTER(WHERE kind='included-allowance'),0)::bigint,COALESCE(SUM(amount_micros) FILTER(WHERE kind='overage-charge'),0)::bigint FROM api_cloud_billing_ledger WHERE period_id=$1")
+        Ok(tx)
+    }
+}
+
+/// The end of every credit run: reversal rows that keep each period adding up,
+/// then the hold looked at again. Rolled back unless `apply`.
+#[allow(clippy::too_many_arguments)]
+async fn finish_credit(
+    mut tx: Transaction<'_, Postgres>,
+    owner: &str,
+    reference: &str,
+    reason: &str,
+    entries: Vec<CreditedEntry>,
+    per_period: BTreeMap<String, i64>,
+    apply: bool,
+    now: i64,
+) -> Result<CreditReport, ApiError> {
+    for (period, credit) in &per_period {
+        let p: Value = sqlx::query_scalar(
+            "SELECT to_jsonb(p) FROM api_cloud_billing_periods p WHERE period_id=$1 FOR UPDATE",
+        )
+        .bind(period)
+        .fetch_one(&mut *tx)
+        .await?;
+        if super::plans::period_plan(&p).is_none() {
+            return Err(bad("billing_credit_period_not_machine_minutes"));
+        }
+        let (overage, included, charged): (i64, i64, i64) = sqlx::query_as("SELECT COALESCE(SUM(amount_micros) FILTER(WHERE kind='overage-provider-cost'),0)::bigint,COALESCE(SUM(amount_micros) FILTER(WHERE kind='included-allowance'),0)::bigint,COALESCE(SUM(amount_micros) FILTER(WHERE kind='overage-charge'),0)::bigint FROM api_cloud_billing_ledger WHERE period_id=$1")
                 .bind(period).fetch_one(&mut *tx).await?;
-            if charged != 0 {
-                return Err(ApiError::conflict("billing_credit_refund_through_payments"));
+        if charged != 0 {
+            return Err(ApiError::conflict("billing_credit_refund_through_payments"));
+        }
+        let (from_overage, from_included) = reversal(*credit, overage);
+        if from_included > included {
+            return Err(ApiError::conflict("billing_credit_exceeds_allowance"));
+        }
+        let pair = if p["status"] == "manual" {
+            "manual-entitlement-credit"
+        } else {
+            "overshoot-absorbed"
+        };
+        let source = format!("correction:{reference}:{period}");
+        for (kind, amount) in [
+            ("overage-provider-cost", from_overage),
+            (pair, from_overage),
+            ("included-allowance", from_included),
+        ] {
+            if amount == 0 {
+                continue;
             }
-            let (from_overage, from_included) = reversal(*credit, overage);
-            if from_included > included {
-                return Err(ApiError::conflict("billing_credit_exceeds_allowance"));
-            }
-            let pair = if p["status"] == "manual" {
-                "manual-entitlement-credit"
-            } else {
-                "overshoot-absorbed"
-            };
-            let source = format!("correction:{reference}:{period}");
-            for (kind, amount) in [
-                ("overage-provider-cost", from_overage),
-                (pair, from_overage),
-                ("included-allowance", from_included),
-            ] {
-                if amount == 0 {
-                    continue;
-                }
-                sqlx::query("INSERT INTO api_cloud_billing_ledger(entry_id,period_id,account_id,kind,amount_micros,source_id,metadata,occurred_at,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$8)")
+            sqlx::query("INSERT INTO api_cloud_billing_ledger(entry_id,period_id,account_id,kind,amount_micros,source_id,metadata,occurred_at,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$8)")
                     .bind(format!("ledger:{kind}:{source}")).bind(period).bind(owner).bind(kind).bind(-amount).bind(&source)
                     .bind(json!({"correctionRef":reference,"reason":reason,"creditedMicros":credit}))
                     .bind(now).execute(&mut *tx).await?;
-            }
-            super::plans::refresh_hold(&mut tx, period).await?;
         }
-        let total: i64 = per_period.values().sum();
-        if apply {
-            tx.commit().await?;
-        } else {
-            tx.rollback().await?;
-        }
-        Ok(CreditReport {
-            reference: reference.to_owned(),
-            applied: apply,
-            credit_machine_minutes: entries.iter().map(|e| e.credit_machine_minutes).sum(),
-            entries,
-            credit_micros: total,
-        })
+        super::plans::refresh_hold(&mut tx, period).await?;
     }
+    let total: i64 = per_period.values().sum();
+    if apply {
+        tx.commit().await?;
+    } else {
+        tx.rollback().await?;
+    }
+    Ok(CreditReport {
+        reference: reference.to_owned(),
+        applied: apply,
+        credit_machine_minutes: entries.iter().map(|e| e.credit_machine_minutes).sum(),
+        entries,
+        credit_micros: total,
+    })
 }
 
 #[cfg(test)]

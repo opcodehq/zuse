@@ -632,7 +632,7 @@ async fn compaction_preserves_original_task_and_full_history_with_a_durable_boun
     let root = state.agent("root").unwrap();
     assert!(root.history.len() > original_len);
     assert!(root.checkpoint.is_some());
-    let rendered = zuse_harness::prompt::render(&root.history, root.checkpoint.as_ref());
+    let rendered = zuse_harness::prompt::render(&root.history, root.checkpoint.as_ref(), root.trim);
     assert!(
         rendered
             .iter()
@@ -650,7 +650,7 @@ async fn nearly_full(f: &Arc<Fixture>) -> Engine {
     let mut state = initial.snapshot().await;
     let history = &mut state.agent_mut("root").unwrap().history;
     history.push(Message::text(Role::User, "The original request.").into());
-    while prompt::estimate_context(history, None) < 1400 {
+    while prompt::estimate_context(history, None, Trim::default()) < 1400 {
         history.push(Message::text(Role::User, "old context ".repeat(15)).into());
         history.push(Message::text(Role::Assistant, "prior outcome ".repeat(15)).into());
     }
@@ -680,7 +680,7 @@ async fn summarizing_ahead_shrinks_the_context_before_the_next_turn_and_stays_qu
     assert_eq!(lock(&f.models).len(), asked + 1, "the turn only answers");
     let state = e.snapshot().await;
     let root = state.agent("root").unwrap();
-    let rendered = prompt::render(&root.history, root.checkpoint.as_ref());
+    let rendered = prompt::render(&root.history, root.checkpoint.as_ref(), root.trim);
     for kept in ["The original request.", "Next question"] {
         assert!(rendered.iter().any(|m| m.content == kept), "{kept}");
     }
@@ -692,7 +692,7 @@ async fn long_chat(f: &Arc<Fixture>, tokens: u64) -> Engine {
     let mut state = initial.snapshot().await;
     let history = &mut state.agent_mut("root").unwrap().history;
     history.push(Message::text(Role::User, "The original request.").into());
-    while prompt::estimate_context(history, None) < tokens {
+    while prompt::estimate_context(history, None, Trim::default()) < tokens {
         history.push(Message::text(Role::User, "old context ".repeat(300)).into());
         history.push(Message::text(Role::Assistant, "prior outcome ".repeat(300)).into());
     }
@@ -729,7 +729,7 @@ async fn asked_to_compact_a_long_chat_is_summarized_from_what_is_cached() {
     let state = e.snapshot().await;
     let root = state.agent("root").unwrap();
     assert_eq!(root.status, Status::Completed);
-    let rendered = prompt::render(&root.history, root.checkpoint.as_ref());
+    let rendered = prompt::render(&root.history, root.checkpoint.as_ref(), root.trim);
     assert!(prompt::estimate(&rendered) < 40_000);
     let has = |text: &str| rendered.iter().any(|m| m.content == text);
     assert!(has("The original request.") && !has("/compact"));
@@ -785,8 +785,111 @@ async fn a_turn_that_starts_while_summarizing_ahead_is_not_held_up_or_lost() {
     let state = e.snapshot().await;
     let root = state.agent("root").unwrap();
     assert!(root.checkpoint.is_some());
-    let rendered = prompt::render(&root.history, root.checkpoint.as_ref());
+    let rendered = prompt::render(&root.history, root.checkpoint.as_ref(), root.trim);
     assert!(rendered.iter().any(|m| m.content == "Meanwhile"));
+}
+
+/// A finished chat of ten large tool results, last answered at `cached_until`.
+async fn chat_with_large_outputs(f: &Arc<Fixture>, cached_until: Option<u64>) -> Engine {
+    let initial = engine(f.clone()).await;
+    let mut state = initial.snapshot().await;
+    for i in 0..10 {
+        let call = call(&format!("c{i}"), "edit", json!({}));
+        let large = ToolOutput::Text(format!("start {i} {}", "z".repeat(15_000)));
+        state.tools.insert(
+            format!("root:c{i}"),
+            Receipt {
+                status: ReceiptStatus::Completed,
+                output: Some(large.clone().into()),
+                signature: None,
+            },
+        );
+        let history = &mut state.agent_mut("root").unwrap().history;
+        history.push(Message::text(Role::User, format!("Question {i}")));
+        history.extend(output("", vec![call.clone()]).messages);
+        history.push(Message::tool(&call, &large));
+        history.push(Message::text(Role::Assistant, format!("Answer {i}")));
+    }
+    state.agent_mut("root").unwrap().cached_until = cached_until;
+    *lock(&f.store) = Some(state);
+    let mut options = Options::new("model");
+    options.window_tokens = 1_000_000;
+    Engine::open("root", options, f.clone()).await.unwrap()
+}
+fn sent(f: &Fixture, request: usize) -> Vec<Value> {
+    let messages = &lock(&f.requests)[request].1;
+    messages
+        .iter()
+        .map(|m| serde_json::to_value(m).unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_forgotten_chat_is_sent_without_its_older_outputs_and_cached_again() {
+    let f = Fixture::new(vec![
+        output(
+            "",
+            vec![call("r", "read_tool_output", json!({"call_id":"c0"}))],
+        ),
+        output("Found it.", vec![]),
+        output("Fine.", vec![]),
+    ]);
+    let e = chat_with_large_outputs(&f, Some(1)).await;
+    e.send("What was the first one?".into(), vec![])
+        .await
+        .unwrap();
+    let first = sent(&f, 0);
+    let text = serde_json::to_string(&first).unwrap();
+    assert!(text.len() < 80_000, "{}", text.len());
+    for i in 0..10 {
+        for kept in ["Question", "Answer", "start"] {
+            assert!(text.contains(&format!("{kept} {i}")), "{kept} {i}");
+        }
+    }
+    // The agent reads one again, whole, and every later request begins with
+    // exactly what was sent before it.
+    let second = sent(&f, 1);
+    assert!(
+        second
+            .last()
+            .unwrap()
+            .to_string()
+            .contains(&"z".repeat(14_000))
+    );
+    e.send("Thanks".into(), vec![]).await.unwrap();
+    let third = sent(&f, 2);
+    assert_eq!(second[..first.len()], first[..]);
+    assert_eq!(third[..second.len()], second[..]);
+    // The saved chat still has everything.
+    let state = e.snapshot().await;
+    let saved = serde_json::to_string(&state.agent("root").unwrap().history).unwrap();
+    assert!(saved.len() > 150_000);
+}
+
+#[tokio::test]
+async fn a_chat_the_provider_still_has_is_sent_as_it_was() {
+    let f = Fixture::new(vec![output("Fine.", vec![])]);
+    let e = chat_with_large_outputs(&f, Some(u64::MAX)).await;
+    e.send("Next".into(), vec![]).await.unwrap();
+    assert!(serde_json::to_string(&sent(&f, 0)).unwrap().len() > 150_000);
+}
+
+#[tokio::test]
+async fn a_nearly_full_chat_of_large_outputs_needs_no_summary() {
+    let f = Fixture::new(vec![output("Fine.", vec![])]);
+    let e = chat_with_large_outputs(&f, Some(u64::MAX)).await;
+    let mut options = Options::new("model");
+    options.window_tokens = 60_000;
+    e.reconfigure(options).await.unwrap();
+    assert!(e.compaction_due().await.unwrap());
+    e.compact_ahead(&tokio_util::sync::CancellationToken::new())
+        .await
+        .unwrap();
+    assert!(!e.compaction_due().await.unwrap());
+    e.send("Next".into(), vec![]).await.unwrap();
+    let purposes = lock(&f.purposes).clone();
+    assert_eq!(purposes.len(), 1);
+    assert_eq!(purposes[0].0, RequestPurpose::Agent);
 }
 
 #[tokio::test]
@@ -1350,7 +1453,7 @@ async fn a_stopped_turn_is_called_off_for_the_next_message() {
             summary: "short".into(),
         };
         assert_eq!(
-            outline(&prompt::render(&history, Some(&summary))),
+            outline(&prompt::render(&history, Some(&summary), Trim::default())),
             ["and this", "STOPPED", "Durable context summary:\nshort"]
         );
 
@@ -1398,7 +1501,7 @@ async fn nothing_else_is_called_off() {
         summary: "short".into(),
     };
     assert_eq!(
-        outline(&prompt::render(&finished, Some(&summary))),
+        outline(&prompt::render(&finished, Some(&summary), Trim::default())),
         ["first", "Durable context summary:\nshort"]
     );
 

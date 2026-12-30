@@ -292,6 +292,23 @@ enum Command {
         #[arg(long, default_value_t = false)]
         apply: bool,
     },
+    /// Hand back what an account was charged for named credit-model requests.
+    /// Prints the plan; writes only with --apply. Refuses periods with a
+    /// pay-as-you-go charge, like billing-credit.
+    BillingCreditModel {
+        #[arg(long)]
+        owner: String,
+        /// Unique name of this credit run, kept on every row it writes.
+        #[arg(long)]
+        reference: String,
+        #[arg(long)]
+        reason: String,
+        /// Request id in `api_cloud_model_usage`, repeatable.
+        #[arg(long = "request", required = true)]
+        requests: Vec<String>,
+        #[arg(long, default_value_t = false)]
+        apply: bool,
+    },
     /// Run only durable project preparation; one-shot mode awaits its actual result.
     ProjectPreparationWorker {
         #[arg(long, default_value_t = false)]
@@ -390,6 +407,7 @@ async fn main() -> Result<()> {
         | Command::BillingEnroll { .. }
         | Command::BillingOperation { .. }
         | Command::BillingCredit { .. }
+        | Command::BillingCreditModel { .. }
         | Command::BillingAgreement { .. }
         | Command::BillingWorkspaceCutover { .. }) => {
             let url = env::var("ZUSE_CLOUD_DATABASE_URL")
@@ -518,6 +536,20 @@ async fn main() -> Result<()> {
                     apply,
                 } => control
                     .credit_machine_time(&owner, &reference, &reason, &entries, apply, now_ms())
+                    .await
+                    .and_then(|report| {
+                        serde_json::to_value(report).map_err(|_| {
+                            zuse_cloud::error::ApiError::unavailable("billing_credit_report")
+                        })
+                    }),
+                Command::BillingCreditModel {
+                    owner,
+                    reference,
+                    reason,
+                    requests,
+                    apply,
+                } => control
+                    .credit_model_usage(&owner, &reference, &reason, &requests, apply, now_ms())
                     .await
                     .and_then(|report| {
                         serde_json::to_value(report).map_err(|_| {

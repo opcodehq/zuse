@@ -1,11 +1,13 @@
 //! Prompt accounting and compaction boundaries preserve complete tool exchanges.
-use crate::{Compaction, Message, Messages, Role};
+use crate::{Compaction, Message, Messages, Role, Trim};
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Map, Value, json};
 use std::{borrow::Cow, io};
 
-pub fn render(history: &[Message], checkpoint: Option<&Compaction>) -> Messages {
-    context(history, checkpoint).map(Cow::into_owned).collect()
+pub fn render(history: &[Message], checkpoint: Option<&Compaction>, trim: Trim) -> Messages {
+    context(history, checkpoint, trim)
+        .map(Cow::into_owned)
+        .collect()
 }
 
 // Rendering and accounting must retain exactly the same context. Borrow the
@@ -13,6 +15,7 @@ pub fn render(history: &[Message], checkpoint: Option<&Compaction>) -> Messages 
 fn context<'a>(
     history: &'a [Message],
     checkpoint: Option<&Compaction>,
+    trim: Trim,
 ) -> impl Iterator<Item = Cow<'a, Message>> {
     let split = checkpoint.map_or(0, |c| c.covered.min(history.len()));
     let mut covered = history[..split].iter();
@@ -34,11 +37,16 @@ fn context<'a>(
         .chain(called_off)
         .map(Cow::Borrowed)
         .chain(summary.map(Cow::Owned))
-        .chain(history[split..].iter().map(Cow::Borrowed))
+        .chain(
+            history[split..]
+                .iter()
+                .enumerate()
+                .map(move |(i, m)| trimmed(m, split + i, trim)),
+        )
 }
 
-pub fn estimate_context(history: &[Message], checkpoint: Option<&Compaction>) -> u64 {
-    context(history, checkpoint)
+pub fn estimate_context(history: &[Message], checkpoint: Option<&Compaction>, trim: Trim) -> u64 {
+    context(history, checkpoint, trim)
         .map(|m| estimate_message(&m))
         .sum()
 }
@@ -257,79 +265,151 @@ fn estimate_message(message: &Message) -> u64 {
     (20 + role_len + content_len + extra).div_ceil(3) as u64 + 8 + images
 }
 
-/// Backwards-compatible borrowed estimate used by native journal tooling.
-pub fn estimate_rendered(history: &[Message], checkpoint: Option<&Compaction>) -> u64 {
-    estimate_context(history, checkpoint)
-}
+/// The newest tool results stay whole up to this many tokens together.
+const KEPT_TOKENS: u64 = 20_000;
+/// Anything shorter than this stays whole.
+const LIGHT_BYTES: usize = 1_000;
+/// What is left of a longer text at each end. Errors are often at its end.
+const END_BYTES: usize = 300;
+const PICTURE: &str = "[Older picture left out. Open it again if you need it.]";
 
-/// Reduction remains opt-in until live task-quality evaluation passes.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ContextPolicy {
-    #[default]
-    Preserve,
-    BoundedTools,
-}
-pub fn apply_policy(messages: &mut [Message], policy: ContextPolicy, agent: &str) {
-    if policy == ContextPolicy::Preserve {
-        return;
-    }
-    let boundary = messages
+/// The most that could be left out now, before the newest message.
+pub fn trim(history: &[Message], now: Trim) -> Trim {
+    let turn = history
         .iter()
-        .enumerate()
-        .rev()
-        .filter(|(_, m)| m.role == Role::User)
-        .nth(1)
-        .map_or(0, |(i, _)| i);
-    for message in &mut messages[..boundary] {
-        if message.role != Role::Tool {
-            continue;
-        }
-        let Some(parts) = message.content.as_array() else {
-            continue;
-        };
-        if !parts.iter().any(|p| {
-            p["type"] == "tool-result"
-                && p["output"]["type"] == "text"
-                && p["output"]["value"]
-                    .as_str()
-                    .is_some_and(|s| s.len() > 12000)
-        }) {
-            continue;
-        }
-        for part in message.content.as_array_mut().unwrap() {
-            if part["type"] != "tool-result" || part["output"]["type"] != "text" {
-                continue;
-            }
-            let Some(text) = part["output"]["value"].as_str().filter(|s| s.len() > 12000) else {
-                continue;
+        .rposition(|m| m.role != Role::User)
+        .map_or(0, |i| i + 1);
+    let mut room = KEPT_TOKENS;
+    let outputs = history[..turn]
+        .iter()
+        .rposition(|m| {
+            let size = if m.role == Role::Tool {
+                estimate_message(m)
+            } else {
+                0
             };
-            let mut end = 12000;
-            while !text.is_char_boundary(end) {
-                end -= 1;
-            }
-            let preview = format!(
-                "{}\n[Older output shortened from {} bytes. Use read_tool_output with agent_id={} call_id={} to retrieve the complete retained result.]",
-                &text[..end],
-                text.len(),
-                agent,
-                part["toolCallId"].as_str().unwrap_or("")
-            );
-            part["output"]["value"] = Value::String(preview);
-        }
+            let fits = size <= room;
+            room = room.saturating_sub(size);
+            !fits
+        })
+        .map_or(0, |i| i + 1);
+    Trim {
+        outputs: outputs.max(now.outputs),
+        thinking: turn.max(now.thinking),
     }
 }
 
-/// Evaluate the opt-in view before deciding whether a paid summary is needed.
-pub fn estimate_policy_context(
-    history: &[Message],
-    checkpoint: Option<&Compaction>,
-    policy: ContextPolicy,
-    agent: &str,
-) -> u64 {
-    if policy == ContextPolicy::Preserve {
-        return estimate_rendered(history, checkpoint);
+/// The message as it is sent: always the same for the same `trim`, so the
+/// provider can keep it.
+fn trimmed(message: &Message, at: usize, trim: Trim) -> Cow<'_, Message> {
+    let mut message = Cow::Borrowed(message);
+    if at < trim.outputs
+        && let Some(content) = shortened(&message)
+    {
+        message.to_mut().content = content.into();
     }
-    let mut messages = render(history, checkpoint);
-    apply_policy(&mut messages, policy, agent);
-    estimate(&messages)
+    if at < trim.thinking && message.role == Role::Assistant {
+        message = Cow::Owned(crate::broker::without_private(message.into_owned()));
+    }
+    message
 }
+
+fn shortened(message: &Message) -> Option<Value> {
+    let parts = message.content.as_array()?;
+    let lighter = parts.iter().map(lighter_part).collect::<Vec<_>>();
+    lighter.iter().any(Option::is_some).then(|| {
+        parts
+            .iter()
+            .zip(lighter)
+            .map(|(part, lighter)| lighter.unwrap_or_else(|| part.clone()))
+            .collect()
+    })
+}
+
+fn lighter_part(part: &Value) -> Option<Value> {
+    match part["type"].as_str()? {
+        "tool-result" => {
+            let output = &part["output"];
+            let call = part["toolCallId"].as_str()?;
+            let text = match output["type"].as_str()? {
+                "text" => {
+                    let text = output["value"].as_str()?;
+                    let whole = format!(" read_tool_output with call_id={call} returns all of it.");
+                    ends(text, &whole)?
+                }
+                "content" => PICTURE.to_owned(),
+                "mixed" => {
+                    let words = output["parts"]
+                        .as_array()?
+                        .iter()
+                        .map(|part| part["text"].as_str().unwrap_or(PICTURE))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    ends(&words, "").unwrap_or(words)
+                }
+                _ => return None,
+            };
+            Some(json!({
+                "type": "tool-result",
+                "toolCallId": call,
+                "toolName": part["toolName"],
+                "output": {"type": "text", "value": text},
+            }))
+        }
+        // The large arguments are gone and named, not cut: a model that copies
+        // such a call has it refused, and never writes half a file.
+        "tool-call" => {
+            let (mut input, mut left_out) = (Map::new(), Vec::new());
+            for (name, value) in part["input"].as_object()? {
+                match json_len(value) {
+                    0..=LIGHT_BYTES => drop(input.insert(name.clone(), value.clone())),
+                    bytes => left_out.push(format!("{name} ({bytes} bytes)")),
+                }
+            }
+            if left_out.is_empty() {
+                return None;
+            }
+            input.insert("left_out_of_this_older_call".into(), json!(left_out));
+            let mut lighter = Map::new();
+            for (name, value) in part.as_object()? {
+                if name != "input" {
+                    lighter.insert(name.clone(), value.clone());
+                }
+            }
+            lighter.insert("input".into(), Value::Object(input));
+            Some(Value::Object(lighter))
+        }
+        // A person's picture stays where they attached it.
+        "image" => {
+            let path = part["path"].as_str()?;
+            Some(
+                json!({"type": "text", "text": format!("[Older picture: {path}. Open it again if you need it.]")}),
+            )
+        }
+        _ => None,
+    }
+}
+
+/// Both ends of a long text, and what is missing between them.
+fn ends(text: &str, whole: &str) -> Option<String> {
+    if text.len() <= LIGHT_BYTES {
+        return None;
+    }
+    let mut head = END_BYTES;
+    while !text.is_char_boundary(head) {
+        head -= 1;
+    }
+    let mut tail = text.len() - END_BYTES;
+    while !text.is_char_boundary(tail) {
+        tail += 1;
+    }
+    Some(format!(
+        "{}\n[{} bytes of this older output left out.{whole}]\n{}",
+        &text[..head],
+        tail - head,
+        &text[tail..]
+    ))
+}
+
+#[cfg(test)]
+mod tests;

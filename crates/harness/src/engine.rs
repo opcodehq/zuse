@@ -75,7 +75,6 @@ pub struct Options {
     pub compact_tokens: Option<u64>,
     pub effective_window_percent: f64,
     pub automatic_notifications: bool,
-    pub context_policy: prompt::ContextPolicy,
     pub max_parallel_reads: usize,
     pub max_children: usize,
 }
@@ -92,7 +91,6 @@ impl Options {
             compact_tokens: None,
             effective_window_percent: 95.,
             automatic_notifications: true,
-            context_policy: prompt::ContextPolicy::Preserve,
             max_parallel_reads: 4,
             max_children: 3,
         }
@@ -183,6 +181,11 @@ enum Why {
     /// The person asked, or it sits idle and its time in the cache runs out.
     Asked,
 }
+/// Leaving out less than this is not worth a different conversation.
+const WORTH_TRIMMING: u64 = 2_000;
+/// How long a provider that does not say so keeps a conversation, in
+/// milliseconds. Most forget it much sooner.
+const CACHED_AT_MOST: u64 = 30 * 60_000;
 /// A person who asks to compact less than this gains nothing by it.
 const WORTH_COMPACTING: u64 = 8_000;
 /// A conversation this full is summarized between turns.
@@ -263,6 +266,8 @@ impl Engine {
                     pending_calls: vec![],
                     completed_delivery: false,
                     checkpoint: None,
+                    trim: Trim::default(),
+                    cached_until: None,
                 }],
             },
         };
@@ -397,6 +402,10 @@ impl Engine {
             return Ok(());
         }
         let previous = (state.model.clone(), state.reasoning.clone());
+        if state.model != options.model {
+            // The next model has read none of it.
+            state.agents.iter_mut().for_each(|a| a.cached_until = None);
+        }
         state.model = options.model.clone();
         state.reasoning = options.reasoning.clone();
         if let Err(error) = self.persist(&state).await {
@@ -996,7 +1005,7 @@ impl Engine {
                 continue;
             }
             let mut compacting = false;
-            let only_compacts = {
+            let (only_compacts, starts) = {
                 let observations = self.0.host.notifications(agent_id);
                 let observed_ids = observations
                     .iter()
@@ -1055,8 +1064,11 @@ impl Engine {
                         delivery_id,
                     });
                 }
-                only_compacts
+                (only_compacts, has_mail && !working)
             };
+            if starts && !compacting {
+                self.trim(agent_id).await?;
+            }
             if compacting {
                 let compacted = self.compact(agent_id, cancel, Why::Asked).await?;
                 if only_compacts && !working {
@@ -1071,10 +1083,9 @@ impl Engine {
             let mut messages = {
                 let state = self.0.state.lock().await;
                 let agent = state.agent(agent_id)?;
-                prompt::render(&agent.history, agent.checkpoint.as_ref())
+                prompt::render(&agent.history, agent.checkpoint.as_ref(), agent.trim)
             };
             let options = self.options();
-            prompt::apply_policy(&mut messages, options.context_policy, agent_id);
             let was_asked = std::mem::take(&mut ask);
             if was_asked {
                 messages.push(Message::text(Role::User, ANYTHING_LEFT));
@@ -1295,6 +1306,8 @@ impl Engine {
         let root_id = self.0.state.lock().await.root_id.clone();
         let options = self.options();
         let host = self.0.host.clone();
+        let cached_until = Arc::new(Mutex::new(None));
+        let (kept, asked) = (cached_until.clone(), milliseconds());
         let report_agent = agent_id.to_owned();
         let (busy_host, busy_agent) = (host.clone(), report_agent.clone());
         let stage_tools = self.0.stage_tools.clone();
@@ -1318,6 +1331,7 @@ impl Engine {
             }),
             budget: Arc::new(self.clone()),
             report: Arc::new(move |mut attempt| {
+                *lock(&kept) = attempt.cached_until;
                 let (tools, count) = lock(&stage_tools)
                     .get(&report_agent)
                     .copied()
@@ -1332,7 +1346,14 @@ impl Engine {
                 })
             }),
         };
-        tokio::select! {biased;_=cancel.cancelled()=>Err(Error::Interrupted),result=self.0.host.model(input)=>result}
+        let result = tokio::select! {biased;_=cancel.cancelled()=>return Err(Error::Interrupted),result=self.0.host.model(input)=>result?};
+        if purpose == RequestPurpose::Agent {
+            let until = lock(&cached_until).and_then(|at: i64| u64::try_from(at).ok());
+            // Saved with the answer.
+            self.0.state.lock().await.agent_mut(agent_id)?.cached_until =
+                Some(until.unwrap_or(asked + CACHED_AT_MOST));
+        }
+        Ok(result)
     }
     async fn execute(
         &self,
@@ -1360,11 +1381,7 @@ impl Engine {
             return Err(Error::Tool("Tool is not allowed in read-only mode".into()));
         }
         if call.name == "read_tool_output" {
-            let owner = call
-                .input
-                .get("agent_id")
-                .and_then(Value::as_str)
-                .unwrap_or(agent_id);
+            let owner = call.input.get("agent_id").and_then(Value::as_str);
             let id = call.input["call_id"]
                 .as_str()
                 .filter(|s| !s.is_empty())
@@ -1384,15 +1401,13 @@ impl Engine {
                 .ok_or_else(|| Error::Tool("Invalid max_bytes".into()))?
                 as usize;
             let state = self.0.state.lock().await;
-            if owner != agent_id && !state.descendant(owner, agent_id) {
+            if owner.is_some_and(|it| it != agent_id && !state.descendant(it, agent_id)) {
                 return Err(Error::Tool("Tool output belongs to another agent".into()));
             }
             let output = state
-                .tools
-                .get(&format!("{owner}:{id}"))
-                .and_then(|r| r.output.as_ref())
+                .output(owner.unwrap_or(agent_id), id)
                 .ok_or_else(|| Error::Tool("Completed tool output is unavailable".into()))?;
-            let ToolOutput::Text(text) = &**output else {
+            let ToolOutput::Text(text) = output else {
                 return Err(Error::Tool(
                     "Image output must be read through its image tool".into(),
                 ));
@@ -1479,15 +1494,13 @@ impl Engine {
                     ));
                 }
                 let agent = state.agent(agent_id)?;
-                let history = if call.input["inherit"] == false {
-                    agent
-                        .history
-                        .iter()
-                        .filter(|m| m.role == Role::System)
-                        .cloned()
-                        .collect()
+                let (history, trim, cached_until) = if call.input["inherit"] == false {
+                    let instructions = agent.history.iter().filter(|m| m.role == Role::System);
+                    (instructions.cloned().collect(), Trim::default(), None)
                 } else {
-                    prompt::complete_prefix(&agent.history)
+                    // Sent like the parent's, which the provider still has.
+                    let history = prompt::complete_prefix(&agent.history);
+                    (history, agent.trim, agent.cached_until)
                 };
                 state.agents.push(Agent {
                     id: child_id.clone(),
@@ -1510,6 +1523,8 @@ impl Engine {
                     pending_calls: vec![],
                     completed_delivery: false,
                     checkpoint: None,
+                    trim,
+                    cached_until,
                 });
                 self.persist(&state).await?;
             }
@@ -1635,6 +1650,10 @@ impl Engine {
     /// meanwhile, since history only grows past what the summary covers.
     pub async fn compact_ahead(&self, cancel: &CancellationToken) -> Result<(), Error> {
         let root = self.root_id().await;
+        let working = self.0.state.lock().await.agent(&root)?.status == Status::Running;
+        if !working {
+            self.trim(&root).await?;
+        }
         self.compact(&root, cancel, Why::Ahead).await?;
         self.show_context(&root).await
     }
@@ -1670,12 +1689,35 @@ impl Engine {
         )
     }
     fn context_size(&self, agent: &Agent) -> u64 {
-        prompt::estimate_policy_context(
-            &agent.history,
-            agent.checkpoint.as_ref(),
-            self.options().context_policy,
-            &agent.id,
-        )
+        prompt::estimate_context(&agent.history, agent.checkpoint.as_ref(), agent.trim)
+    }
+    /// Leaves large older tool results out of what the model is sent from now
+    /// on. That changes what the provider has cached, so it waits until that
+    /// costs nothing, because the provider has forgotten the conversation and
+    /// reads it all again, or until it spares the conversation a summary.
+    async fn trim(&self, agent_id: &str) -> Result<(), Error> {
+        let mut state = self.0.state.lock().await;
+        let agent = state.agent(agent_id)?;
+        let before = self.context_size(agent);
+        let forgotten = agent.cached_until.is_none_or(|at| at <= milliseconds());
+        let worth = if forgotten {
+            WORTH_TRIMMING
+        } else if before >= ahead_at(self.limits().compact_at) {
+            before / 3
+        } else {
+            return Ok(());
+        };
+        let next = prompt::trim(&agent.history, agent.trim);
+        let after = prompt::estimate_context(&agent.history, agent.checkpoint.as_ref(), next);
+        if before.saturating_sub(after) < worth {
+            return Ok(());
+        }
+        let old = std::mem::replace(&mut state.agent_mut(agent_id)?.trim, next);
+        if let Err(error) = self.persist(&state).await {
+            state.agent_mut(agent_id)?.trim = old;
+            return Err(error);
+        }
+        Ok(())
     }
     /// Replaces the older part of the conversation with a summary. Whether it
     /// did: a conversation that is not that full stays as it is.
@@ -1685,9 +1727,8 @@ impl Engine {
         cancel: &CancellationToken,
         why: Why,
     ) -> Result<bool, Error> {
-        let options = self.options();
-        let estimate = |history: &[Message], checkpoint: Option<&Compaction>| {
-            prompt::estimate_policy_context(history, checkpoint, options.context_policy, agent_id)
+        let estimate = |agent: &Agent, checkpoint: &Compaction| {
+            prompt::estimate_context(&agent.history, Some(checkpoint), agent.trim)
         };
         let limits = self.limits();
         // What no summary takes away: the instructions and the first task.
@@ -1696,7 +1737,7 @@ impl Engine {
                 covered: agent.history.len(),
                 summary: String::new(),
             };
-            estimate(&agent.history, Some(&all))
+            estimate(agent, &all)
         };
         let due = |agent: &Agent| match why {
             Why::Full => limits.compact_at,
@@ -1748,11 +1789,11 @@ impl Engine {
             }
             covered = candidate;
             if estimate(
-                &agent.history,
-                Some(&Compaction {
+                &agent,
+                &Compaction {
                     covered,
                     summary: String::new(),
-                }),
+                },
             ) < target * 8 / 10
             {
                 break;
@@ -1781,10 +1822,7 @@ impl Engine {
         };
         notify("in_progress", None);
         let result = async {
-            let retained = estimate(
-                &agent.history,
-                Some(&Compaction { covered, summary: String::new() }),
-            );
+            let retained = estimate(&agent, &Compaction { covered, summary: String::new() });
             let mut budget = target.saturating_sub(retained);
             if budget < 128 {
                 budget = (limits.window * 3 / 4)
@@ -1797,8 +1835,8 @@ impl Engine {
             // Exactly how the last turn began: the provider still has all of
             // that, and reads it for a fraction of the price. Other tools, or
             // none, would make it read everything again.
-            let mut prefix = prompt::render(&agent.history[..covered], agent.checkpoint.as_ref());
-            prompt::apply_policy(&mut prefix, options.context_policy, agent_id);
+            let prefix =
+                prompt::render(&agent.history[..covered], agent.checkpoint.as_ref(), agent.trim);
             let mut tools = self.0.tools.clone();
             let mut best: Option<(String, u64)> = None;
             for attempt in 0..2 {
@@ -1816,7 +1854,7 @@ impl Engine {
                     continue;
                 }
                 let checkpoint = Compaction { covered, summary: result.text };
-                let after = estimate(&agent.history, Some(&checkpoint));
+                let after = estimate(&agent, &checkpoint);
                 if best.as_ref().is_none_or(|(_, size)| after < *size) {
                     best = Some((checkpoint.summary, after));
                 }

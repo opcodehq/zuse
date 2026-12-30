@@ -7,7 +7,6 @@
 - Check spelling and Auto-correct for your messages. On desktop, download the English dictionary (1 MB) in Settings → General → Composer to use them; until then nothing changes. Right-click an underlined word for suggestions or to add it to your dictionary.
 - Zuse can compact a long Claude chat around the time Claude stops keeping it cached, so coming back to it is faster and uses less of your plan. By default a Compact button appears in the message box when you return, and asks before it does anything. Settings, General can do it before the cache expires instead, or never.
 - Long chats with Zuse's own agent can be compacted: type `/compact`, or let Zuse offer it or do it once a chat sits idle, as it does for Claude Code. Settings, General decides when.
-- Cloud agents can test your app on their desktop and put the video on the pull request, with chapters and what passed or failed. It needs a cloud computer with the new base image.
 - Dictate without an account, on the desktop and in the web client. Your computer turns speech into text with a speech model you download once, or with Apple's speech recognition on macOS 26, and the audio stays on it. Codex is still a choice in Settings → Voice.
 - Teach dictation your own words. Add a name or term in Settings → Voice, and it is written your way, also when dictation hears a word that sounds the same.
 - Press the microphone once to start dictating and again to stop, or hold it while you talk. The shortcut works the same way.
