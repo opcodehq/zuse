@@ -1669,6 +1669,28 @@ native-keep_awake_no_login_session = Hier nicht verfügbar. Linux bietet dies nu
 
 native-keep_awake_unsupported = Hier nicht verfügbar. Das System dieses Computers bietet es nicht an.
 
+native-keep_awake_this_computer = Dieser Computer wird wach gehalten
+
+native-keep_awake_computer = { $computer } wird wach gehalten
+
+native-keep_awake_computers_plural =
+    { $count ->
+        [one] 1 Computer wird wach gehalten
+       *[other] { $count } Computer werden wach gehalten
+    }
+
+native-keep_awake_when = Wach halten
+
+native-keep_awake_when_detail = Kein Ruhezustand, während ein Chat arbeitet. Beim Schließen des Deckels schläft er trotzdem.
+
+native-keep_awake_also_on_battery = Auch im Akkubetrieb
+
+native-keep_awake_also_on_battery_detail = Bleibt auch ohne Netzteil wach. Braucht mehr Akku.
+
+native-keep_awake_can_sleep = Dieser Computer darf jetzt schlafen
+
+native-keep_awake_computer_can_sleep = { $computer } darf jetzt schlafen
+
 # Context: Approval card, a short button next to "Allow once": allow it for the whole chat.
 native-permission_this_chat = Dieser Chat
 

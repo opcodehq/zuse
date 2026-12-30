@@ -1,10 +1,11 @@
 //! Isolated native sidebar review fixture.
 //! ZUSE_SIDEBAR_BY_PROJECT groups by project, with a remote clone of the local repository.
-//! ZUSE_SIDEBAR_CONNECTED uses separate computer shells to review the unified sidebar.
+//! ZUSE_SIDEBAR_CONNECTED=<count> uses separate computer shells to review the unified sidebar.
 //! ZUSE_SIDEBAR_PINS keeps the pinned chats in that view too, and pins the open chat.
 //! ZUSE_SIDEBAR_WHATS_NEW opens the "What's new" dialog (a number picks a release, 0 = newest).
 //! ZUSE_SIDEBAR_WINDOW=WIDTHxHEIGHT sizes the window. ZUSE_SIDEBAR_ACTIVITY=1 (or `collapsed`) shows Activity.
-//! ZUSE_SIDEBAR_KEEP_AWAKE is what the engine says about keeping the computer awake, as JSON.
+//! ZUSE_SIDEBAR_RAIL shows the icon rail beside the list.
+//! ZUSE_SIDEBAR_KEEP_AWAKE is what each engine says about keeping its computer awake, as a JSON list.
 use gpui::{AppContext, Bounds, WindowBounds, WindowOptions, px, size};
 use zuse_ui::*;
 
@@ -26,6 +27,7 @@ fn main() -> anyhow::Result<()> {
         let by_project = std::env::var_os("ZUSE_SIDEBAR_BY_PROJECT").is_some();
         settings.sidebar_organization = if by_project { settings::SidebarOrganization::ByProject } else { settings::SidebarOrganization::InOneList };
         settings.sidebar_width = 310.0;
+        settings.experimental_navigation_rail = std::env::var_os("ZUSE_SIDEBAR_RAIL").is_some();
         // ZUSE_SIDEBAR_ACTIVITY shows the Activity layout; `collapsed` folds every shelf.
         if let Ok(activity) = std::env::var("ZUSE_SIDEBAR_ACTIVITY") {
             settings.sidebar_layout = zuse_protocol::activity::SidebarLayout::Activity;
@@ -130,8 +132,10 @@ fn main() -> anyhow::Result<()> {
         }, |_, cx| cx.new(|cx| {
             let mut shell = shell::Shell::new(state.clone(), boot, cx);
             #[cfg(feature = "appshots-fixture")]
-            if std::env::var_os("ZUSE_SIDEBAR_CONNECTED").is_some() {
-                shell.fixture_connected_sidebar(cx);
+            if let Ok(count) = std::env::var("ZUSE_SIDEBAR_CONNECTED") {
+                for (device, name) in [("remote", "Build server"), ("studio", "Studio Mac"), ("windows", "Windows PC")].into_iter().take(count.parse().unwrap_or(1)) {
+                    shell.fixture_connected_sidebar(device, name, cx);
+                }
             }
             if let Ok(status) = std::env::var("ZUSE_SIDEBAR_KEEP_AWAKE") {
                 shell.fixture_keep_awake(serde_json::from_str(&status).unwrap(), cx);

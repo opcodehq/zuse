@@ -1667,6 +1667,27 @@ native-keep_awake_no_login_session = 此处不可用。Linux 仅在登录会话�
 
 native-keep_awake_unsupported = 此处不可用。这台电脑的系统不提供此功能。
 
+native-keep_awake_this_computer = 正在让这台电脑保持唤醒
+
+native-keep_awake_computer = 正在让 { $computer } 保持唤醒
+
+native-keep_awake_computers_plural =
+    { $count ->
+       *[other] 正在让 { $count } 台电脑保持唤醒
+    }
+
+native-keep_awake_when = 保持唤醒
+
+native-keep_awake_when_detail = 聊天工作时不会睡眠。合上盖子仍会睡眠。
+
+native-keep_awake_also_on_battery = 使用电池时也保持
+
+native-keep_awake_also_on_battery_detail = 未接通电源时也不睡眠，更耗电。
+
+native-keep_awake_can_sleep = 这台电脑现在可以睡眠
+
+native-keep_awake_computer_can_sleep = { $computer } 现在可以睡眠
+
 # Context: Approval card, a short button next to "Allow once": allow it for the whole chat.
 native-permission_this_chat = 此聊天
 

@@ -55,6 +55,7 @@ mod git_controls;
 mod github_handoff;
 mod haptics;
 pub mod history;
+mod hot_coffee;
 mod html_visual;
 pub mod icons;
 pub(crate) mod image_media;

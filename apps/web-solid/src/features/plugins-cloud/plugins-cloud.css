@@ -85,11 +85,6 @@
 .pc-frame-title h3 { margin: 0; font-size: var(--settings-row-title); line-height: 16px; font-weight: 500; color: var(--text); }
 .pc-frame-sub { flex-basis: 100%; margin: 2px 0 0; font-size: var(--settings-row-description); color: var(--text-muted); }
 .pc-frame-action { display: flex; align-items: center; gap: 6px; flex: none; }
-.pc-help {
-  display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; margin: -6px 0; border: 0; border-radius: 7px;
-  background: transparent; color: var(--text-muted); cursor: help;
-}
-.pc-help:hover { color: var(--text); }
 .pc-card { display: flex; flex-direction: column; border-radius: 10px; background: var(--pc-card); border: 1px solid var(--pc-card-border); overflow: hidden; }
 .pc-row { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; }
 .pc-card > .pc-row + .pc-row, .pc-card > * + .pc-row { border-top: 1px solid var(--border); }

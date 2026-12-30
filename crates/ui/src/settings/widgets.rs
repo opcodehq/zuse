@@ -1125,7 +1125,15 @@ impl RenderOnce for SwitchVisual {
             .w(px(SWITCH_WIDTH))
             .h(px(SWITCH_HEIGHT))
             .rounded_full()
-            .when(!self.on, |track| track.bg(self.theme.surface_raised))
+            // A lift, not a surface: a raised track is the colour of a dark
+            // popover and vanishes on it.
+            .when(!self.on, |track| {
+                track.bg(if self.theme.appearance.is_dark() {
+                    self.theme.ink(0.12)
+                } else {
+                    self.theme.surface_raised
+                })
+            })
             .border_1()
             .border_color(if self.on {
                 self.theme.accent.opacity(0.6)

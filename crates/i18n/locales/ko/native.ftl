@@ -1667,6 +1667,27 @@ native-keep_awake_no_login_session = 여기서는 사용할 수 없습니다. Li
 
 native-keep_awake_unsupported = 여기서는 사용할 수 없습니다. 이 컴퓨터의 시스템이 이 기능을 제공하지 않습니다.
 
+native-keep_awake_this_computer = 이 컴퓨터를 절전 모드로 전환하지 않는 중
+
+native-keep_awake_computer = { $computer } 컴퓨터를 절전 모드로 전환하지 않는 중
+
+native-keep_awake_computers_plural =
+    { $count ->
+       *[other] 컴퓨터 { $count }대를 절전 모드로 전환하지 않는 중
+    }
+
+native-keep_awake_when = 절전 방지
+
+native-keep_awake_when_detail = 채팅이 작업하는 동안 절전 모드로 전환되지 않습니다. 덮개를 닫으면 절전 모드로 전환됩니다.
+
+native-keep_awake_also_on_battery = 배터리 사용 중에도
+
+native-keep_awake_also_on_battery_detail = 전원이 없어도 절전 모드로 전환되지 않습니다. 배터리를 더 씁니다.
+
+native-keep_awake_can_sleep = 이제 이 컴퓨터가 절전 모드로 전환될 수 있음
+
+native-keep_awake_computer_can_sleep = 이제 { $computer } 컴퓨터가 절전 모드로 전환될 수 있음
+
 # Context: Approval card, a short button next to "Allow once": allow it for the whole chat.
 native-permission_this_chat = 이 채팅
 

@@ -1669,6 +1669,28 @@ native-keep_awake_no_login_session = Non disponible ici. Linux ne le permet que 
 
 native-keep_awake_unsupported = Non disponible ici. Le système de cet ordinateur ne le propose pas.
 
+native-keep_awake_this_computer = Cet ordinateur est gardé éveillé
+
+native-keep_awake_computer = { $computer } est gardé éveillé
+
+native-keep_awake_computers_plural =
+    { $count ->
+        [one] 1 ordinateur gardé éveillé
+       *[other] { $count } ordinateurs gardés éveillés
+    }
+
+native-keep_awake_when = Garder éveillé
+
+native-keep_awake_when_detail = Pas de mise en veille pendant qu'une discussion travaille. Fermer le capot l'endort quand même.
+
+native-keep_awake_also_on_battery = Aussi sur batterie
+
+native-keep_awake_also_on_battery_detail = Reste éveillé même débranché. Use plus de batterie.
+
+native-keep_awake_can_sleep = Cet ordinateur peut se mettre en veille
+
+native-keep_awake_computer_can_sleep = { $computer } peut se mettre en veille
+
 # Context: Approval card, a short button next to "Allow once": allow it for the whole chat.
 native-permission_this_chat = Cette discussion
 
