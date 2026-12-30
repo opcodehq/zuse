@@ -1,0 +1,5 @@
+shot("chat created"); dump("chat created")
+click("Harbour"); shot("chat open"); dump("chat open")
+click("Toggle right sidebar"); shot("right side"); dump("right side")
+click("Files"); shot("files"); dump("files")
+click("Harbour survey.docx"); shot("word"); dump("word")
