@@ -283,9 +283,9 @@ to claim it automatically when the chat pushed that branch.
     recorded at once. Anyone else's waits for the worker to ask GitHub
     whether they can write to the repository, and is dropped if they can't.
     Changing the settings also moves open linked pull requests that have no
-    choices of their own. Auto-fix reads GitHub itself for pull requests that
-    aren't linked, and hears the same bots, and people GitHub calls owner,
-    member or collaborator. Bots are heard only when listed in the settings, and
+    choices of their own. Auto-fix reads GitHub itself, and hears the same
+    bots, and people GitHub calls owner, member or collaborator. Bots are
+    heard only when listed in the settings, and
     a review bot's own status comment never is.
   - **Echo handling.** Comments written by the owner's own GitHub user are
     usually the agent posting with their token. They are delivered as
@@ -311,9 +311,15 @@ to claim it automatically when the chat pushed that branch.
   - **Mentions** start a chat in a project on this computer whose `origin`
     is the repository, using the project's latest agent settings. The chat
     is linked to the pull request and asked to `gh pr checkout` it first.
-  - **CI watch.** It no longer polls pull requests linked to their chat;
-    those arrive by webhook. Its auto-fix switch still decides whether
-    failed checks and conflicts start a turn or are only noted.
+  - **PR watch.** While auto-fix is on, the watch reads a linked pull
+    request itself and is the only one that starts a turn for failed checks
+    and conflicts, with its budget and checkout checks. Webhooks can't carry
+    this alone: on 2026-12-30 the production App was subscribed to `issues`,
+    `issue_comment`, `member`, `pull_request` and `repository`, so checks,
+    reviews and pushes never arrived. While auto-fix is off, a linked pull
+    request isn't polled and those events are only noted. The event settings
+    apply to the watch too, and feedback either side has already brought to
+    the chat isn't sent again.
 - **RPC.** `WatchPullRequestLinks` lists the account's linked pull
   requests from this computer's engine. `ClaimPullRequest`,
   `ReleasePullRequest` and `SetPullRequestPolicy` go to the engine hosting

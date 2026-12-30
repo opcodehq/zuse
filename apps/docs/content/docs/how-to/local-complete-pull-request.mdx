@@ -67,7 +67,7 @@ Confirm all of the following:
 - **Create pull request… fails:** publish the branch and push every local commit first. If the result could not be confirmed, check the repository's pull requests before submitting again; Zuse keeps the form and never retries creation automatically.
 - **Merge is not offered:** checks are still running or failing, the pull request is a draft, reviews are blocking it, or the branch conflicts with its base. Follow the step the row offers instead.
 - **An agent-driven action does nothing:** select a live session in the chat and resolve provider sign-in or connection errors, then retry.
-- **Auto-fix does not start:** it waits until the chat is idle, the queue is empty, and the checkout is clean on the pull request's exact commit. It pauses while the pull request is a draft.
+- **Auto-fix does not start:** it waits until the chat is idle, the queue is empty, and the checkout is clean on the pull request's exact commit. The Auto-fix row on the pull request's **Summary** says what it is waiting for, and it starts by itself once that is done. It also waits while the pull request is a draft.
 - **Auto-merge or merge fails:** GitHub's refusal appears under the row. The repository may not permit the merge method or automatic merge, or the head changed since Zuse displayed it.
 - **Resolving conflicts produces a large diff:** review every resolution and rerun tests before pushing. Do not merge only because the conflict markers disappeared.
 - **Archiving keeps the worktree:** Zuse keeps the checkout when it cannot confirm that the chat's agents and terminals stopped, or when the folder is the main checkout or used by another chat.
