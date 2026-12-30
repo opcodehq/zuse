@@ -49,12 +49,13 @@ Speech models are not part of Zuse. They are downloaded when a person asks for t
 
 Spelling in the desktop composer uses the
 [spellbook](https://github.com/helix-editor/spellbook) crate 0.4.2 (MPL-2.0),
-consumed unmodified from crates.io. `crates/spelling/dictionaries/en.dic` merges
-the American and British (`-ise`) Hunspell word lists derived from
-[SCOWL](http://wordlist.aspell.net), Copyright 2000-2018 by Kevin Atkinson, as
-packaged by `dictionary-en` 4.0.0 and `dictionary-en-gb` 3.0.0. Their complete
-license and copyright notices are retained at
-`crates/spelling/dictionaries/LICENSE.en`.
+consumed unmodified from crates.io. Zuse does not include an English dictionary.
+When someone asks for one in Settings, the app downloads the American and
+British Hunspell word lists derived from [SCOWL](http://wordlist.aspell.net),
+Copyright 2000-2018 by Kevin Atkinson, unmodified from the npm packages
+[`dictionary-en`](https://www.npmjs.com/package/dictionary-en/v/4.0.0) 4.0.0 and
+[`dictionary-en-gb`](https://www.npmjs.com/package/dictionary-en-gb/v/3.0.0)
+3.0.0, which carry their complete license and copyright notices.
 
 ## signal-hook-registry
 

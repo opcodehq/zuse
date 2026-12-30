@@ -1685,3 +1685,18 @@ native-spelling_check_web_detail = Let your browser underline misspelled words i
 
 # Context: Web settings: the browser or touch keyboard itself corrects.
 native-spelling_auto_correct_web_detail = Let your browser or keyboard fix typos in your message.
+
+# Context: Settings, before the dictionary is downloaded: what spelling does and that it needs a download, offered by the button beside it.
+native-spelling_install_detail = Underline misspelled English words and fix typos in your messages. This needs a dictionary. Messages are checked on this computer.
+
+# Context: Settings: the spelling dictionary is being downloaded.
+native-spelling_downloading = Downloading the dictionary…
+
+# Context: Settings: saving the downloaded spelling dictionary failed.
+native-spelling_download_failed = The dictionary couldn't be saved. Try again.
+
+# Context: Settings: the downloaded dictionary, with a button to remove it.
+native-spelling_dictionary = English dictionary
+
+# Context: Settings: the space the dictionary takes, such as 1 MB, and where checking happens.
+native-spelling_dictionary_detail = Takes { $size }. Your messages are checked on this computer.

@@ -2019,3 +2019,18 @@ native-spelling_check_web_detail = Laisse votre navigateur souligner les mots ma
 
 # Context: Web settings: the browser or touch keyboard itself corrects.
 native-spelling_auto_correct_web_detail = Laisse votre navigateur ou votre clavier corriger les fautes de frappe dans votre message.
+
+# Context: Settings, before the dictionary is downloaded: what spelling does and that it needs a download, offered by the button beside it.
+native-spelling_install_detail = Souligne les mots anglais mal orthographiés et corrige les fautes de frappe dans vos messages. Un dictionnaire est nécessaire. Les messages sont vérifiés sur cet ordinateur.
+
+# Context: Settings: the spelling dictionary is being downloaded.
+native-spelling_downloading = Téléchargement du dictionnaire…
+
+# Context: Settings: saving the downloaded spelling dictionary failed.
+native-spelling_download_failed = Impossible d’enregistrer le dictionnaire. Réessayez.
+
+# Context: Settings: the downloaded dictionary, with a button to remove it.
+native-spelling_dictionary = Dictionnaire anglais
+
+# Context: Settings: the space the dictionary takes, such as 1 MB, and where checking happens.
+native-spelling_dictionary_detail = Occupe { $size }. Vos messages sont vérifiés sur cet ordinateur.

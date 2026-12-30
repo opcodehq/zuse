@@ -2017,3 +2017,18 @@ native-spelling_check_web_detail = 让浏览器为消息中拼写错误的单词
 
 # Context: Web settings: the browser or touch keyboard itself corrects.
 native-spelling_auto_correct_web_detail = 让浏览器或键盘修正消息中的输入错误。
+
+# Context: Settings, before the dictionary is downloaded: what spelling does and that it needs a download, offered by the button beside it.
+native-spelling_install_detail = 为消息中拼写错误的英文单词加下划线并修正输入错误。需要下载词典。消息只在这台电脑上检查。
+
+# Context: Settings: the spelling dictionary is being downloaded.
+native-spelling_downloading = 正在下载词典…
+
+# Context: Settings: saving the downloaded spelling dictionary failed.
+native-spelling_download_failed = 无法保存词典，请重试。
+
+# Context: Settings: the downloaded dictionary, with a button to remove it.
+native-spelling_dictionary = 英语词典
+
+# Context: Settings: the space the dictionary takes, such as 1 MB, and where checking happens.
+native-spelling_dictionary_detail = 占用 { $size }。消息只在这台电脑上检查。

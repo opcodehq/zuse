@@ -500,6 +500,7 @@ pub fn init(settings: UiSettings, data_dir: impl Into<PathBuf>, cx: &mut App) {
     let data_dir = data_dir.into();
     crate::localization::init(settings.language, cx);
     crate::dictation::init(data_dir.clone(), cx);
+    crate::spelling_dictionary::init(data_dir.clone(), cx);
     cx.set_global(SettingsStore {
         current: settings,
         data_dir: data_dir.into(),

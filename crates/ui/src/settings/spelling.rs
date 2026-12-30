@@ -1,12 +1,19 @@
 //! Settings → General → Composer: spelling, auto-correct and the words the
 //! person taught it.
 use super::*;
+use crate::dictation::setup;
 use crate::localization::message as tr;
 use crate::settings::SpellingSettings;
+use crate::settings::storage::size;
+use crate::spelling_dictionary::{self as dictionary, Status};
 use zuse_i18n::messages as msg;
+use zuse_protocol::dictation::DownloadProblem;
 
 impl ShortcutsPage {
     pub(super) fn spelling_rows(&self, theme: &Theme, cx: &mut Context<Self>) -> Vec<gpui::Div> {
+        if dictionary::status(cx) != Status::Ready {
+            return vec![install_row(theme, cx)];
+        }
         let settings = crate::settings::current(cx).spelling;
         let mut rows = vec![
             Self::spelling_switch(
@@ -60,6 +67,7 @@ impl ShortcutsPage {
                     )),
             );
         }
+        rows.push(dictionary_row(theme, cx));
         rows
     }
 
@@ -102,6 +110,75 @@ impl ShortcutsPage {
                     .child(switch),
             )
     }
+}
+
+/// All there is before the dictionary is here: what it is for, and getting it.
+fn install_row(theme: &Theme, cx: &gpui::App) -> gpui::Div {
+    use msg::native as t;
+    let download = tr(cx, |l| {
+        t::dictation_download(l, size(zuse_spelling::DOWNLOAD_SIZE))
+    });
+    let try_again = tr(cx, msg::common::startup_surface_try_again);
+    let (note, tone, label, act): (_, _, _, fn(&mut gpui::App)) = match dictionary::status(cx) {
+        Status::Downloading => (
+            Some(widgets::meta_line(
+                theme,
+                vec![tr(cx, t::spelling_downloading).into_any_element()],
+            )),
+            widgets::ActionTone::Outlined,
+            tr(cx, msg::common::cancel),
+            dictionary::cancel,
+        ),
+        Status::Failed(problem) => {
+            let why = match problem {
+                DownloadProblem::Other => tr(cx, t::spelling_download_failed),
+                problem => setup::problem(problem, cx),
+            };
+            (
+                Some(widgets::inline_error(theme, why).mt(px(4.0))),
+                widgets::ActionTone::Filled,
+                try_again,
+                dictionary::download,
+            )
+        }
+        Status::Missing | Status::Ready => (
+            None,
+            widgets::ActionTone::Filled,
+            download,
+            dictionary::download,
+        ),
+    };
+    widgets::card_row(theme, false)
+        .items_start()
+        .child(
+            general_details(
+                theme,
+                &tr(cx, t::spelling_check),
+                &tr(cx, t::spelling_install_detail),
+            )
+            .children(note),
+        )
+        .child(setup::button(theme, "spelling-download", tone, label, act))
+}
+
+fn dictionary_row(theme: &Theme, cx: &gpui::App) -> gpui::Div {
+    let detail = tr(cx, |l| {
+        msg::native::spelling_dictionary_detail(l, size(zuse_spelling::DOWNLOAD_SIZE))
+    });
+    widgets::card_row(theme, false)
+        .items_start()
+        .child(general_details(
+            theme,
+            &tr(cx, msg::native::spelling_dictionary),
+            &detail,
+        ))
+        .child(setup::button(
+            theme,
+            "spelling-remove",
+            widgets::ActionTone::Outlined,
+            tr(cx, msg::common::remove),
+            dictionary::remove,
+        ))
 }
 
 fn change(cx: &mut gpui::App, edit: impl FnOnce(&mut SpellingSettings)) {

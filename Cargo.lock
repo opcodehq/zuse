@@ -15769,7 +15769,10 @@ dependencies = [
 name = "zuse-spelling"
 version = "0.30.2"
 dependencies = [
+ "reqwest 0.12.28",
+ "sha2 0.10.9",
  "spellbook",
+ "zuse-protocol",
 ]
 
 [[package]]

@@ -2017,3 +2017,18 @@ native-spelling_check_web_detail = 브라우저가 메시지에서 철자가 틀
 
 # Context: Web settings: the browser or touch keyboard itself corrects.
 native-spelling_auto_correct_web_detail = 브라우저나 키보드가 메시지의 오타를 수정하도록 합니다.
+
+# Context: Settings, before the dictionary is downloaded: what spelling does and that it needs a download, offered by the button beside it.
+native-spelling_install_detail = 메시지에서 철자가 틀린 영어 단어에 밑줄을 표시하고 오타를 수정합니다. 사전이 필요합니다. 메시지는 이 컴퓨터에서 검사됩니다.
+
+# Context: Settings: the spelling dictionary is being downloaded.
+native-spelling_downloading = 사전 다운로드 중…
+
+# Context: Settings: saving the downloaded spelling dictionary failed.
+native-spelling_download_failed = 사전을 저장할 수 없습니다. 다시 시도하세요.
+
+# Context: Settings: the downloaded dictionary, with a button to remove it.
+native-spelling_dictionary = 영어 사전
+
+# Context: Settings: the space the dictionary takes, such as 1 MB, and where checking happens.
+native-spelling_dictionary_detail = { $size }를 사용합니다. 메시지는 이 컴퓨터에서 검사됩니다.

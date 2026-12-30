@@ -2017,3 +2017,18 @@ native-spelling_check_web_detail = メッセージ内のスペルミスにブラ
 
 # Context: Web settings: the browser or touch keyboard itself corrects.
 native-spelling_auto_correct_web_detail = メッセージ内の入力ミスをブラウザーまたはキーボードで修正します。
+
+# Context: Settings, before the dictionary is downloaded: what spelling does and that it needs a download, offered by the button beside it.
+native-spelling_install_detail = メッセージ内のスペルミスの英単語に下線を引き、入力ミスを修正します。辞書が必要です。メッセージはこのコンピューター上でチェックされます。
+
+# Context: Settings: the spelling dictionary is being downloaded.
+native-spelling_downloading = 辞書をダウンロード中…
+
+# Context: Settings: saving the downloaded spelling dictionary failed.
+native-spelling_download_failed = 辞書を保存できませんでした。もう一度お試しください。
+
+# Context: Settings: the downloaded dictionary, with a button to remove it.
+native-spelling_dictionary = 英語辞書
+
+# Context: Settings: the space the dictionary takes, such as 1 MB, and where checking happens.
+native-spelling_dictionary_detail = サイズは{ $size }です。メッセージはこのコンピューター上でチェックされます。

@@ -9,6 +9,7 @@ use super::*;
 use crate::localization::message as tr;
 use crate::popover::{self, Popup};
 use crate::settings::SavePolicy;
+use crate::spelling_dictionary;
 use zuse_i18n::messages as msg;
 
 /// Drafts past the size the Markdown parser accepts are not checked: code in
@@ -17,8 +18,6 @@ const MAX_CHECKED: usize = 128 * 1024;
 
 #[derive(Default)]
 pub(super) struct Spelling {
-    /// The dictionary is in memory, so a check costs microseconds.
-    loaded: bool,
     task: Option<Task<()>>,
     /// What the last check read, and the misspelled words it found there.
     checked: Option<(Arc<str>, BTreeSet<String>)>,
@@ -52,6 +51,10 @@ impl ComposerInput {
             return;
         };
         let check = settings.check;
+        let Some(speller) = spelling_dictionary::speller(cx) else {
+            spelling_dictionary::open(cx);
+            return;
+        };
         let current = if check {
             self.spelling
                 .checked
@@ -60,7 +63,7 @@ impl ComposerInput {
         } else {
             self.spelling.checked = None;
             self.spelling.misspelled.clear();
-            self.spelling.loaded
+            true
         };
         let words = (!current && self.spelling.task.is_none()).then(|| settings.words.clone());
         if self
@@ -85,8 +88,7 @@ impl ComposerInput {
             let (text, words, misspelled) = cx
                 .background_executor()
                 .spawn(async move {
-                    zuse_spelling::load();
-                    let misspelled = if check && text.len() <= MAX_CHECKED {
+                    let misspelled = if text.len() <= MAX_CHECKED {
                         let mut skip = chips;
                         skip.extend(
                             composer_markdown::faces(&text)
@@ -94,7 +96,7 @@ impl ComposerInput {
                                 .filter(|(_, face)| *face == composer_markdown::Face::Code)
                                 .map(|(range, _)| range),
                         );
-                        zuse_spelling::misspellings(&text, &skip, &words)
+                        speller.misspellings(&text, &skip, &words)
                     } else {
                         Vec::new()
                     };
@@ -104,11 +106,8 @@ impl ComposerInput {
             input
                 .update(cx, |input, cx| {
                     input.spelling.task = None;
-                    input.spelling.loaded = true;
-                    if check {
-                        input.spelling.checked = Some((text, words));
-                        input.spelling.misspelled = misspelled;
-                    }
+                    input.spelling.checked = Some((text, words));
+                    input.spelling.misspelled = misspelled;
                     // The next render checks whatever was typed meanwhile.
                     cx.notify();
                 })
@@ -208,6 +207,9 @@ impl ComposerInput {
         }) else {
             return;
         };
+        let Some(speller) = spelling_dictionary::speller(cx) else {
+            return;
+        };
         cx.stop_propagation();
         window.focus(&self.focus_handle, cx);
         let word = self.content[range.clone()].to_owned();
@@ -217,7 +219,7 @@ impl ComposerInput {
             let (word, suggestions) = cx
                 .background_executor()
                 .spawn(async move {
-                    let suggestions = zuse_spelling::suggestions(&word);
+                    let suggestions = speller.suggestions(&word);
                     (word, suggestions)
                 })
                 .await;
@@ -337,10 +339,11 @@ impl ComposerInput {
     /// the text to replace, through the caret, and what replaces it.
     pub(super) fn due_correction(&self, pos: usize, cx: &App) -> Option<(Range<usize>, String)> {
         let settings = crate::settings::spelling(cx).filter(|settings| settings.auto_correct)?;
-        if !self.spelling.loaded {
-            return None;
-        }
-        let (range, fix) = zuse_spelling::autocorrection(&self.content, pos, &settings.words)?;
+        let (range, fix) = spelling_dictionary::speller(cx)?.autocorrection(
+            &self.content,
+            pos,
+            &settings.words,
+        )?;
         let word = zuse_spelling::personal_form(&self.content[range.clone()]);
         if self.spelling.kept.contains(&word) || in_code(&self.content, range.start) {
             return None;

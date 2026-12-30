@@ -2019,3 +2019,18 @@ native-spelling_check_web_detail = Lässt deinen Browser falsch geschriebene Wö
 
 # Context: Web settings: the browser or touch keyboard itself corrects.
 native-spelling_auto_correct_web_detail = Lässt deinen Browser oder deine Tastatur Tippfehler in deiner Nachricht korrigieren.
+
+# Context: Settings, before the dictionary is downloaded: what spelling does and that it needs a download, offered by the button beside it.
+native-spelling_install_detail = Unterstreicht falsch geschriebene englische Wörter und korrigiert Tippfehler in deinen Nachrichten. Dafür wird ein Wörterbuch benötigt. Nachrichten werden auf diesem Computer geprüft.
+
+# Context: Settings: the spelling dictionary is being downloaded.
+native-spelling_downloading = Wörterbuch wird geladen…
+
+# Context: Settings: saving the downloaded spelling dictionary failed.
+native-spelling_download_failed = Das Wörterbuch konnte nicht gespeichert werden. Versuche es erneut.
+
+# Context: Settings: the downloaded dictionary, with a button to remove it.
+native-spelling_dictionary = Englisches Wörterbuch
+
+# Context: Settings: the space the dictionary takes, such as 1 MB, and where checking happens.
+native-spelling_dictionary_detail = Belegt { $size }. Deine Nachrichten werden auf diesem Computer geprüft.
