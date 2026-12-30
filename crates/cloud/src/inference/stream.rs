@@ -11,6 +11,8 @@ pub(super) struct Accounting {
     streamed_text: String,
     item_text_start: usize,
     streamed_text_overflow: bool,
+    /// Bytes of thinking, words and calls passed on so far.
+    pub written: u64,
     pub usage: Option<(u64, u64)>,
     pub terminal: bool,
 }
@@ -92,6 +94,12 @@ impl Accounting {
         let mut value: Value = serde_json::from_str(&data)
             .map_err(|_| ApiError::unavailable("invalid_inference_stream"))?;
         self.record_terminal(&value);
+        if value["type"]
+            .as_str()
+            .is_some_and(|kind| kind.ends_with(".delta"))
+        {
+            self.written += value["delta"].as_str().map_or(0, str::len) as u64;
+        }
         if self.streamed_text_overflow {
             out.extend_from_slice(&event);
             out.push(b'\n');

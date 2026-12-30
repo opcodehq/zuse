@@ -38,7 +38,7 @@ At the end of a metering run, leave the launcher running and run `python3 script
 
 `scripts/fast-flows.sh [flows]` builds the stack and the gate's tests, starts the stack, seeds Alice (a plan, a connected agent, a Cloud project and the fixture chat app, personally; a plan, an agent and a project in the team) and runs the desktop release gate's flows against it, one test per flow, with a result and a wall time each. The `Fast flows` workflow runs all of them on every merge to main, and on a pull request that changes Cloud, Interns, sending a message, the server or the flows themselves (`gh workflow run fast-flows.yml --ref <branch>` for any other).
 
-The flows are the staging gate's own code (`crates/ui/src/shell/release_gate`). What differs between the two targets is described by `Target` there: `flows.py` writes the local one. Flows 18-24 need the fault switches in `faults.py` or the scripted model, which only this stack has:
+The flows are the staging gate's own code (`crates/ui/src/shell/release_gate`). What differs between the two targets is described by `Target` there: `flows.py` writes the local one. Flows 18-24 and 28 need the fault switches in `faults.py` or the scripted model, which only this stack has:
 
 | Flow | Switch | What it covers |
 | --- | --- | --- |
@@ -51,6 +51,7 @@ The flows are the staging gate's own code (`crates/ui/src/shell/release_gate`). 
 | 24 | none | An Intern starts two threads at once, each on the model it named, one of them the scripted model |
 | 25 | `fault pause-runtime`, `resume-runtime <workspace>`, `drop-connection` | Stop, then a message in the same chat. One stopped while the app can't reach the server is back in the composer. The runtime stands still (SIGSTOP) while a message is sent and stopped, so it can't have taken it up: it stays with Retry, nothing shows as working, and the next message runs and is stopped by its own Stop, in a chat and with an Intern |
 | 27 | `fault heavy-account <workspace>`, `database-sent` | The database sends the API little for one person: the app idle for a minute, opened again with a chat, and one message, on an account as large as a year of use. `database_link.py`, between the API and PostgreSQL, counts the bytes per statement, and a budget that breaks names the statements |
+| 28 | `fault model slow`, `fault slow-answer <text>` | Stop in the middle of a long answer on credits: the model's request is cut and only what was written until then is charged |
 
 Splitting the flows up:
 
