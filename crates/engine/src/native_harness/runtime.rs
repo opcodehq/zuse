@@ -688,6 +688,7 @@ pub(super) async fn start(
             }
         }
         let ended_itself = !stop.is_cancelled() && !tx.is_closed();
+        tracing::info!("STOPWATCH agent loop left");
         stop.cancel();
         admission.cancel();
         if let Some(ahead) = ahead {
@@ -736,6 +737,7 @@ pub(super) async fn start(
             }
         }
         drop(engine);
+        tracing::info!("STOPWATCH agent closed");
         controls.turn.set_background(0);
         harness.models.remove_root(&root);
         for event in failed {

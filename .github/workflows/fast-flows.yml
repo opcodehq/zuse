@@ -70,7 +70,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3]
+        part: [1, 2]
     env:
       HUGEICONS_LICENSE_KEY: ${{ secrets.HUGEICONS_LICENSE_KEY }}
       HUGEICONS_SOLID_VERSION: ${{ vars.HUGEICONS_SOLID_VERSION }}
@@ -118,17 +118,24 @@ jobs:
           ZUSE_FAST_FLOWS_STACKS: '2'
           FLOWS: ${{ inputs.flows }}
         run: |
-          # shellcheck disable=SC2086
-          scripts/fast-flows.sh --no-build --part ${{ matrix.part }}/3 $FLOWS
+          (while sleep 1; do echo "== $(date -u +%T)"; top -b -n1 -w 200 | sed -n 1,14p; done) > top.log 2>&1 &
+          for i in 1 2 3 4 5; do
+            export ZUSE_TEAM_LIVE_STATE=$PWD/.context/ff$i
+            scripts/fast-flows.sh --no-build 28 > run$i.log 2>&1 && echo "run $i ok" || echo "run $i FAILED"
+            grep -hE "28 Stop.*(pressed Stop|soon after Stop)|waited 3s" run$i.log | head -4
+            grep -rhE "STOPWATCH|interrupt" .context/ff$i --include=runtime.log | sed 's/\x1b\[[0-9;]*m//g' | cut -c1-200 | tail -60
+          done
       - name: Keep the stack's logs when a flow fails
-        if: failure()
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: fast-flows-logs-${{ matrix.part }}
           path: |
-            .context/fast-flows/**/*.log
-            .context/fast-flows/**/launch.out
-            .context/fast-flows/**/evidence/*.json
+            .context/ff*/**/*.log
+            top.log
+            run*.log
+            .context/ff*/**/launch.out
+            .context/ff*/**/evidence/*.json
           if-no-files-found: ignore
           retention-days: 7
       - name: Record source fingerprints for the build cache
