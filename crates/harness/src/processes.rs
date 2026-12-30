@@ -13,7 +13,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU8, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering},
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -94,6 +94,46 @@ pub struct ProcessOptions {
     pub max_output_bytes: u64,
     pub sandbox: SandboxPolicy,
 }
+impl std::fmt::Display for ProcessOutput {
+    /// What an agent reads of it. Sent again with every later request, so
+    /// nothing in it that the agent has no use for.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let process = &self.process;
+        match (process.status, process.exit_code) {
+            (ProcessStatus::Running, _) => {
+                let ready = if process.ready { " and ready" } else { "" };
+                write!(f, "Still running{ready}. process_id: {}", process.id)?;
+            }
+            (ProcessStatus::Exited, Some(code)) => write!(f, "Exit code {code}")?,
+            (ProcessStatus::Exited, None) => f.write_str("Ended by a signal")?,
+            (ProcessStatus::Cancelled, _) => f.write_str("Stopped")?,
+            (ProcessStatus::TimedOut, _) => f.write_str("Stopped at its time limit")?,
+            (ProcessStatus::OutputLimit, _) => f.write_str("Stopped: too much output")?,
+            (ProcessStatus::Interrupted, _) => f.write_str("Cut off: Zuse was restarted")?,
+            (ProcessStatus::Failed, _) => f.write_str("Could not be run to its end")?,
+        }
+        match (self.cursor, self.text.as_str()) {
+            (0, "") => {}
+            (0, text) => write!(f, "\n{text}")?,
+            (_, "") => f.write_str("\nNo new output.")?,
+            (cursor, text) => write!(f, "\nOutput from byte {cursor}:\n{text}")?,
+        }
+        if self.next_cursor < self.size {
+            write!(
+                f,
+                "\n[{} more bytes: process_output with process_id {} and cursor {}, or the file {}]",
+                self.size - self.next_cursor,
+                process.id,
+                self.next_cursor,
+                self.artifact.display()
+            )?;
+        }
+        if self.storage_error {
+            f.write_str("\n[Some of the output could not be saved.]")?;
+        }
+        Ok(())
+    }
+}
 impl ProcessOptions {
     pub fn new(
         root_id: String,
@@ -122,11 +162,13 @@ pub struct ProcessStart {
     pub notify_on_output: Option<String>,
     pub notify: bool,
 }
-#[derive(Debug, Serialize)]
+#[derive(Debug)]
 pub struct ProcessOutput {
     pub process: ProcessRecord,
     pub text: String,
+    pub cursor: u64,
     pub next_cursor: u64,
+    pub size: u64,
     pub artifact: PathBuf,
     pub storage_error: bool,
 }
@@ -141,6 +183,10 @@ struct Entry {
     storage_error: AtomicBool,
     // 0: tool owns cancellation; 1: handed to session; 2: cancellation won.
     ownership: AtomicU8,
+    /// Tool calls that wait for it now. Changes with `record` locked.
+    waiting: AtomicUsize,
+    /// Up to where the output was read without a gap.
+    read: AtomicU64,
 }
 struct Inner {
     options: Arc<ProcessOptions>,
@@ -161,6 +207,20 @@ struct Done(watch::Sender<bool>);
 impl Drop for Done {
     fn drop(&mut self) {
         self.0.send_replace(true);
+    }
+}
+struct Waiting<'a>(&'a Entry);
+impl<'a> Waiting<'a> {
+    fn on(entry: &'a Entry) -> Self {
+        let _record = lock(&entry.record);
+        entry.waiting.fetch_add(1, Ordering::AcqRel);
+        Self(entry)
+    }
+}
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        let _record = lock(&self.0.record);
+        self.0.waiting.fetch_sub(1, Ordering::AcqRel);
     }
 }
 struct Group(Option<u32>);
@@ -191,6 +251,19 @@ async fn persist(entry: &Entry, directory: &Path) -> Result<(), Error> {
 }
 async fn deliver(entry: &Entry, options: &ProcessOptions) {
     let _gate = entry.delivery.lock().await;
+    // Whoever waits for the command reads in the result that it ended.
+    let told = {
+        let mut record = lock(&entry.record);
+        let told = record.status != ProcessStatus::Running
+            && !record.completion_notified
+            && entry.waiting.load(Ordering::Acquire) > 0;
+        record.completion_notified |= told;
+        record.ready_notified |= told;
+        told
+    };
+    if told && persist(entry, &options.directory).await.is_err() {
+        entry.storage_error.store(true, Ordering::Release);
+    }
     for ready in [true, false] {
         let record = lock(&entry.record).clone();
         if if ready {
@@ -349,6 +422,8 @@ impl Processes {
                 delivery: AsyncMutex::new(()),
                 storage_error: AtomicBool::new(false),
                 ownership: AtomicU8::new(0),
+                waiting: AtomicUsize::new(0),
+                read: AtomicU64::new(0),
             });
             persist(&entry, &options.directory).await?;
             entries.insert(id.to_owned(), entry);
@@ -483,6 +558,8 @@ impl Processes {
             delivery: AsyncMutex::new(()),
             storage_error: AtomicBool::new(false),
             ownership: AtomicU8::new(0),
+            waiting: AtomicUsize::new(0),
+            read: AtomicU64::new(0),
         });
         persist(&entry, &self.0.options.directory).await?;
         if self.0.closed.load(Ordering::Acquire) || context.cancel.is_cancelled() {
@@ -606,13 +683,29 @@ impl Processes {
         {
             bytes.truncate(error.valid_up_to());
         }
+        let next_cursor = cursor + bytes.len() as u64;
+        if cursor <= entry.read.load(Ordering::Acquire) {
+            entry.read.fetch_max(next_cursor, Ordering::AcqRel);
+        }
         Ok(ProcessOutput {
             process: record,
             text: String::from_utf8_lossy(&bytes).into_owned(),
-            next_cursor: cursor + bytes.len() as u64,
+            cursor,
+            next_cursor,
+            size,
             artifact: path,
             storage_error: entry.storage_error.load(Ordering::Acquire),
         })
+    }
+    /// What nobody has read yet.
+    pub async fn unread(
+        &self,
+        id: &str,
+        agent: &str,
+        max_bytes: usize,
+    ) -> Result<ProcessOutput, Error> {
+        let cursor = self.own(id, agent)?.read.load(Ordering::Acquire);
+        self.output(id, agent, cursor, max_bytes).await
     }
     pub async fn wait(
         &self,
@@ -625,6 +718,7 @@ impl Processes {
             return Err(failed("Wait is limited to 30 seconds"));
         }
         let entry = self.own(id, agent)?;
+        let waiting = Waiting::on(&entry);
         let mut done = entry.done.clone();
         let completed = async {
             while !*done.borrow_and_update() {
@@ -634,6 +728,7 @@ impl Processes {
             }
         };
         tokio::select! {biased;_=cancel.cancelled()=>return Err(Error::Interrupted),_=tokio::time::sleep(Duration::from_millis(timeout_ms))=>{},_=completed=>{}}
+        drop(waiting);
         Ok(lock(&entry.record).clone())
     }
     pub async fn write(
