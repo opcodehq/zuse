@@ -2443,7 +2443,7 @@ async fn a_compact_message_is_a_turn_that_only_summarizes() {
     let mut stream = harness.run(request(root.path()), controls).await.unwrap();
     turn(&mut stream).await;
     steering
-        .send(SteerMessage::text("/compact".into()))
+        .send(SteerMessage::text("/compact"))
         .await
         .unwrap();
     let events = turn(&mut stream).await;
