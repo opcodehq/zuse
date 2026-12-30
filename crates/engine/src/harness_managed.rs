@@ -248,10 +248,9 @@ impl ManagedModels {
             .unwrap_or_default()
             .into_iter()
             .map(|m| HarnessModel {
-                description: Some(format!(
-                    "{} in · {} out / 1M",
-                    dollars(m.input_micros_per_million),
-                    dollars(m.output_micros_per_million)
+                description: Some(zuse_protocol::usage_format::model_price(
+                    m.input_micros_per_million,
+                    m.output_micros_per_million,
                 )),
                 reasoning_levels: Some(
                     m.reasoning
@@ -440,17 +439,6 @@ pub(crate) const ACCOUNT_DAY_LIMIT: &str = "You've used as many Zuse credits as 
 pub(crate) const MODEL_DAY_LIMIT: &str =
     "This model is used up for today. Pick another model to go on now.";
 
-/// "$1.40", keeping sub-cent rates readable ("$0.075").
-fn dollars(micros: u64) -> String {
-    let cents = micros as f64 / 10_000.;
-    if cents.fract() == 0. {
-        format!("${:.2}", cents / 100.)
-    } else {
-        let text = format!("${:.4}", cents / 100.);
-        text.trim_end_matches('0').to_owned()
-    }
-}
-
 #[cfg(test)]
 pub(crate) struct FixtureGrant;
 
@@ -636,13 +624,5 @@ mod tests {
                 .is_err()
             );
         }
-    }
-
-    #[test]
-    fn prices_read_as_dollars_per_million_tokens() {
-        assert_eq!(dollars(1_400_000), "$1.40");
-        assert_eq!(dollars(400_000), "$0.40");
-        assert_eq!(dollars(75_000), "$0.075");
-        assert_eq!(dollars(15_000_000), "$15.00");
     }
 }
