@@ -23,6 +23,7 @@ import { chatReferences, ownerIntern, WaitingBar } from "./ReferenceMarkdown";
 import { ConversationTabs } from "./Tabs";
 import { Annotations } from "./Annotations";
 import { AT_BOTTOM_PX, nextPinned } from "./pin";
+import { turnsOf } from "./turn";
 import { entryForNode, selectionWindow } from "./selection";
 import { pendingEntries, unrunEntries } from "@/features/composer/messages";
 import { placed } from "@/features/composer/messages/unrun";
@@ -333,6 +334,7 @@ function ChatTranscript(props: { chatId: string }) {
   const chat = () => state.chats[props.chatId];
   const references = chatReferences(props);
   const activity = createMemo(() => slotEvents(activityEvents(ownerIntern(props.chatId), props.chatId), messages()));
+  const turns = createMemo(() => turnsOf(messages()));
   const ctxFor = (index: () => number): EntryContext => ({
     chatId: props.chatId,
     device: () => chat()?.deviceId ?? null,
@@ -341,6 +343,7 @@ function ChatTranscript(props: { chatId: string }) {
     last: () => index() === messages().length - 1,
     references,
     previous: () => messages()[index() - 1],
+    turn: () => turns().get(messages()[index()]?.id ?? ""),
   });
 
   // Prompts only arrive or leave with the list's length, so the outline rebuilds from plain rows then.

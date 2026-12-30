@@ -73,6 +73,7 @@ mod prompt_link;
 mod row_model;
 #[cfg(test)]
 pub(crate) mod shown_form;
+mod turn;
 pub(crate) use row_model::{PreparedTranscript, TranscriptPreparation};
 use row_model::{RowModel, RowSource};
 
@@ -1343,14 +1344,12 @@ pub enum RowKind {
         /// The streaming entry's trailing group: its unresolved calls are
         /// running, so the header and chips shimmer. Never opens the group.
         live: bool,
-        /// Compact-mode settled duration for this turn, in seconds.
-        worked_secs: Option<i64>,
         /// Compact-mode work header. Expanded content is sibling rows tagged
         /// [`Row::compact_fold`], not chips.
         compact_shell: bool,
     },
     /// A context compaction: a divider between the history it folded and
-    /// what follows, never folded into a tool group.
+    /// what follows. A work fold holds it like any other step, uncounted.
     Compaction(Compaction),
     /// A native workflow run: its own board row (phases × agent tiles),
     /// never folded into a tool group.
@@ -1669,11 +1668,13 @@ fn tool_fingerprint(tools: &[ToolItem], live: bool) -> u64 {
 
 /// Clipboard payload for an assistant/system entry: authored text parts in
 /// document order, preserving Markdown while excluding tool traces and other
-/// structured parts.
-fn assistant_copy_text(entry: &SessionMessageEntry) -> Option<SharedString> {
+/// structured parts. A folded turn starts at `start`, its reply, so it copies
+/// what it shows and not the narration under its header.
+fn assistant_copy_text(entry: &SessionMessageEntry, start: usize) -> Option<SharedString> {
     let text = entry
         .parts
         .iter()
+        .skip(start)
         .filter_map(|part| match part {
             // Inspect the trimmed view only to reject empty parts. Copy the
             // original bytes so indentation-based code blocks and Markdown
@@ -1985,7 +1986,6 @@ pub fn rows_for_entry(
                     summary: tool_group_summary(&tools, live),
                     tools: Arc::new(tools),
                     live,
-                    worked_secs: None,
                     compact_shell: false,
                 },
                 entry_id: entry.id.clone().into(),
@@ -2521,14 +2521,22 @@ pub fn rows_for_entry(
     if compact {
         // Collapsed: one work header. Expanded: the same rows compact-off
         // would emit for the work parts, tagged so the fold can hide them.
+        // With nothing else to fold, a compaction keeps its own row.
         if !pending_group.is_empty() {
+            let folded = |row: &Row| match row.kind {
+                RowKind::Compaction(state) => state != Compaction::Running,
+                _ => false,
+            };
+            let pos = compact_group_pos.unwrap_or(rows.len());
+            let pos = pos - rows[..pos].iter().filter(|row| folded(row)).count();
+            rows.retain(|row| !folded(row));
             let tools = std::mem::take(&mut pending_group);
             let work_id: SharedString = format!("{}#work", entry.id).into();
             let work_parts: Vec<MessagePart> = entry
                 .parts
                 .iter()
                 .enumerate()
-                .filter(|(ix, part)| is_compact_work_part(*ix, part, reply_start))
+                .filter(|(ix, part)| is_compact_work_part(*ix, part, reply_start, streaming))
                 .map(|(_, part)| part.clone())
                 .collect();
             let mut inner = if work_parts.is_empty() {
@@ -2562,14 +2570,6 @@ pub fn rows_for_entry(
                     },
                     tools: Arc::new(tools),
                     live: false,
-                    worked_secs: (!streaming)
-                        .then(|| {
-                            entry
-                                .duration_ms
-                                .filter(|&ms| ms > 0)
-                                .map(|ms| (ms / 1000).max(1))
-                        })
-                        .flatten(),
                     compact_shell: true,
                 },
                 entry_id: entry.id.clone().into(),
@@ -2577,7 +2577,6 @@ pub fn rows_for_entry(
                 copy_text: None,
                 compact_fold: None,
             };
-            let pos = compact_group_pos.unwrap_or(rows.len());
             for (i, row) in inner.into_iter().enumerate() {
                 rows.insert(pos + i, row);
             }
@@ -2645,7 +2644,7 @@ pub fn rows_for_entry(
         )
     {
         last.timestamp = Some(entry.created_at);
-        last.copy_text = assistant_copy_text(entry);
+        last.copy_text = assistant_copy_text(entry, reply_start.unwrap_or(0));
         last.version ^= 1 << 62;
     }
     rows
@@ -2676,14 +2675,19 @@ pub(crate) fn folds_turn(entry: &SessionMessageEntry, compact_mode: bool) -> boo
         || (entry.role == MessageRole::Assistant && entry.status != Some(MessageStatus::Streaming))
 }
 
-fn is_compact_work_part(ix: usize, part: &MessagePart, reply_start: Option<usize>) -> bool {
+fn is_compact_work_part(
+    ix: usize,
+    part: &MessagePart,
+    reply_start: Option<usize>,
+    streaming: bool,
+) -> bool {
     match part {
-        // Workflow runs and compactions keep their own row outside the work
-        // fold.
-        MessagePart::Tool { call, .. } => {
+        // Workflow runs, and a compaction while it runs, keep their own row
+        // outside the work fold.
+        MessagePart::Tool { call, resolved, .. } => {
             !call.is_workflow_run()
                 && !image_generation::is_generation_call(call)
-                && !zuse_model::is_compaction(call)
+                && !(streaming && !resolved && zuse_model::is_compaction(call))
         }
         MessagePart::Reasoning { text, .. } => !text.trim().is_empty(),
         MessagePart::Text { text, .. } => {
@@ -17166,40 +17170,47 @@ mod tests {
     }
 
     #[test]
-    fn compaction_is_a_divider_outside_the_tool_fold() {
-        let parts = vec![
-            tool_part("t1", "ls"),
+    fn a_settled_turn_folds_its_compactions_with_the_work() {
+        let compacted = || {
             compaction_part(
                 "c1",
                 true,
                 Some("Context reduced from 182000 to 24000 tokens."),
-            ),
-            tool_part("t2", "pwd"),
-        ];
-        for (status, compact) in [
-            (MessageStatus::Streaming, false),
-            (MessageStatus::Complete, false),
-            (MessageStatus::Complete, true),
-        ] {
-            let entry = assistant("a", status, parts.clone());
-            let rows = compaction_rows(&entry, compact);
-            assert_eq!(
-                compactions(&rows),
-                [Compaction::Done {
-                    tokens: Some((182_000, 24_000))
-                }],
-                "{status:?} compact={compact}"
-            );
-            let folded = rows
+            )
+        };
+        let done = Compaction::Done {
+            tokens: Some((182_000, 24_000)),
+        };
+        // Compactions left standing, and those that show once the fold opens.
+        let shown = |status, compact, parts| {
+            let rows = compaction_rows(&assistant("a", status, parts), compact);
+            let calls: usize = rows
                 .iter()
-                .filter_map(|row| match &row.kind {
-                    RowKind::ToolGroup { tools, .. } => Some(tools.iter()),
-                    _ => None,
+                .filter(|row| row.compact_fold.is_none())
+                .map(|row| match &row.kind {
+                    RowKind::ToolGroup { tools, .. } => tools.len(),
+                    _ => 0,
                 })
-                .flatten()
-                .any(|tool| zuse_model::is_compaction(&tool.call));
-            assert!(!folded, "{status:?} compact={compact}");
-        }
+                .sum();
+            let (folded, standing): (Vec<_>, Vec<_>) =
+                rows.into_iter().partition(|row| row.compact_fold.is_some());
+            (compactions(&standing), compactions(&folded), calls)
+        };
+        let work = || vec![tool_part("t1", "ls"), compacted(), tool_part("t2", "pwd")];
+        let live = MessageStatus::Streaming;
+        let settled = MessageStatus::Complete;
+        assert_eq!(shown(live, false, work()), (vec![done], vec![], 2));
+        assert_eq!(shown(settled, true, work()), (vec![], vec![done], 2));
+        // Nothing else to fold: it is what the turn did.
+        let alone = shown(settled, true, vec![compacted()]);
+        assert_eq!(alone, (vec![done], vec![], 0));
+        // In compact mode the one still running stays in sight.
+        let mut running = work();
+        running.push(compaction_part("c2", false, None));
+        assert_eq!(
+            shown(live, true, running),
+            (vec![Compaction::Running], vec![done], 2)
+        );
     }
 
     #[test]
