@@ -1,7 +1,7 @@
 name: Real window build
 on:
   push:
-    branches: ["swarajbachu/scratch-real-window-2"]
+    branches: ["swarajbachu/scratch-window-trim"]
 permissions:
   contents: read
 jobs:
