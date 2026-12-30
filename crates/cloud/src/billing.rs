@@ -22,8 +22,8 @@ use crate::error::ApiError;
 pub use catalog::BillingControl;
 pub use corrections::{CreditReport, MachineTimeCredit};
 pub use payments::{
-    CheckoutOutcome, CheckoutSummary, CreditDispute, CreditEvent, CreditPurchase, CustomerPage,
-    PaymentEvent, PaymentProviders, PortalProvider, Subscription,
+    CheckoutSummary, CreditDispute, CreditEvent, CreditPurchase, CustomerPage, PaymentEvent,
+    PaymentProviders, PlanStart, PlanStartOffer, PortalProvider, Subscription,
 };
 use serde_json::Value;
 use sqlx::{Postgres, Transaction};

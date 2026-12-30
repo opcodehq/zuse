@@ -619,6 +619,12 @@ pub fn router(state: AppState, origins: Vec<HeaderValue>) -> Router {
         )
         .route("/v1/billing/checkout/complete", get(checkout_complete))
         .route(
+            "/v1/billing/start-plan",
+            get(plan_start_page)
+                .post(plan_start)
+                .layer(DefaultBodyLimit::max(20 * 1024)),
+        )
+        .route(
             "/v1/billing/webhook",
             post(billing_webhook).layer(DefaultBodyLimit::max(1024 * 1024)),
         )
@@ -3365,23 +3371,16 @@ async fn billing_checkout(
 ) -> Result<Json<Value>, ApiError> {
     let access = state.access(&headers, AccessKind::Billing).await?;
     let Json(body) = body.map_err(|_| ApiError::bad_request("invalid_machine_offer"))?;
-    Ok(Json(
-        match state
-            .store
-            .billing_checkout_outcome(
-                &access.owner_id,
-                &body.offer_id,
-                chrono::Utc::now().timestamp_millis(),
-                body.idempotency_key.as_deref(),
-            )
-            .await?
-        {
-            crate::billing::CheckoutOutcome::Url(url) => json!({"checkoutUrl":url}),
-            crate::billing::CheckoutOutcome::TrialConverted => {
-                json!({"checkoutUrl":null,"trialConverted":true})
-            }
-        },
-    ))
+    let url = state
+        .store
+        .billing_checkout_with_key(
+            &access.owner_id,
+            &body.offer_id,
+            chrono::Utc::now().timestamp_millis(),
+            body.idempotency_key.as_deref(),
+        )
+        .await?;
+    Ok(Json(json!({"checkoutUrl":url})))
 }
 #[derive(Deserialize)]
 struct CheckoutReturn {
@@ -3400,6 +3399,11 @@ async fn checkout_complete(
             chrono::Utc::now().timestamp_millis(),
         )
         .await;
+    let first_week = query.t.as_deref().is_some_and(|ticket| {
+        state
+            .store
+            .checkout_was_first_week(ticket, chrono::Utc::now().timestamp_millis())
+    });
     use zuse_browser_page::{Amount, Payment, Receipt, ReceiptAction};
     let amount = summary.as_ref().map(|summary| Amount {
         cents: summary.amount_cents,
@@ -3409,6 +3413,12 @@ async fn checkout_complete(
         .as_ref()
         .map(|summary| order_reference(&summary.checkout_id));
     let (payment, status, message, hint) = match summary.as_ref().map(|s| s.status.as_str()) {
+        Some("active" | "paid") if first_week => (
+            Payment::Confirmed,
+            "Paid. Your week is on",
+            "Payment received. Your first week is running: go back to Zuse and start a cloud chat. There is nothing else to press or pay.",
+            "Cloud continues at the monthly price after 7 days. Cancel before then in Settings, Billing.",
+        ),
         Some("active") => (
             Payment::Confirmed,
             "Subscription active",
@@ -3442,7 +3452,11 @@ async fn checkout_complete(
     let html = zuse_browser_page::receipt(&Receipt {
         payment,
         status,
-        product: "Zuse Cloud subscription",
+        product: if first_week {
+            "Zuse Cloud, first week"
+        } else {
+            "Zuse Cloud subscription"
+        },
         amount: if payment == Payment::Failed {
             None
         } else {
@@ -3457,6 +3471,114 @@ async fn checkout_complete(
         }),
     });
     browser_page_response(html)
+}
+
+#[derive(Deserialize)]
+struct PlanStartQuery {
+    t: String,
+}
+/// Asks before the first week ends early: opening this never charges.
+async fn plan_start_page(
+    State(state): State<AppState>,
+    Query(query): Query<PlanStartQuery>,
+) -> Response {
+    use zuse_browser_page::{Action, Card, Tone, card, money};
+    let now = chrono::Utc::now().timestamp_millis();
+    let offer = match state.store.plan_start_offer(&query.t, now).await {
+        Ok(Some(offer)) => offer,
+        Ok(None) => return plan_start_nothing(),
+        Err(error) => return plan_start_failed(&error),
+    };
+    let price = money(offer.cents, &offer.currency);
+    let end = chrono::DateTime::from_timestamp_millis(offer.week_ends_at)
+        .map(|end| end.format("%b %-d, %H:%M UTC").to_string())
+        .unwrap_or_default();
+    let title = format!("Pay {price} now?");
+    let description = "You don't have to. Your first week is already paid and running, and the monthly plan starts by itself when it ends. Paying now ends the week today.";
+    let pay = format!("Pay {price} now");
+    browser_page_response(card(&Card {
+        facts: vec![
+            ("First week", format!("Paid, on until {end}")),
+            ("Due now", format!("{price} a month, plus tax if any")),
+        ],
+        actions: vec![Action::Form {
+            label: &pay,
+            action: "/v1/billing/start-plan",
+            fields: vec![("t", query.t.clone())],
+            pending: "Paying…",
+        }],
+        hint: Some("To keep your first week, close this page. Nothing is charged."),
+        ..Card::notice("Billing", "Not charged", Tone::Waiting, &title, description)
+    }))
+}
+async fn plan_start(
+    State(state): State<AppState>,
+    axum::Form(form): axum::Form<PlanStartQuery>,
+) -> Response {
+    use crate::billing::PlanStart;
+    use zuse_browser_page::{Action, Amount, Card, Payment, Receipt, Tone, card};
+    let now = chrono::Utc::now().timestamp_millis();
+    match state.store.start_plan(&form.t, now).await {
+        Ok(Some(PlanStart::Paid { cents, currency })) => {
+            browser_page_response(zuse_browser_page::receipt(&Receipt {
+                payment: Payment::Confirmed,
+                status: "Paid. Cloud is on",
+                product: "Zuse Cloud, one month",
+                amount: Some(Amount {
+                    cents,
+                    currency: &currency,
+                }),
+                reference: None,
+                message: "Payment received. Your monthly plan is running: go back to Zuse and carry on.",
+                hint: "You can close this page. Receipts are in Settings, Billing, Manage subscription.",
+                action: None,
+            }))
+        }
+        Ok(Some(PlanStart::Unpaid { pay_url })) => browser_page_response(card(&Card {
+            actions: vec![Action::Link {
+                label: "Pay another way",
+                href: &pay_url,
+                external: false,
+            }],
+            hint: Some("To keep your first week, close this page."),
+            ..Card::notice(
+                "Billing",
+                "Not charged",
+                Tone::Failure,
+                "The payment didn't go through",
+                "Nothing was charged, and your first week is still on.",
+            )
+        })),
+        Ok(None) => plan_start_nothing(),
+        Err(error) => plan_start_failed(&error),
+    }
+}
+fn plan_start_nothing() -> Response {
+    use zuse_browser_page::{Card, Tone, card};
+    browser_page_response(card(&Card::notice(
+        "Billing",
+        "Nothing to pay",
+        Tone::Success,
+        "There is nothing to pay here",
+        "Your first week is over or the monthly plan already started. Settings, Billing in Zuse shows your plan.",
+    )))
+}
+fn plan_start_failed(error: &ApiError) -> Response {
+    use zuse_browser_page::{Card, Tone, card};
+    let expired = error.code == "invalid_checkout_ticket";
+    let mut response = browser_page_response(card(&Card::notice(
+        "Billing",
+        if expired { "Expired" } else { "Try again" },
+        Tone::Failure,
+        if expired {
+            "This page has expired"
+        } else {
+            "Billing didn't answer"
+        },
+        "Open Settings, Billing in Zuse to see your plan before you try again.",
+    )));
+    *response.status_mut() = error.status;
+    response
 }
 
 /// A short, quotable order reference: the checkout id's last eight

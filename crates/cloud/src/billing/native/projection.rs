@@ -227,5 +227,7 @@ fn project(owner: &str, value: &Value) -> Result<crate::billing::Subscription, A
         trialing: value["status"] == "trialing",
         card_fingerprint: None,
         canceling: false,
+        unpaid_start: false,
+        refunded: false,
     })
 }

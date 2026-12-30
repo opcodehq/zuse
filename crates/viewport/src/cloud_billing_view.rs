@@ -43,7 +43,8 @@ pub enum Action {
     Refresh,
     RefreshCredits,
     /// Check out a cloud plan offer. While subscribed the server answers
-    /// with the portal link that switches plans, or converts a trial.
+    /// with the portal link that switches plans, or to pay for the plan during
+    /// the first week.
     Checkout(&'static str),
     ManageSubscription,
     /// Show and focus the pay-as-you-go cap editor.
@@ -333,32 +334,16 @@ pub fn usage<T: 'static>(
                         .gap(px(10.))
                         .px(px(12.))
                         .py(px(12.))
-                        .when(!first, |v| v.border_t_1().border_color(palette::rgb(BORDER)))
+                        .when(!first, |v| {
+                            v.border_t_1().border_color(palette::rgb(BORDER))
+                        })
                         .child(
                             div()
                                 .flex()
                                 .items_center()
                                 .justify_between()
                                 .gap(px(12.))
-                                .child(s::details(plans::plan_title(p), plans::allowance_line(p)))
-                                .when(p.trial, |row| {
-                                    let busy = data.pending.subscription;
-                                    row.child(
-                                        button("cloud-trial-start-plan", "Start Cloud now", true, busy, busy)
-                                            .on_click(cx.listener(move |this, _, window, cx| {
-                                                if !busy {
-                                                    act(
-                                                        this,
-                                                        Action::Checkout(
-                                                            zuse_protocol::cloud_billing::plans::CLOUD_OFFER,
-                                                        ),
-                                                        window,
-                                                        cx,
-                                                    )
-                                                }
-                                            })),
-                                    )
-                                }),
+                                .child(s::details(plans::plan_title(p), plans::allowance_line(p))),
                         )
                         .child(plans::minutes_block(p, None)),
                 );

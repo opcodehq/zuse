@@ -346,7 +346,7 @@ function watchCheckout(offerId: string, url: string | null, polls = 0) {
 
 /**
  * Buys or switches to a plan. New subscriptions open checkout and wait for the plan; a plan change opens the billing
- * portal link the server returns. Starting Cloud during a trial ends the trial at once and returns no link.
+ * portal link the server returns, and paying during the first week the page that asks first.
  */
 export async function checkout(offerId: string) {
   const who = owner();
@@ -368,19 +368,13 @@ export async function checkout(offerId: string) {
     setPhase({ kind: "failed", offerId, error });
   };
   if ("error" in result) return refuse(cloudErrorText(result.error));
-  const reply = data<{ checkoutUrl?: unknown; portalUrl?: unknown; trialConverted?: unknown }>(result.value);
+  const reply = data<{ checkoutUrl?: unknown; portalUrl?: unknown }>(result.value);
   const url = [reply?.checkoutUrl, reply?.portalUrl].find((value): value is string => typeof value === "string" && value.startsWith("https://"));
   if (url) {
     if (tab && !tab.closed) tab.location.href = url;
     else openExternal(url);
     if (changing) { checkoutKey = null; setPhase({ kind: "idle" }); }
     else watchCheckout(offerId, url);
-  } else if (reply?.trialConverted === true) {
-    tab?.close();
-    checkoutKey = null;
-    setCloud(draft => { draft["billing"]["notice"] = "Cloud has started."; });
-    setPhase({ kind: "idle" });
-    void loadBilling();
   } else refuse("Checkout returned an invalid link. Try again.");
 }
 

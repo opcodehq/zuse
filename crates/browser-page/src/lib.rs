@@ -317,6 +317,11 @@ pub struct Receipt<'a> {
     pub action: Option<ReceiptAction<'a>>,
 }
 
+/// "USD 20.00", as receipts print it.
+pub fn money(cents: i64, currency: &str) -> String {
+    format_amount(&Amount { cents, currency })
+}
+
 fn format_amount(amount: &Amount<'_>) -> String {
     let currency: String = amount
         .currency

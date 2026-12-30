@@ -42,6 +42,13 @@ pub struct CreditPurchase {
     pub disputed: bool,
     pub refunds: Vec<(String, i64)>,
 }
+/// A subscription whose payment went back to the customer in full.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RefundedPlan {
+    pub subscription_id: String,
+    /// When the plan periods that payment covered began (ms).
+    pub periods: Vec<i64>,
+}
 impl CreditEvent {
     pub(super) fn from_verified(event_id: &str, v: &Value) -> Result<Option<Self>, ApiError> {
         let object = &v["data"]["object"];
@@ -76,6 +83,62 @@ impl CreditEvent {
     }
 }
 impl StripePortal {
+    /// A refunded charge, read back to the plan periods its invoice covered.
+    /// A plan change's part of a month (a proration) is not a period.
+    pub(super) async fn refunded_plan_of(
+        &self,
+        event: &CreditEvent,
+    ) -> Result<Option<RefundedPlan>, ApiError> {
+        let Some(charge) = event
+            .charge_id
+            .as_deref()
+            .filter(|_| event.dispute.is_none())
+        else {
+            return Ok(None);
+        };
+        let value = ProviderHttp::json(
+            self.http
+                .request(reqwest::Method::GET, &["charges", charge])?,
+        )
+        .await?;
+        if value["id"] != charge {
+            return Err(reconcile());
+        }
+        if value["refunded"] != true || value["payment_intent"].is_null() {
+            return Ok(None);
+        }
+        let paid = ProviderHttp::json(
+            self.http
+                .request(reqwest::Method::GET, &["invoice_payments"])?
+                .query(&[
+                    ("payment[type]", "payment_intent"),
+                    ("payment[payment_intent]", id(&value["payment_intent"])?),
+                    ("expand[]", "data.invoice"),
+                    ("limit", "2"),
+                ]),
+        )
+        .await?;
+        // A prepaid credit purchase has no invoice.
+        let [payment] = paid["data"].as_array().ok_or_else(reconcile)?.as_slice() else {
+            return Ok(None);
+        };
+        let invoice = &payment["invoice"];
+        let subscription = &invoice["parent"]["subscription_details"]["subscription"];
+        if subscription.is_null() {
+            return Ok(None);
+        }
+        let periods = invoice["lines"]["data"]
+            .as_array()
+            .ok_or_else(reconcile)?
+            .iter()
+            .filter(|line| line["parent"]["subscription_item_details"]["proration"] == false)
+            .filter_map(|line| line["period"]["start"].as_i64()?.checked_mul(1000))
+            .collect();
+        Ok(Some(RefundedPlan {
+            subscription_id: id(subscription)?.into(),
+            periods,
+        }))
+    }
     pub(super) async fn credit_balance(
         &self,
         owner: &str,

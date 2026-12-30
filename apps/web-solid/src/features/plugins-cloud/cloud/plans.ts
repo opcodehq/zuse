@@ -92,7 +92,7 @@ export function vcpuHoursLabel(minutes: number) {
   return `${displayed} ${vcpuHourUnit(displayed)}`;
 }
 
-/** Native checkout cannot replace an existing subscription. Only trial conversion uses checkout again. */
+/** Native checkout cannot replace an existing subscription. Only paying during the first week uses checkout again. */
 export function planRoute(subscribed: boolean, trialing: boolean, offerId: string) {
   return !subscribed || (trialing && offerId === CLOUD_OFFER) ? "checkout" : "portal";
 }
@@ -144,13 +144,17 @@ export function extraLine(p: Pick<PlanUsage, "extraMachineMinutes" | "extraCharg
   return p.payAsYouGo ? `${line} · cap ${dollars(p.overageCapMicros)}` : line;
 }
 
-/** "Trial · ends Nov 26 · 4 of 8 vCPU-hours left". */
-export function trialLine(p: Pick<PlanUsage, "trialEndsAt" | "remainingMachineMinutes" | "includedMachineMinutes">, locale?: string) {
-  const parts = ["Trial"];
-  if (p.trialEndsAt) parts.push(`ends ${shortDate(p.trialEndsAt, locale)}`);
+/** "Paid. Your first week is on until Nov 26 · 4 of 8 vCPU-hours left", so nobody takes the monthly plan for a step they still have to do. */
+export function trialLine(p: Pick<PlanUsage, "trialEndsAt" | "remainingMachineMinutes" | "includedMachineMinutes" | "usageHold">, locale?: string) {
+  const until = p.trialEndsAt ? ` until ${shortDate(p.trialEndsAt, locale)}` : "";
+  const parts = [p.usageHold ? `First week${until}` : `Paid. Your first week is on${until}`];
   parts.push(`${vcpuHours(p.remainingMachineMinutes)} of ${vcpuHoursLabel(p.includedMachineMinutes)} left`);
   return parts.join(" · ");
 }
+
+/** What happens after the first week. */
+export const trialNote = (p: Pick<PlanUsage, "usageHold">, price: string) =>
+  `${p.usageHold ? "" : "Nothing else to press. "}Cloud continues at ${price}/month after it, unless you cancel. No pay as you go in the first week.`;
 
 export type HoldAction = "start-cloud" | "raise-cap" | "upgrade-cloud-max";
 export interface Hold {
@@ -162,7 +166,7 @@ export function holdNotice(p: Pick<PlanUsage, "usageHold" | "holdReason" | "over
   if (!p.usageHold) return null;
   switch (p.holdReason) {
     case "trial-allowance-used":
-      return { message: "Your trial vCPU-hours are used up. Cloud computers are paused.", actions: ["start-cloud"] };
+      return { message: "Your first week's vCPU-hours are used up. Cloud starts by itself when the week ends, or pay now to go on today.", actions: ["start-cloud"] };
     case "trial-unavailable":
       return { message: "This card or account has already used a trial.", actions: ["start-cloud"] };
     case "cap-reached":
