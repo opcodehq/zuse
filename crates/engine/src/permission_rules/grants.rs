@@ -165,7 +165,10 @@ fn strictness(effect: RuleEffect) -> u8 {
 /// project does not include that.
 fn contains(folder: &Path, path: &Path, access: FileAccess) -> bool {
     path.strip_prefix(folder).is_ok_and(|inside| {
-        access == FileAccess::Read || !inside.components().any(|part| part.as_os_str() == ".git")
+        access == FileAccess::Read
+            || !inside
+                .components()
+                .any(|part| part.as_os_str().eq_ignore_ascii_case(".git"))
     })
 }
 
@@ -394,7 +397,9 @@ pub(super) fn touches_credentials(approval: &ToolApproval) -> bool {
         return true;
     }
     match subject(approval) {
-        Some(Subject::Command(command)) => return command_touches_credentials(&command),
+        Some(Subject::Command(command)) => {
+            return command_touches_credentials(&command, cfg!(windows));
+        }
         // The tool behind `mcp_call` or `plugins_call`.
         Some(Subject::Tool(tool)) if guarded(&tool) => return true,
         _ => {}
@@ -422,12 +427,15 @@ fn secret_path(path: &str) -> bool {
     let path = Path::new(path.trim());
     sensitive(path)
         || path.components().any(|part| {
-            part.as_os_str() == ".gnupg"
-                || part.as_os_str() == zuse_protocol::pasted_keys::STORE_FOLDER
+            [".gnupg", zuse_protocol::pasted_keys::STORE_FOLDER]
+                .iter()
+                .any(|folder| part.as_os_str().eq_ignore_ascii_case(folder))
         })
 }
 
-fn command_touches_credentials(command: &str) -> bool {
+/// On `windows` nothing says which shell runs `command`. Git Bash takes `\` for
+/// an escape, cmd and PowerShell for a folder, so a key in either reading counts.
+pub(super) fn command_touches_credentials(command: &str, windows: bool) -> bool {
     let words: Vec<&str> = command
         .split(|c: char| c.is_whitespace() || "\"'`=:;|&()<>,".contains(c))
         .filter(|word| !word.is_empty())
@@ -439,7 +447,23 @@ fn command_touches_credentials(command: &str) -> bool {
                 "auth" | "aws" | "az" | "docker" | "gcloud" | "npm" | "vercel"
             )
     });
+    // `C:\project\.env`, also inside a script.
+    let on_a_drive = words.windows(2).any(|pair| {
+        matches!(pair[0].as_bytes(), [drive] if drive.is_ascii_alphabetic())
+            && pair[1].starts_with('\\')
+            && secret_path(&pair[1].replace('\\', "/"))
+    });
+    // `cat credentials` opens a file, `rg credentials` doesn't.
+    let opens_key = |command: &str| {
+        operands::operands(command).iter().any(|word| {
+            !word.contains('\n')
+                && word
+                    .split(['=', ':', ',', '@'])
+                    .any(|part| !part.is_empty() && secret_path(part))
+        })
+    };
     signs_in
+        || on_a_drive
         || words.into_iter().any(|word| {
             // `credentials` and `item.key` alone are words or code.
             let path = word.contains('/')
@@ -451,11 +475,6 @@ fn command_touches_credentials(command: &str) -> bool {
                             .any(|end| word.ends_with(end))));
             path && secret_path(word)
         })
-        // `cat credentials` opens a file, `rg credentials` doesn't.
-        || operands::operands(command).iter().any(|word| {
-            !word.contains('\n')
-                && word
-                    .split(['=', ':', ',', '@'])
-                    .any(|part| !part.is_empty() && secret_path(part))
-        })
+        || opens_key(command)
+        || (windows && opens_key(&command.replace('\\', "/")))
 }

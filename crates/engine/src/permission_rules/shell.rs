@@ -4,8 +4,7 @@
 //! a wrapper such as `sudo` or `xargs`, a redirect into a file) is `None`:
 //! only a grant for all commands covers those.
 
-/// Programs that run whatever follows them, or shell syntax we don't follow.
-pub(super) const OPAQUE: &[&str] = &[
+const OPAQUE: &[&str] = &[
     "!", "[[", "builtin", "busybox", "case", "chroot", "command", "coproc", "do", "doas", "done",
     "elif", "else", "env", "esac", "eval", "exec", "fi", "flock", "for", "function", "if",
     "ionice", "nice", "nohup", "parallel", "pkexec", "script", "select", "setsid", "source", ".",
@@ -45,6 +44,31 @@ struct Word {
     quoted: bool,
 }
 
+/// The program a word names, as the lists here spell it: `/usr/bin/sudo` runs
+/// `sudo`, and `C:\Windows\System32\cmd.exe` runs `cmd`.
+pub(super) fn program_name(word: &str) -> String {
+    let name = word.rsplit(['/', '\\']).next().unwrap_or(word);
+    let name = name.to_ascii_lowercase();
+    name.strip_suffix(".exe").unwrap_or(&name).to_owned()
+}
+
+/// Programs that run whatever follows them, or shell syntax we don't follow.
+pub(super) fn is_opaque(program: &str) -> bool {
+    OPAQUE.contains(&program)
+        // Windows has its own.
+        || matches!(
+            program,
+            "cmd"
+                | "iex"
+                | "invoke-expression"
+                | "powershell"
+                | "pwsh"
+                | "saps"
+                | "start"
+                | "start-process"
+        )
+}
+
 /// The command families `command` runs, each once, or `None` when it can't be
 /// told for sure. Never empty.
 pub(super) fn programs(command: &str) -> Option<Vec<String>> {
@@ -68,13 +92,20 @@ pub(super) fn programs(command: &str) -> Option<Vec<String>> {
 fn family(words: &[Word]) -> Option<Vec<String>> {
     let program = words.first()?;
     let name = program.text.as_str();
-    // `/usr/bin/sudo` runs the same as `sudo`.
-    let base = name.rsplit('/').next().unwrap_or(name);
+    let base = program_name(name);
+    let base = base.as_str();
     // `NAME=value` in front changes how the next command is found or run.
-    if program.expands || base.is_empty() || OPAQUE.contains(&base) || name.contains('=') {
+    if program.expands || base.is_empty() || is_opaque(base) || name.contains('=') {
         return None;
     }
     let args = &words[1..];
+    // PowerShell runs a block: `ForEach-Object { … }`.
+    if args
+        .iter()
+        .any(|arg| !arg.quoted && arg.text.starts_with('{') && !arg.text.contains('}'))
+    {
+        return None;
+    }
     if SHELLS.contains(&base) {
         // `bash -lc '…'`, as some agents wrap every command.
         return match args {
@@ -312,6 +343,8 @@ mod tests {
             ("sort <names.txt | uniq", vec!["sort", "uniq"]),
             ("/usr/bin/git push", vec!["/usr/bin/git push"]),
             ("rg \"end$\" src", vec!["rg"]),
+            ("mkdir {a,b}", vec!["mkdir"]),
+            ("git.exe push", vec!["git.exe push"]),
             (r#"bash -c "echo \'; rm a; echo \'""#, vec!["rm"]),
         ] {
             assert_eq!(programs(command).unwrap(), expected, "{command}");
@@ -357,6 +390,11 @@ mod tests {
             "/usr/bin/find . -delete",
             "/usr/bin/git -c core.pager=evil show",
             "flock lock rm a",
+            r"'C:\Windows\System32\cmd.exe' /c 'del a'",
+            "PowerShell.exe -Command 'Remove-Item a'",
+            "Get-ChildItem | ForEach-Object { Remove-Item $_ }",
+            "Get-ChildItem | % {Remove-Item $_}",
+            "iex 'Remove-Item a'",
             "ls \u{a0}#; rm a",
             "ls \r#; rm a",
         ] {
