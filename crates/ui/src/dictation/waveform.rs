@@ -133,6 +133,40 @@ pub(crate) fn waveform(
     .h_full()
 }
 
+/// Height of a bar in a sample of speech: words with short pauses between.
+fn spoken(bar: usize) -> f32 {
+    let at = bar as f32;
+    let word = (at * 0.31).sin().abs();
+    let sound = 0.55 + 0.45 * (at * 1.7).sin() * (at * 0.83 + 1.0).cos();
+    (word * sound).clamp(FLOOR, 1.0)
+}
+
+/// How much of a speech model has arrived, 0 to 1, as speech that fills in.
+pub(crate) fn filling(fraction: f32, paint: Paint) -> impl IntoElement + Styled {
+    gpui::canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let height = f32::from(bounds.size.height);
+            let mid = f32::from(bounds.center().y);
+            let count = ((f32::from(bounds.size.width) + BAR_GAP) / PITCH) as usize;
+            let filled = fraction.clamp(0.0, 1.0) * count as f32;
+            for bar in 0..count {
+                let x = f32::from(bounds.left()) + bar as f32 * PITCH;
+                let h = (spoken(bar) * height).max(BAR_WIDTH);
+                let share = (filled - bar as f32).clamp(0.0, 1.0);
+                window.paint_quad(
+                    gpui::fill(
+                        Bounds::new(point(px(x), px(mid - h / 2.0)), size(px(BAR_WIDTH), px(h))),
+                        crate::motion::mix(paint.quiet, paint.ink, share),
+                    )
+                    .corner_radii(px(BAR_WIDTH / 2.0)),
+                );
+            }
+        },
+    )
+    .w_full()
+}
+
 /// Display time for the recording clock: `0:07`.
 pub(crate) fn clock(elapsed: std::time::Duration) -> String {
     let seconds = elapsed.as_secs();

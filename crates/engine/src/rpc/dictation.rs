@@ -1,11 +1,18 @@
-//! Short, authenticated dictation; no chat, realtime session or stored audio.
+//! Dictation: a recording in, its words out, and nothing stored. `Dictate`
+//! listens on this computer. `TranscribeDictation` sends audio to Codex.
 use super::*;
 use base64::engine::general_purpose::STANDARD;
 use serde_json::{Value, json};
 use std::future::Future;
+use zuse_protocol::dictation::{
+    ChangeDictationModel, ChangeDictationWords, DictationOption, DictationOptions,
+    DictationReadiness, DictationSource, WarmDictation,
+};
 
 const ENDPOINT: &str = "https://chatgpt.com/backend-api/transcribe";
 const MAX_BYTES: usize = 10 * 1024 * 1024;
+const WAV_HEADER: usize = 44;
+const CODEX_CHECK: Duration = Duration::from_secs(5);
 
 fn recording(params: &Value) -> Result<Vec<u8>, RpcError> {
     let encoded = params["audio"]
@@ -133,8 +140,89 @@ impl EngineRpc {
             },
         )
         .await?;
-        RpcReply::value(&json!({"text":transcript(status, &body)?}))
+        // The words stay here: Codex gets the audio alone.
+        let text = self.on_device_speech.spell(transcript(status, &body)?);
+        RpcReply::value(&json!({"text":text}))
     }
+
+    /// Everything here but the Codex entry in the list stays on this computer.
+    pub(super) async fn dictation(
+        &self,
+        method: &str,
+        params: Value,
+    ) -> Result<RpcReply, RpcError> {
+        match method {
+            methods::WATCH_DICTATION => {
+                let accounts = self.agent_accounts.clone();
+                let codex = move || accounts.codex_can_dictate();
+                let options = options(self.on_device_speech.watch(), codex);
+                return Ok(RpcReply::Stream(options.boxed()));
+            }
+            methods::CHANGE_DICTATION_MODEL => {
+                let change: ChangeDictationModel = parse_params(params)?;
+                self.on_device_speech
+                    .change(change)
+                    .await
+                    .map_err(RpcError::Failed)?;
+            }
+            methods::CHANGE_DICTATION_WORDS => {
+                let change: ChangeDictationWords = parse_params(params)?;
+                self.on_device_speech
+                    .change_words(&change)
+                    .map_err(RpcError::Failed)?;
+            }
+            methods::WARM_DICTATION => {
+                let WarmDictation { source } = parse_params(params)?;
+                self.on_device_speech
+                    .warm(source)
+                    .await
+                    .map_err(RpcError::Failed)?;
+            }
+            _ => {
+                let source = DictationSource::deserialize(&params["source"])
+                    .map_err(|error| RpcError::BadParams(error.to_string()))?;
+                let audio = recording(&params)?;
+                let text = self
+                    .on_device_speech
+                    .transcribe(source, &audio[WAV_HEADER..])
+                    .await
+                    .map_err(RpcError::Failed)?;
+                return RpcReply::value(&json!({"text":text}));
+            }
+        }
+        RpcReply::value(&json!({"ok":true}))
+    }
+}
+
+/// What this computer can dictate with now, then every change to it.
+fn options(
+    on_device: watch::Receiver<DictationOptions>,
+    codex: impl Fn() -> bool + Send + 'static,
+) -> impl futures::Stream<Item = Value> + Send {
+    futures::stream::unfold(
+        (on_device, codex, None),
+        |(mut on_device, codex, sent)| async move {
+            loop {
+                let mut options = on_device.borrow_and_update().clone();
+                if codex() {
+                    options.options.push(DictationOption {
+                        source: DictationSource::Codex,
+                        readiness: DictationReadiness::Ready,
+                        size: None,
+                    });
+                }
+                if sent.as_ref() != Some(&options) {
+                    return Some((json!(options), (on_device, codex, Some(options))));
+                }
+                // Codex keeps its sign-in in a file that it may change itself.
+                let check = tokio::time::sleep(CODEX_CHECK);
+                tokio::select! {
+                    Ok(()) = on_device.changed() => {}
+                    () = check => {}
+                }
+            }
+        },
+    )
 }
 
 async fn receive(
@@ -160,3 +248,7 @@ async fn receive(
     }
     Ok((status, body))
 }
+
+#[cfg(test)]
+#[path = "dictation_tests.rs"]
+mod tests;

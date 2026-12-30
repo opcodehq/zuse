@@ -28,7 +28,7 @@ impl Controller {
     }
 
     /// Changes whenever the engine is replaced.
-    pub(super) fn changes(&self) -> watch::Receiver<EngineHandle> {
+    pub(crate) fn changes(&self) -> watch::Receiver<EngineHandle> {
         self.0.subscribe()
     }
 

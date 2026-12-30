@@ -355,6 +355,12 @@ pub const METHODS: &[Method] = &[
     m(REPORT_VOICE_MEDIA_V2).device(),
     m(STOP_VOICE_V2).device().feature("voice stopped"),
     m(CANCEL_VOICE_ATTEMPT_V2).device(),
+    // Dictation needs no sign-in, so it is served while execution is closed.
+    m(WATCH_DICTATION).versioned_stream().read(),
+    m(CHANGE_DICTATION_MODEL).read(),
+    m(CHANGE_DICTATION_WORDS).read(),
+    m(WARM_DICTATION).read(),
+    m(DICTATE).read(),
     m(WATCH_PREVIEWS).stream(),
     // Page traffic runs on the caller's own connection to the computer, so it
     // is never forwarded through a relay. Cloud computers share their pages

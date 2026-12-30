@@ -61,6 +61,11 @@ function ComputerHost(props: { children: JSX.Element }) {
     if (frame?.contentWindow && ready.has(computer)) frame.contentWindow.postMessage({ type: "zuse.computer.action", frame: computer, action }, location.origin);
     else pending.set(computer, [...(pending.get(computer) ?? []), action]);
   };
+  // At once or not at all: a frame that isn't listening yet has nothing to stop.
+  createEffect(active, (_, left) => {
+    if (left === "primary") dispatchComputerAction({ kind: "leave" });
+    else if (left) frames.get(left)?.contentWindow?.postMessage({ type: "zuse.computer.action", frame: left, action: { kind: "leave" } }, location.origin);
+  });
   const latestUndo = () => [...computers()].sort((a, b) => (b.snapshot?.undoToken ?? 0) - (a.snapshot?.undoToken ?? 0))[0];
   createEffect(() => computers().map(computer => ({ id: computer.id, token: computer.snapshot?.undoToken ?? 0 })), values => {
     const token = Math.max(0, ...values.map(value => value.token));

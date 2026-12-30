@@ -19808,6 +19808,24 @@ impl Shell {
                     .update(cx, |transcript, cx| transcript.fixture_show_jump_button(cx));
             }
         }
+        // `dictation-<state>` is what this computer can dictate with, with the
+        // setup card open above the microphone outside Settings.
+        if let Some(state) = variant.strip_prefix("dictation-") {
+            crate::dictation::sources::fixture(state, cx);
+            if state == "off" {
+                crate::dictation::sources::turn_off(cx);
+            } else {
+                let local = zuse_protocol::dictation::DictationSource::Local;
+                crate::dictation::sources::choose(local, cx);
+            }
+            if route != "settings/voice" {
+                self.fixture_seed_transcript(false, cx);
+                self.chat(cx)
+                    .composer()
+                    .clone()
+                    .update(cx, |composer, cx| composer.fixture_dictation_setup(cx));
+            }
+        }
         // `prcard-flow-<stage>` keeps one turn across routes, so its card
         // moves from stage to stage instead of a new card each time.
         if let Some(stage) = variant.strip_prefix("prcard-flow-") {

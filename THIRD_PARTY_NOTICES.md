@@ -27,6 +27,24 @@ Zuse uses the following editor foundations. The component base is maintained in 
 
 Zuse source code is licensed under the terms in `LICENSE`. Bundled third-party components retain their respective licenses and notices.
 
+## Speech recognition
+
+On-device dictation is built on these components, compiled from the source in the pinned `transcribe-cpp-sys` crate. Their complete licenses are in `crates/speech/THIRD_PARTY_LICENSES.md`.
+
+| Component | Version | License | Source |
+| --- | --- | --- | --- |
+| transcribe.cpp | 0.6.0 | MIT | https://github.com/handy-computer/transcribe.cpp |
+| ggml | bundled with transcribe.cpp | MIT | https://github.com/ggml-org/ggml |
+| miniz | bundled with transcribe.cpp | MIT | https://github.com/richgel999/miniz |
+| Silero VAD | bundled with transcribe.cpp | MIT | https://github.com/snakers4/silero-vad |
+
+Speech models are not part of Zuse. They are downloaded when a person asks for them:
+
+| Model | License | Source |
+| --- | --- | --- |
+| Cohere Transcribe 2.0 Nano | Apache-2.0 | https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano |
+| Whisper large v3 turbo | MIT | https://huggingface.co/openai/whisper-large-v3-turbo |
+
 ## signal-hook-registry
 
 `vendor/signal-hook-registry` is a modified copy of signal-hook-registry 1.4.8

@@ -1,16 +1,24 @@
-//! Microphone capture belongs to this viewport. Recordings go to the local
-//! engine for Codex-authenticated transcription and never enter chat documents.
+//! Microphone capture belongs to this viewport. Recordings go to this
+//! computer's engine, which listens itself or, when the person chose that,
+//! asks Codex. They never enter chat documents.
 use std::ops::Range;
 use std::time::{Duration, Instant};
+use zuse_protocol::dictation::{Dictate, DictationSource, WarmDictation};
+use zuse_protocol::methods;
 
 pub(crate) mod glass;
 mod meter;
 mod model;
+pub(crate) mod setup;
+pub(crate) mod sources;
 pub(crate) mod waveform;
+mod words;
 pub(crate) use meter::{Bar, FLOOR, Meter};
 pub(crate) use model::{card, enabled, init};
 
-pub(crate) const FINALIZE_TIMEOUT: Duration = Duration::from_secs(45);
+/// Time without new words after the recording ended. A slow computer can need
+/// most of it for one long phrase.
+pub(crate) const FINALIZE_TIMEOUT: Duration = Duration::from_secs(180);
 /// A confirmed account is reused briefly so hovering again skips the check.
 pub(crate) const READY_REUSE: Duration = Duration::from_secs(30);
 
@@ -98,6 +106,7 @@ struct Native {
     pending: Option<Event>,
     origin_window: usize,
     engine: Option<crate::state::EngineHandle>,
+    source: DictationSource,
     device: Option<String>,
     session: Option<zuse_voice::Session>,
     finished: bool,
@@ -127,7 +136,7 @@ impl Transcriber for Native {
                     self.finished = true;
                     return Some(Event::Cancelled);
                 }
-                _ => match remote_session(self.engine.clone(), self.device.clone()) {
+                _ => match remote_session(self.engine.clone(), self.source, self.device.clone()) {
                     Ok(s) => self.session = Some(s),
                     Err(e) => {
                         self.finished = true;
@@ -157,12 +166,20 @@ impl Transcriber for Native {
         }
     }
 }
-pub(crate) fn start(
-    engine: Option<crate::state::EngineHandle>,
-    cx: &gpui::App,
-) -> Option<Box<dyn Transcriber>> {
-    if !enabled(cx) {
+/// `None` until this computer can listen; see [`setup::card`].
+pub(crate) fn start(cx: &mut gpui::App) -> Option<Box<dyn Transcriber>> {
+    if !sources::ready(cx) {
         return None;
+    }
+    let source = sources::chosen(cx)?;
+    let engine = crate::computers::local_engine(cx);
+    if let Some(engine) = engine.clone().filter(|_| source.on_device()) {
+        // Loads the model while the person speaks.
+        let warm = serde_json::json!(WarmDictation { source });
+        gpui_tokio::Tokio::spawn(cx, async move {
+            let _ = engine.client().call(methods::WARM_DICTATION, warm).await;
+        })
+        .detach();
     }
     let origin_window = origin_window();
     #[cfg(target_os = "macos")]
@@ -175,6 +192,7 @@ pub(crate) fn start(
         pending: None,
         origin_window,
         engine,
+        source,
         device: crate::settings::current(cx).dictation_input.clone(),
         session: None,
         finished: false,
@@ -183,6 +201,7 @@ pub(crate) fn start(
 
 fn remote_session(
     engine: Option<crate::state::EngineHandle>,
+    source: DictationSource,
     device: Option<String>,
 ) -> anyhow::Result<zuse_voice::Session> {
     let engine =
@@ -191,9 +210,13 @@ fn remote_session(
         use base64::Engine as _;
         use std::sync::atomic::Ordering;
         tokio::runtime::Builder::new_current_thread().enable_all().build()?.block_on(async {
-            let request = engine.client().call_scoped("TranscribeDictation", serde_json::json!({
-                "audio": base64::engine::general_purpose::STANDARD.encode(audio),
-            }));
+            let audio = base64::engine::general_purpose::STANDARD.encode(audio);
+            let (method, params) = if source == DictationSource::Codex {
+                ("TranscribeDictation", serde_json::json!({ "audio": audio }))
+            } else {
+                (methods::DICTATE, serde_json::json!(Dictate { source, audio }))
+            };
+            let request = engine.client().call_scoped(method, params);
             tokio::select! {
                 result = request => {
                     let result = result.map_err(|e| anyhow::anyhow!(e.to_string()))?;
@@ -215,8 +238,6 @@ pub(crate) enum Phase {
     Listening,
     Finalizing,
     NoSpeech,
-    /// Released almost immediately: dictation is hold to talk.
-    Tapped,
     Denied(String),
     Unavailable(String),
     Failed(String),
@@ -227,37 +248,33 @@ impl Phase {
         matches!(self, Self::Requesting | Self::Listening | Self::Finalizing)
     }
 
-    /// Button names describe the action, independently of the live status.
-    pub fn action_label(&self) -> &'static str {
-        match self {
-            Self::Idle | Self::Tapped => "Hold to dictate",
-            Self::Requesting | Self::Listening => "Release to transcribe",
-            Self::Finalizing => "Transcribing",
-            Self::NoSpeech | Self::Denied(_) | Self::Unavailable(_) | Self::Failed(_) => {
-                "Hold to retry dictation"
-            }
-        }
-    }
-
     pub fn status(&self) -> Option<(&str, &str)> {
         Some(match self {
             Self::Idle => return None,
             Self::Requesting => ("Getting ready…", "Wait for Listening before speaking."),
-            Self::Listening => ("Listening", "Release when you’re done · Up to 1 minute"),
-            Self::Finalizing => ("Transcribing…", "Processing on this device."),
+            Self::Listening => ("Listening", "Press the microphone when you’re done."),
+            Self::Finalizing => ("Transcribing…", "The text goes into your message."),
             Self::NoSpeech => (
                 "No speech detected",
                 "Check your microphone, then try again.",
-            ),
-            Self::Tapped => (
-                "Hold to dictate",
-                "Keep holding the microphone or the shortcut while you speak.",
             ),
             Self::Denied(message) | Self::Unavailable(message) => {
                 ("Dictation unavailable", message)
             }
             Self::Failed(message) => ("Dictation stopped", message),
         })
+    }
+}
+
+/// What pressing the microphone does now, whatever the live status says.
+pub(crate) fn action_label(phase: &Phase, cx: &gpui::App) -> String {
+    use crate::localization::message as tr;
+    use zuse_i18n::messages::native as t;
+    match phase {
+        Phase::Requesting | Phase::Listening => tr(cx, t::dictation_stop),
+        Phase::Finalizing => "Transcribing".into(),
+        _ if sources::set_up(cx) => tr(cx, t::dictation_start),
+        _ => tr(cx, t::set_up_dictation),
     }
 }
 
@@ -322,8 +339,18 @@ impl Dictation {
         if transcript.trim().is_empty() {
             return None;
         }
-        content.replace_range(self.range.clone(), transcript);
-        self.range.end = self.range.start + transcript.len();
+        let mut words = transcript.to_owned();
+        if zuse_voice::need_space(&content[..self.range.start], transcript) {
+            words.insert(0, ' ');
+        }
+        if zuse_voice::need_space(transcript, &content[self.range.end..]) {
+            words.push(' ');
+        }
+        content.replace_range(self.range.clone(), &words);
+        self.range.end = self.range.start + words.len();
+        if let Some(waiting) = &mut self.finish_started {
+            *waiting = Instant::now();
+        }
         self.expected.clone_from(content);
         self.has_partial = true;
         Some(self.range.end)

@@ -353,6 +353,14 @@ pub const CANCEL_HARNESS_UPDATE: &str = "CancelHarnessUpdate";
 pub const DISMISS_HARNESS_UPDATE: &str = "DismissHarnessUpdate";
 pub const SET_HARNESS_UPDATE_POLICY: &str = "SetHarnessUpdatePolicy";
 
+/// Speech to text for the message box. Streams what this computer can listen
+/// with, then every change to it. See [`crate::dictation`].
+pub const WATCH_DICTATION: &str = "WatchDictation";
+pub const CHANGE_DICTATION_MODEL: &str = "ChangeDictationModel";
+pub const CHANGE_DICTATION_WORDS: &str = "ChangeDictationWords";
+pub const WARM_DICTATION: &str = "WarmDictation";
+pub const DICTATE: &str = "Dictate";
+
 /// Engine-owned Zuse account and managed Executor gateway.
 pub const LIST_ACCOUNT_ROUTES: &str = "ListAccountRoutes";
 pub const REMEMBER_ACCOUNT_ROUTE: &str = "RememberAccountRoute";

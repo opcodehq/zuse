@@ -247,6 +247,24 @@ fn messages_an_older_runtime_writes_still_read() {
 /// Every enum value that crosses a process boundary and has a fallback: a
 /// value a newer peer added reads as that fallback instead of failing.
 #[test]
+fn a_dictation_choice_this_build_cant_read_leaves_the_others() {
+    use zuse_protocol::dictation::{DictationOptions, DictationSource};
+    let options: DictationOptions = decode(json!({
+        "options": [
+            {"source": "local", "readiness": {"state": "warming"}},
+            {"source": "codex", "readiness": {"state": "ready"}},
+        ],
+        "words": [{"write": ["Tokio"]}, {"write": "Serde"}],
+    }));
+    assert_eq!(options.options.len(), 1);
+    assert_eq!(options.options[0].source, DictationSource::Codex);
+    assert_eq!(options.words.unwrap()[0].write, "Serde");
+    // An engine that can't keep words lists none.
+    let older: DictationOptions = decode(json!({"options": []}));
+    assert_eq!(older.words, None);
+}
+
+#[test]
 fn enum_values_from_a_newer_peer_read_as_their_fallback() {
     assert_eq!(decode::<Urgency>(json!("someday")), Urgency::Background);
     assert!(matches!(
