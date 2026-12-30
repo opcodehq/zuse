@@ -632,9 +632,10 @@ impl Gate<'_> {
     pub(super) fn failure(&mut self, expected: &str, seen: &str) -> String {
         self.keep_evidence(expected);
         let ui = self.ui_state();
+        let notices = self.notices();
         let kind = if staging_up() { FAILED } else { INFRA };
         format!(
-            "{kind}\nflow: {}\nexpected: {expected}\nUI state seen: {seen}\napp: {ui}\ntoasts shown: {:?}\ntimeline:\n  {}",
+            "{kind}\nflow: {}\nexpected: {expected}\nUI state seen: {seen}\napp: {ui}\nnotices: {notices:?}\ntoasts shown: {:?}\ntimeline:\n  {}",
             self.flow,
             self.toasts,
             self.timeline.join("\n  ")

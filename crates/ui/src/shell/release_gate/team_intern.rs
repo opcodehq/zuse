@@ -22,13 +22,14 @@ use super::*;
 // Cloud project; on the local stack its fixture team.
 
 /// What the window never shows while a team Intern works.
-pub(super) const FORBIDDEN: [&str; 6] = [
+pub(super) const FORBIDDEN: [&str; 7] = [
     "Cloud access ended",
     "Chat choices unavailable",
     "Couldn't send",
     "Message didn't go through",
     "Couldn't confirm this message",
     "The queue changed",
+    "Agent didn't start",
 ];
 
 const PURPOSE: &str = "Release gate check in a team workspace. When you start, say hello in one \
