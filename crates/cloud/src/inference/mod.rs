@@ -180,7 +180,10 @@ impl Inference {
         }
         let unpriced = models.iter().filter(|model| model.cache.is_none()).count();
         if unpriced > 0 {
-            tracing::warn!(unpriced, "Models without a cache price charge kept text in full");
+            tracing::warn!(
+                unpriced,
+                "Models without a cache price charge kept text in full"
+            );
         }
         let accounts = match std::env::var("ZUSE_INFERENCE_ACCOUNTS") {
             Ok(value) => Some(
