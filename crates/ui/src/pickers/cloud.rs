@@ -289,6 +289,10 @@ impl Pickers {
             .ok_or_else(|| format!("the model picker does not list {model_id}"))?;
         if self.pick_model_row(&row, cx) {
             Ok(())
+        } else if self.credit_check.is_some() {
+            // The check asked for the credits copy by its id.
+            self.answer_credit_check(super::own_copy::CreditAnswer::Credits, cx);
+            Ok(())
         } else {
             Err(format!(
                 "the model picker refused {model_id} (agent locked)"

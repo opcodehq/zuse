@@ -32,6 +32,25 @@ fn bare(id: &str) -> &str {
         .unwrap_or(id)
 }
 
+/// Whether two ids, whoever sells them, are the same model: credits write
+/// `managed/claude-sonnet-5.6` for the `claude-sonnet-5-6` an agent runs.
+pub fn same_model(a: &str, b: &str) -> bool {
+    fn key(id: &str) -> String {
+        let slug = id.rsplit('/').next().unwrap_or(id);
+        let slug = slug.split([':', '[']).next().unwrap_or(slug);
+        let slug = slug.to_ascii_lowercase().replace(['.', '_', ' '], "-");
+        // A dated release (`…-20251001`) is the model it dates.
+        match slug.rsplit_once('-') {
+            Some((name, date)) if date.len() == 8 && date.bytes().all(|b| b.is_ascii_digit()) => {
+                name.to_owned()
+            }
+            _ => slug,
+        }
+    }
+    let key_a = key(a);
+    !key_a.is_empty() && key_a == key(b)
+}
+
 /// Whether `label` names the model rather than repeating its id.
 fn readable(id: &str, label: &str) -> bool {
     let label = label.trim();
@@ -186,6 +205,27 @@ mod tests {
         assert_eq!(humanize("managed/moonshotai/kimi-k2"), "Kimi K2");
         assert_eq!(humanize("grok-4-fast"), "Grok 4 Fast");
         assert_eq!(humanize("z-ai/glm-5.3"), "GLM 5.3");
+    }
+
+    #[test]
+    fn a_model_is_the_same_whoever_sells_it() {
+        for (credits, own) in [
+            ("managed/claude-sonnet-5.6", "claude-sonnet-5-6"),
+            ("managed/gpt-6-luna", "chatgpt/gpt-6-luna"),
+            ("managed/openai/gpt-6.1", "gpt-6.1"),
+            ("managed/claude-haiku-4.5", "claude-haiku-4-5-20251001"),
+            ("managed/claude-opus-5.6", "claude-opus-5-6[1m]"),
+        ] {
+            assert!(same_model(credits, own), "{credits} {own}");
+        }
+        for (credits, other) in [
+            ("managed/claude-sonnet-5", "claude-sonnet-5-6"),
+            ("managed/gpt-6", "gpt-6-luna"),
+            ("managed/glm-5.3-flash", "glm-5.3"),
+            ("", ""),
+        ] {
+            assert!(!same_model(credits, other), "{credits} {other}");
+        }
     }
 
     #[test]

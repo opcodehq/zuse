@@ -1204,6 +1204,55 @@ mod tests {
                 .unwrap();
         }
     }
+    /// "New chat" in the model menu of a cloud chat whose computer cannot run
+    /// the account's own model: its project's new chat opens on that model.
+    #[gpui::test]
+    fn a_new_chat_on_the_accounts_model_opens_on_it(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let _entered = runtime.enter();
+        let dir = tempfile::tempdir().unwrap();
+        let window = draft_shell(cx, dir.path());
+        window
+            .update(cx, |shell, _, cx| {
+                shell.state.update(cx, |state, cx| {
+                    state.apply_cloud_sidebar_catalog(
+                        &json!({"accountId":"owner","organizationId":null,"ownerId":"owner",
+                            "projects":[
+                                {"projectId":"p","accountId":"owner","providerId":"boxd",
+                                 "repositoryIdentity":"github.com/owner/p"},
+                                {"projectId":"q","accountId":"owner","providerId":"e2b",
+                                 "repositoryIdentity":"github.com/owner/q"}]}),
+                        &json!({"accountId":"owner","organizationId":null,"workspaces":[
+                            {"workspaceId":"computer","projectId":"q","initialSessionId":"chat",
+                             "state":"active"}]}),
+                        cx,
+                    );
+                });
+                shell.open_new_chat_on_account(
+                    crate::pickers::NewChatOnAccount {
+                        workspace: "computer".into(),
+                        harness: zuse_protocol::HarnessId::ClaudeCode,
+                        model: "claude-sonnet-5-6".into(),
+                        connection: "claude_a".into(),
+                    },
+                    cx,
+                );
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, _, cx| {
+                assert_eq!(
+                    shell.state.read(cx).cloud_project.as_ref().unwrap()["projectId"],
+                    "q"
+                );
+                let pickers = shell.chat(cx).composer().read(cx).pickers().clone();
+                let model = pickers.read(cx).resolved(cx).model;
+                assert_eq!(model.as_deref(), Some("claude-sonnet-5-6"));
+            })
+            .unwrap();
+    }
+
     #[gpui::test]
     fn sidebar_cloud_open_does_not_assign_a_selected_local_draft_to_cloud_scope(
         cx: &mut TestAppContext,

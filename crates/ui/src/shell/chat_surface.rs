@@ -257,6 +257,17 @@ impl ChatSurface {
         });
     }
 
+    /// A cloud chat's picker asked for a new chat on the account's own model.
+    pub(super) fn open_new_chat_on_account(
+        &mut self,
+        chat: crate::pickers::NewChatOnAccount,
+        cx: &mut Context<Self>,
+    ) {
+        self.defer_root(cx, move |shell, cx| {
+            shell.open_new_chat_on_account(chat, cx)
+        });
+    }
+
     pub(super) fn open_computer_canvas(
         &mut self,
         key: String,
