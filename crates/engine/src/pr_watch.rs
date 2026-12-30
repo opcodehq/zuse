@@ -317,11 +317,7 @@ fn pending_feedback(
             }
         }
     }
-    for thread in threads
-        .into_iter()
-        .flatten()
-        .filter(|t| !t.is_resolved && !t.is_outdated)
-    {
+    for thread in threads.into_iter().flatten().filter(|t| t.is_open()) {
         for comment in thread
             .comments
             .iter()

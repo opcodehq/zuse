@@ -153,7 +153,7 @@ struct PullRequestThreadCard: View {
   let thread: PullRequestReviewThread
   @State private var expanded: Bool?
   var body: some View {
-    let open = expanded ?? !thread.isResolved
+    let open = expanded ?? thread.isOpen
     PullRequestCard {
       Button {
         withAnimation(.snappy(duration: 0.2)) { expanded = !open }

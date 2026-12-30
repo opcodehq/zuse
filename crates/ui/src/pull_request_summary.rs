@@ -1650,40 +1650,7 @@ impl PullRequestDetailPage {
                         .items_center()
                         .justify_between()
                         .child(toggle)
-                        .when(!feedback_items(detail).is_empty(), |el| {
-                            el.child(
-                                div()
-                                    .id("pr-add-all-feedback")
-                                    .debug_selector(|| "pr-add-all-feedback".into())
-                                    .role(gpui::Role::Button)
-                                    .tab_index(0)
-                                    .mr(px(8.0))
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(5.0))
-                                    .text_size(crate::typography::text_xs())
-                                    .text_color(theme.text_muted)
-                                    .cursor_pointer()
-                                    .hover(|style| style.text_color(theme.text))
-                                    .tip("Add every open comment to the chat")
-                                    .child(
-                                        crate::icons::icon(crate::icons::PR_ADD_TO_CHAT)
-                                            .size(px(13.0))
-                                            .flex_none()
-                                            .text_color(theme.text_muted),
-                                    )
-                                    .child("Add all to chat")
-                                    .on_click(cx.listener(|page, _, window, cx| {
-                                        if let Some(detail) = &page.detail {
-                                            let context = all_feedback_context(detail, &page.url);
-                                            window.dispatch_action(
-                                                Box::new(AddPullRequestContext(context)),
-                                                cx,
-                                            );
-                                        }
-                                    })),
-                            )
-                        }),
+                        .children(self.add_open_button(theme, cx)),
                 )
                 .when(!self.feedback_collapsed, |el| {
                     el.child(self.activity_body(detail, theme, window, cx).mt(px(8.0)))
@@ -1791,8 +1758,9 @@ impl PullRequestDetailPage {
                 ))
         };
 
-        // Comments: everyone who wrote; what is left to resolve is an icon
-        // that names it on hover.
+        // Comments: everyone who wrote, and how many are still open.
+        let open = self.open_feedback(cx);
+        let open_text = tr(cx, |l| msg::review::open_comments_plural(l, open));
         let written = status_comments(detail);
         let comments = written.len();
         let comments_text = match comments {
@@ -1815,29 +1783,26 @@ impl PullRequestDetailPage {
         .cursor_pointer()
         .role(gpui::Role::Button)
         .tab_index(0)
-        .aria_label(match unresolved_label(detail) {
-            Some(unresolved) => format!("{comments_text}, {unresolved}"),
-            None => comments_text.clone(),
+        .aria_label(match open {
+            0 => comments_text.clone(),
+            _ => format!("{comments_text}, {open_text}"),
         })
-        .child(label(comments_text.clone()))
+        .child(label(comments_text))
         .child(avatars("pr-commenter", writers))
-        .when_some(unresolved_label(detail), |el, unresolved| {
+        .when(open > 0, |el| {
             el.child(
-                div()
-                    .id("pr-unresolved-threads")
-                    .debug_selector(|| "pr-unresolved-threads".into())
-                    .flex_none()
-                    .tip(unresolved)
-                    .child(
-                        crate::icons::icon(crate::icons::ALERT_CIRCLE_FILLED)
-                            .size(px(14.0))
-                            .text_color(theme.warning),
-                    ),
+                crate::card::badge(
+                    tr(cx, |l| msg::review::open_plural(l, open)),
+                    crate::icons::ALERT_CIRCLE_FILLED,
+                    theme.warning,
+                    theme,
+                )
+                .debug_selector(|| "pr-open-comments".into()),
             )
         })
         .child(div().flex_1())
-        .when(super::open_feedback_count(detail) > 0, |el| {
-            el.child(self.fix_pill(Handoff::AddressFeedback, comments_text, detail, theme))
+        .when(open > 0, |el| {
+            el.child(self.fix_pill(Handoff::AddressFeedback, open_text, theme, cx))
         })
         .on_click(cx.listener(|page, _, _, cx| page.reveal_activity(cx)));
 
@@ -1996,8 +1961,8 @@ impl PullRequestDetailPage {
                                 1 => "1 failing check".to_owned(),
                                 n => format!("{n} failing checks"),
                             },
-                            detail,
                             theme,
+                            cx,
                         ))
                     })
                     .on_click(cx.listener(|page, _, _, cx| {
@@ -2073,8 +2038,8 @@ impl PullRequestDetailPage {
                             el.child(self.fix_pill(
                                 Handoff::ResolveConflicts,
                                 "Merge conflicts".to_owned(),
-                                detail,
                                 theme,
+                                cx,
                             ))
                         }),
                 )
@@ -2826,23 +2791,6 @@ pub(super) fn primary_action(detail: &ChangeRequestDetail, busy: bool) -> Primar
         PrimaryAction::Merge
     } else {
         PrimaryAction::MergeBlocked(merge_blocker(detail))
-    }
-}
-
-/// Unresolved review threads, when GitHub returned threads at all.
-pub(super) fn unresolved_threads(detail: &ChangeRequestDetail) -> Option<usize> {
-    detail
-        .review_threads
-        .as_ref()
-        .map(|threads| threads.iter().filter(|thread| !thread.is_resolved).count())
-}
-
-/// "1 unresolved thread", "3 unresolved threads"; nothing when all resolved.
-pub(super) fn unresolved_label(detail: &ChangeRequestDetail) -> Option<String> {
-    match unresolved_threads(detail)? {
-        0 => None,
-        1 => Some("1 unresolved thread".into()),
-        n => Some(format!("{n} unresolved threads")),
     }
 }
 

@@ -17,11 +17,11 @@ import { Button, IconButton, Menu, Tabs, toast, type MenuItem } from "@/ui/primi
 import { type JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
 import { parsePatch } from "./diff";
-import { addPrompt, checksSummary, checksTone, checkTone, cleanBody, fixAllPrompt, fixPrompt, groupFeedback, sortChecks, statusLine, type CheckTone, type FeedbackItem } from "./feedback";
+import { addPrompt, checksSummary, checksTone, checkTone, cleanBody, fixAllPrompt, closedSummary, fixPrompt, groupFeedback, sortChecks, statusLine, threadFeedback, threadState, type CheckTone, type FeedbackItem, type ThreadState } from "./feedback";
 import { threadCards, threadOf, type DiffFocus, type DiffThread } from "./placement";
 import { PatchDiff } from "./PatchDiff";
 import { PullRequestReview } from "../reviews/PullRequestReview";
-import { createReviewDesk, DraftCard, ThreadActions, ThreadCard, type ReviewActions } from "./ReviewCards";
+import { createReviewDesk, DraftCard, ResolveButton, ThreadActions, ThreadCard, type ReviewActions } from "./ReviewCards";
 import { ReviewBar, ReviewNotice } from "./ReviewPanel";
 import { Avatar, Banner, DiffStat, Empty, Loading, PrStateIcon, SectionHead } from "./parts";
 import { errorText, linkedPrMetadataFor, linkedPullRequests, linkRoute, liveSubscribe, readErrorText, setWorkspace, workspace, type Target } from "./store";
@@ -236,7 +236,15 @@ export function PullRequestDetail(props: { target: Target; url: string; own: boo
   // Keyed by URL in the parent, so the review stays this pull request's.
   // eslint-disable-next-line solid/reactivity
   const desk = createReviewDesk(() => props.target, props.url, () => read());
-  const review: ReviewActions = { desk, post: (id) => { const d = detail(); if (d) void desk().post(id, d.headRefOid); } };
+  const review: ReviewActions = {
+    desk,
+    post: (id) => { const d = detail(); if (d) void desk().post(id, d.headRefOid); },
+    address: (picked) => {
+      const thread = detail()?.reviewThreads?.find((known) => known.id === picked.id);
+      const item = thread && threadFeedback(thread);
+      if (item) addToChat(fixPrompt(item), "Comment");
+    },
+  };
 
   /** The thread to open in the feedback, when its lines are not in the diff anymore. */
   const [reveal, setReveal] = createSignal<{ id: string } | null>(null);
@@ -357,6 +365,11 @@ export function PullRequestDetail(props: { target: Target; url: string; own: boo
     else drafts.delete(props.url);
   });
 
+  /** Where each inline comment's thread stands, by comment. */
+  const threadStates = createMemo(() => new Map((detail()?.reviewThreads ?? []).flatMap((thread) => {
+    const at = threadState({ resolved: desk().resolved(thread.id) ?? thread.isResolved, outdated: thread.isOutdated });
+    return thread.comments.map((c) => [c.id, at] as const);
+  })));
   const open = () => detail()?.state.toUpperCase() === "OPEN";
   const merged = () => detail()?.state.toUpperCase() === "MERGED";
   const activity = createMemo(() => {
@@ -542,7 +555,7 @@ export function PullRequestDetail(props: { target: Target; url: string; own: boo
               <Match when={tab() === "activity"}>
                 <div class="ws-pr-scroll">
                   <For each={activity()} fallback={<Empty icon="chat-round-line" title="No discussion yet" />}>
-                    {(c) => <CommentView comment={c} />}
+                    {(c) => <CommentView comment={c} state={threadStates().get(c.id)} />}
                   </For>
                 </div>
                 <form
@@ -761,7 +774,9 @@ function CheckRow(props: { check: ChangeRequestCheck }) {
 }
 
 function FeedbackSection(props: { detail: ChangeRequestDetail; review: ReviewActions; reveal: { id: string } | null; onAdd: (text: string, what: string, replaces?: string[]) => void }) {
-  const groups = createMemo(() => groupFeedback(props.detail));
+  // As text, so the desk changing while a reply is typed doesn't sort the rows again.
+  const resolved = createMemo(() => (props.detail.reviewThreads ?? []).filter((thread) => props.review.desk().resolved(thread.id) ?? thread.isResolved).map((thread) => thread.id).join(" "));
+  const groups = createMemo(() => { const ids = new Set(resolved().split(" ")); return groupFeedback(props.detail, (thread) => ids.has(thread.id)); });
   const [open, setOpen] = createSignal(true);
   const [showClosed, setShowClosed] = createSignal(false);
   createEffect(() => props.reveal, (reveal) => {
@@ -774,24 +789,24 @@ function FeedbackSection(props: { detail: ChangeRequestDetail; review: ReviewAct
       <section class="ws-pr-section" aria-label="Feedback">
         <SectionHead label="Feedback" count={groups().open.length} open={open()} onToggle={() => setOpen(!open())}>
           <Show when={groups().open.length}>
-            <Button size="sm" variant="ghost" icon="pr-add-to-chat" class="ws-fb-add-all" onClick={() => props.onAdd(fixAllPrompt(groups().open, props.detail), plural(groups().open.length, "comment"), groups().open.map(fixPrompt))}>Add all</Button>
+            <Button size="sm" variant="ghost" icon="pr-add-to-chat" class="ws-fb-add-all" onClick={() => props.onAdd(fixAllPrompt(groups().open, props.detail), plural(groups().open.length, "comment"), groups().open.map(fixPrompt))}>Add {groups().open.length} open to chat</Button>
           </Show>
         </SectionHead>
         <Show when={open()}>
           <Show when={groups().open.length}>
             <div class="ws-fb-list" role="list" aria-label="Open feedback">
-              <For each={groups().open}>{(item) => <FeedbackRow item={item} thread={props.detail.reviewThreads?.find((thread) => thread.id === item.id)} review={props.review} reveal={props.reveal} onAdd={(text) => props.onAdd(text, "Comment")} />}</For>
+              <For each={groups().open} keyed={(item) => item.id}>{(item) => <FeedbackRow item={item()} thread={props.detail.reviewThreads?.find((thread) => thread.id === item().id)} review={props.review} reveal={props.reveal} onAdd={(text) => props.onAdd(text, "Comment")} />}</For>
             </div>
           </Show>
           <Show when={groups().closed.length}>
             <button type="button" class="ws-pr-link ws-fb-closed-toggle" aria-expanded={showClosed() ? "true" : "false"} onClick={() => setShowClosed(!showClosed())}>
-              <Icon name="check" size={12} />
-              {groups().closed.length} resolved
+              <Icon name={groups().closed.some((item) => threadState(item) === "outdated") ? "clock-circle" : "check"} size={12} />
+              {closedSummary(groups().closed)}
               <Icon name={showClosed() ? "alt-arrow-down" : "alt-arrow-right"} size={12} />
             </button>
             <Show when={showClosed()}>
-              <div class="ws-fb-list" role="list" aria-label="Resolved feedback">
-                <For each={groups().closed}>{(item) => <FeedbackRow item={item} thread={props.detail.reviewThreads?.find((thread) => thread.id === item.id)} review={props.review} reveal={props.reveal} onAdd={(text) => props.onAdd(text, "Comment")} />}</For>
+              <div class="ws-fb-list" role="list" aria-label="Outdated and resolved feedback">
+                <For each={groups().closed} keyed={(item) => item.id}>{(item) => <FeedbackRow item={item()} thread={props.detail.reviewThreads?.find((thread) => thread.id === item().id)} review={props.review} reveal={props.reveal} onAdd={(text) => props.onAdd(text, "Comment")} />}</For>
               </div>
             </Show>
           </Show>
@@ -809,15 +824,15 @@ function FeedbackRow(props: { item: FeedbackItem; thread?: DiffThread; review: R
     setExpanded(true);
     requestAnimationFrame(() => row.scrollIntoView({ block: "center" }));
   });
-  const closed = () => props.item.resolved || props.item.outdated;
+  const closed = () => threadState(props.item) !== "open";
   const prompt = () => fixPrompt(props.item);
   const toggle = () => setExpanded(!expanded());
   return (
-    <article ref={row} class="ws-fb" role="listitem" data-closed={closed() ? "" : undefined} data-expanded={expanded() ? "" : undefined}>
+    <article ref={row} class="ws-fb" role="listitem" data-closed={closed() ? threadState(props.item) : undefined} data-expanded={expanded() ? "" : undefined}>
       <div class="ws-fb-row">
         <button type="button" class="ws-fb-toggle" aria-expanded={expanded() ? "true" : "false"} onClick={toggle}>
           <Show when={closed()} fallback={<Avatar login={props.item.author} />}>
-            <Icon name="check" size={14} class="ws-fb-check" label={props.item.resolved ? "Resolved" : "Outdated"} />
+            <Icon name={props.item.resolved ? "check" : "clock-circle"} size={14} class="ws-fb-check" label={props.item.resolved ? "Resolved" : "Outdated"} />
           </Show>
           <span class="ws-fb-main">
             <span class="ws-fb-line">
@@ -837,7 +852,8 @@ function FeedbackRow(props: { item: FeedbackItem; thread?: DiffThread; review: R
           </span>
         </button>
         <div class="ws-fb-actions">
-          <IconButton icon="pr-add-to-chat" label="Add to chat" size="sm" iconSize={14} onClick={() => props.onAdd(prompt())} />
+          <Show when={!props.item.resolved}><IconButton icon="pr-add-to-chat" label="Add to chat" size="sm" iconSize={14} onClick={() => props.onAdd(prompt())} /></Show>
+          <Show when={props.thread}>{(thread) => <ResolveButton compact thread={thread()} desk={props.review.desk} />}</Show>
           <Show when={props.item.url}>
             <IconButton icon="arrow-up-right" label="Open on GitHub" size="sm" iconSize={12} onClick={() => openExternal(props.item.url)} />
           </Show>
@@ -870,7 +886,7 @@ function FeedbackRow(props: { item: FeedbackItem; thread?: DiffThread; review: R
   );
 }
 
-function CommentView(props: { comment: ChangeRequestComment }) {
+function CommentView(props: { comment: ChangeRequestComment; state?: ThreadState }) {
   const review = () => {
     const s = props.comment.state.toUpperCase();
     return s === "APPROVED" ? "approved" : s === "CHANGES_REQUESTED" ? "requested changes" : s === "COMMENTED" && !props.comment.body.trim() ? "reviewed" : "";
@@ -883,6 +899,7 @@ function CommentView(props: { comment: ChangeRequestComment }) {
           <span class="ws-muted">{review()}</span>
         </Show>
         <span class="ws-faint">{timeAgo(props.comment.submittedAt || props.comment.createdAt)}</span>
+        <Show when={props.state && props.state !== "open"}><span class="ws-faint">· {props.state === "resolved" ? "Resolved" : "Outdated"}</span></Show>
         <div class="ws-grow" />
         <Show when={props.comment.url}>
           <IconButton icon="arrow-up-right" label="Open on GitHub" size="sm" iconSize={12} onClick={() => openExternal(props.comment.url)} />

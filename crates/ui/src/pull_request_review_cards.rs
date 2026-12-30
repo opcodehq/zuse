@@ -4,7 +4,7 @@
 use super::code::{StreamRow, line_numbers};
 use super::parts::{
     AVATAR_SIZE, RADIUS, draft_label, field_box, glyph_button, main_button, not_sent_yet,
-    small_button, speaker,
+    small_button, soft_button, speaker,
 };
 use super::placement::{self, Anchor, Card, Focus};
 use super::*;
@@ -286,7 +286,7 @@ impl PullRequestDetailPage {
         let thread = detail.review_threads.as_deref()?.get(ix)?;
         let resolved = self.is_resolved(thread, cx);
         let replying = self.desk.read(cx).reply_to(&thread.id).is_some();
-        let read = self.feedback_expanded.get(&reading(thread)) == Some(&true);
+        let read = self.feedback_expanded.get(&reading(&thread.id)) == Some(&true);
         if resolved && !read && !replying {
             return Some(self.resolved_thread(ix, thread, theme, cx));
         }
@@ -423,7 +423,8 @@ impl PullRequestDetailPage {
     }
 
     /// What can be done with a thread: the reply being written, or where to
-    /// start one, resolve and reopen. None when it's only for reading.
+    /// start one, hand it to the agent, resolve and reopen. None when it's
+    /// only for reading.
     pub(super) fn thread_actions(
         &self,
         ix: usize,
@@ -431,17 +432,30 @@ impl PullRequestDetailPage {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let desk = self.desk.read(cx);
-        let on_github = thread.comments.first().is_some_and(is_draft_on_github);
-        if on_github || thread.id.is_empty() || desk.review().is_none() {
+        if thread.comments.first().is_some_and(is_draft_on_github) {
             return None;
         }
-        if let Some(id) = desk.reply_to(&thread.id) {
+        let desk = self.desk.read(cx);
+        let answerable = desk.review().is_some() && !thread.id.is_empty();
+        if let Some(id) = desk.reply_to(&thread.id).filter(|_| answerable) {
             return Some(self.draft_card(&id, None, theme, cx));
         }
-        let can_reply = desk.can_comment() && thread.viewer_can_reply != Some(false);
+        let can_reply = answerable && desk.can_comment() && thread.viewer_can_reply != Some(false);
         let change = self.resolve_button(ix, thread, theme, cx);
-        if !can_reply && change.is_none() {
+        let address = (!self.is_resolved(thread, cx)).then(|| {
+            let id = thread.id.clone();
+            soft_button(
+                format!("pr-thread-address-{ix}"),
+                tr(cx, msg::review::address),
+                theme,
+            )
+            .debug_selector(move || format!("pr-thread-address-{ix}"))
+            .tip(tr(cx, msg::review::address_detail))
+            .on_click(cx.listener(move |page, _, window, cx| {
+                page.address_thread(ix, &id, window, cx);
+            }))
+        });
+        if !can_reply && change.is_none() && address.is_none() {
             return None;
         }
         let reply = thread.id.clone();
@@ -480,9 +494,28 @@ impl PullRequestDetailPage {
                 .items_center()
                 .gap(px(6.0))
                 .children(field)
+                .children(address)
                 .children(change)
                 .into_any_element(),
         )
+    }
+
+    /// Whether this account may resolve the thread, or reopen a resolved one.
+    pub(super) fn can_settle(&self, thread: &ChangeRequestReviewThread, cx: &App) -> bool {
+        let allowed = if self.is_resolved(thread, cx) {
+            thread.viewer_can_unresolve
+        } else {
+            thread.viewer_can_resolve
+        };
+        self.desk.read(cx).review().is_some() && allowed == Some(true)
+    }
+
+    /// Resolve or reopen a thread on GitHub. It folds as it would had it
+    /// always been so.
+    pub(super) fn settle(&mut self, id: String, resolved: bool, cx: &mut Context<Self>) {
+        self.feedback_expanded.remove(&reading(&id));
+        self.desk
+            .update(cx, |desk, cx| desk.resolve(id, resolved, cx));
     }
 
     /// Resolve or reopen, for who may.
@@ -493,31 +526,21 @@ impl PullRequestDetailPage {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
-        self.desk.read(cx).review()?;
-        let resolved = self.is_resolved(thread, cx);
-        let allowed = if resolved {
-            thread.viewer_can_unresolve
-        } else {
-            thread.viewer_can_resolve
-        };
-        if allowed != Some(true) {
+        if !self.can_settle(thread, cx) {
             return None;
         }
+        let resolved = self.is_resolved(thread, cx);
         let label = if resolved {
             tr(cx, msg::review::reopen)
         } else {
             tr(cx, msg::review::resolve)
         };
-        let (id, read) = (thread.id.clone(), reading(thread));
+        let id = thread.id.clone();
         Some(
-            small_button(format!("pr-thread-resolve-{ix}"), label, theme)
+            soft_button(format!("pr-thread-resolve-{ix}"), label, theme)
                 .debug_selector(move || format!("pr-thread-resolve-{ix}"))
-                .px(px(12.0))
                 .on_click(cx.listener(move |page, _, _, cx| {
-                    page.feedback_expanded.remove(&read);
-                    let id = id.clone();
-                    page.desk
-                        .update(cx, |desk, cx| desk.resolve(id, !resolved, cx));
+                    page.settle(id.clone(), !resolved, cx);
                 })),
         )
     }
@@ -822,8 +845,8 @@ impl PullRequestDetailPage {
 }
 
 /// Whether someone unfolded this resolved thread in the diff to read it.
-fn reading(thread: &ChangeRequestReviewThread) -> (String, bool) {
-    (format!("diff-{}", thread.id), true)
+fn reading(thread: &str) -> (String, bool) {
+    (format!("diff-{thread}"), true)
 }
 
 /// "Resolved", and while it is folded what it was about. A press folds it or
@@ -835,7 +858,7 @@ fn resolved_line(
     theme: &Theme,
     cx: &mut Context<PullRequestDetailPage>,
 ) -> impl IntoElement + use<> {
-    let (key, open) = (reading(thread), folded.is_none());
+    let (key, open) = (reading(&thread.id), folded.is_none());
     div()
         .id(SharedString::from(format!("pr-thread-resolved-{ix}")))
         .debug_selector(move || format!("pr-thread-resolved-{ix}"))

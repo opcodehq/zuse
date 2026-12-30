@@ -145,3 +145,38 @@ review-sent_count_plural =
     }
 
 review-write_another = 하나 더 작성
+
+review-address = 처리 맡기기
+
+review-address_detail = 에이전트가 처리하도록 이 댓글을 메시지에 추가합니다
+
+review-outdated = 이전 코드
+
+review-comment_on = { $place }에 대한 댓글
+
+review-comment_from = { $author }의 댓글
+
+review-open_plural =
+    { $count ->
+       *[other] 미해결 { $count }개
+    }
+
+review-open_comments_plural =
+    { $count ->
+       *[other] 미해결 댓글 { $count }개
+    }
+
+review-add_open_plural =
+    { $count ->
+       *[other] 미해결 { $count }개를 채팅에 추가
+    }
+
+review-outdated_plural =
+    { $count ->
+       *[other] 이전 코드 { $count }개
+    }
+
+review-resolved_plural =
+    { $count ->
+       *[other] 해결됨 { $count }개
+    }
