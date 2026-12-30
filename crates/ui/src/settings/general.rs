@@ -4,6 +4,10 @@ use crate::appearance::{self, AppearanceMode};
 use crate::localization::message as tr;
 use zuse_i18n::messages as msg;
 use zuse_viewport::privacy::SensitiveText;
+
+#[path = "spelling.rs"]
+mod spelling;
+
 impl ShortcutsPage {
     pub(super) fn general_header(&self, theme: &Theme, cx: &gpui::App) -> gpui::Div {
         widgets::section_title(
@@ -225,7 +229,8 @@ impl ShortcutsPage {
                             .items_center()
                             .child(prompt_suggestions_switch),
                     ),
-            ),
+            )
+            .children(self.spelling_rows(theme, cx)),
         );
         div()
             .flex()

@@ -342,7 +342,8 @@ export function Editor(props: EditorProps) {
         aria-controls={emojiRows().length ? `${listId}-emoji` : completion() ? listId : undefined}
         aria-activedescendant={emojiRows().length ? `${listId}-emoji-${emojiActive()}` : completion() && rowCount() ? `${listId}-${active()}` : undefined}
         disabled={props.disabled}
-        spellcheck
+        spellcheck={pref("spellCheck") ? "true" : "false"}
+        autocorrect={pref("autoCorrect") ? "on" : "off"}
         enterkeyhint={enterHint(pref("enterKey"), coarsePointer())}
         onPointerDown={notePointer}
         onInput={(event) => {

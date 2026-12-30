@@ -105,6 +105,7 @@ pub mod settings;
 pub mod shell;
 pub(crate) mod site_links;
 pub mod sound;
+mod spelling_dictionary;
 pub mod state;
 pub(crate) mod submit;
 pub(crate) mod surface_chrome;

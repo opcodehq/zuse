@@ -1987,3 +1987,48 @@ native-dictation_web_insecure = 浏览器仅在通过 HTTPS 或在该电脑本�
 
 # Context: Web: the transcription failed without a reason.
 native-dictation_web_failed = 听写未成功。你的消息没有变化。
+
+# Context: Settings switch: underline misspelled words in the message composer.
+native-spelling_check = 检查拼写
+
+# Context: Settings: what the spelling switch does on desktop.
+native-spelling_check_detail = 为消息中拼写错误的英文单词加下划线。右键点击可查看建议。代码、路径和命令不受影响。
+
+# Context: Settings switch: fix typos while typing.
+native-spelling_auto_correct = 自动更正
+
+# Context: Settings: what the auto-correct switch does on desktop.
+native-spelling_auto_correct_detail = 输入完一个单词后，修正常见的英文拼写错误。撤销可恢复你输入的内容。
+
+# Context: Settings: the person's own dictionary.
+native-spelling_words = 你添加的单词
+
+# Context: Settings: what being in the person's own dictionary means.
+native-spelling_words_detail = 不会加下划线，也不会更正。
+
+# Context: Right-click menu of a misspelled word: accept it from now on.
+native-spelling_add_word = 添加到词典
+
+# Context: Right-click menu of a misspelled word nothing is close to.
+native-spelling_no_suggestions = 没有建议
+
+# Context: Web settings: the browser itself checks the spelling.
+native-spelling_check_web_detail = 让浏览器为消息中拼写错误的单词加下划线。
+
+# Context: Web settings: the browser or touch keyboard itself corrects.
+native-spelling_auto_correct_web_detail = 让浏览器或键盘修正消息中的输入错误。
+
+# Context: Settings, before the dictionary is downloaded: what spelling does and that it needs a download, offered by the button beside it.
+native-spelling_install_detail = 为消息中拼写错误的英文单词加下划线并修正输入错误。需要下载词典。消息只在这台电脑上检查。
+
+# Context: Settings: the spelling dictionary is being downloaded.
+native-spelling_downloading = 正在下载词典…
+
+# Context: Settings: saving the downloaded spelling dictionary failed.
+native-spelling_download_failed = 无法保存词典，请重试。
+
+# Context: Settings: the downloaded dictionary, with a button to remove it.
+native-spelling_dictionary = 英语词典
+
+# Context: Settings: the space the dictionary takes, such as 1 MB, and where checking happens.
+native-spelling_dictionary_detail = 占用 { $size }。消息只在这台电脑上检查。

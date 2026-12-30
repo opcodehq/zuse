@@ -1987,3 +1987,48 @@ native-dictation_web_insecure = 瀏覽器僅在透過 HTTPS 或在該電腦本�
 
 # Context: Web: the transcription failed without a reason.
 native-dictation_web_failed = 聽寫未成功。你的訊息沒有變更。
+
+# Context: Settings switch: underline misspelled words in the message composer.
+native-spelling_check = 檢查拼字
+
+# Context: Settings: what the spelling switch does on desktop.
+native-spelling_check_detail = 為訊息中拼錯的英文單字加上底線。按右鍵可查看建議。程式碼、路徑和命令不受影響。
+
+# Context: Settings switch: fix typos while typing.
+native-spelling_auto_correct = 自動校正
+
+# Context: Settings: what the auto-correct switch does on desktop.
+native-spelling_auto_correct_detail = 輸入完一個單字後，修正常見的英文錯字。復原可還原您輸入的內容。
+
+# Context: Settings: the person's own dictionary.
+native-spelling_words = 您新增的單字
+
+# Context: Settings: what being in the person's own dictionary means.
+native-spelling_words_detail = 不會加上底線，也不會校正。
+
+# Context: Right-click menu of a misspelled word: accept it from now on.
+native-spelling_add_word = 加入字典
+
+# Context: Right-click menu of a misspelled word nothing is close to.
+native-spelling_no_suggestions = 沒有建議
+
+# Context: Web settings: the browser itself checks the spelling.
+native-spelling_check_web_detail = 讓瀏覽器為訊息中拼錯的單字加上底線。
+
+# Context: Web settings: the browser or touch keyboard itself corrects.
+native-spelling_auto_correct_web_detail = 讓瀏覽器或鍵盤修正訊息中的輸入錯誤。
+
+# Context: Settings, before the dictionary is downloaded: what spelling does and that it needs a download, offered by the button beside it.
+native-spelling_install_detail = 為訊息中拼錯的英文單字加上底線並修正輸入錯誤。需要下載字典。訊息只在這台電腦上檢查。
+
+# Context: Settings: the spelling dictionary is being downloaded.
+native-spelling_downloading = 正在下載字典…
+
+# Context: Settings: saving the downloaded spelling dictionary failed.
+native-spelling_download_failed = 無法儲存字典，請重試。
+
+# Context: Settings: the downloaded dictionary, with a button to remove it.
+native-spelling_dictionary = 英文字典
+
+# Context: Settings: the space the dictionary takes, such as 1 MB, and where checking happens.
+native-spelling_dictionary_detail = 佔用 { $size }。訊息只在這台電腦上檢查。

@@ -77,7 +77,8 @@ fn changes(before: &UiSettings, after: &UiSettings) -> Vec<Event> {
         compact_model_picker,
         runner_game_enabled,
         skills_in_slash_menu,
-        skill_completion_by_harness
+        skill_completion_by_harness,
+        spelling
     );
     changed!(
         Notifications,
