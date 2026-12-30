@@ -15,8 +15,8 @@ use super::{
 use crate::{icons, theme::Theme};
 use contents::ContentsMenu;
 use gpui::{
-    AnyElement, App, Context, Entity, FocusHandle, KeyDownEvent, MouseButton, Render, SharedString,
-    Task, Window, div, prelude::*, px,
+    AnyElement, App, Context, Entity, FocusHandle, KeyDownEvent, Render, SharedString, Task,
+    Window, div, prelude::*, px,
 };
 use std::{rc::Rc, sync::Arc};
 use zuse_document_reader::{Document, Error, Format, Section, Sheet, TextDocument, Workbook};
@@ -388,6 +388,8 @@ impl Render for DocumentPreview {
         };
         div()
             .id("document-preview")
+            // A click gives this the keyboard, except in the text: that takes
+            // it to copy what is selected, and passes the keys here on.
             .track_focus(&self.focus)
             .size_full()
             .min_w_0()
@@ -395,10 +397,6 @@ impl Render for DocumentPreview {
             .flex()
             .flex_col()
             .font_family(theme.font_sans.clone())
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|view, _, window, cx| view.focus.focus(window, cx)),
-            )
             .on_key_down(cx.listener(Self::on_key_down))
             .child(
                 div()
