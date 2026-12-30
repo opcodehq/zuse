@@ -15441,7 +15441,7 @@ dependencies = [
 
 [[package]]
 name = "zuse-mcp-apps"
-version = "0.30.2"
+version = "0.31.0"
 dependencies = [
  "base64 0.22.1",
  "serde",
@@ -15693,7 +15693,7 @@ dependencies = [
 
 [[package]]
 name = "zuse-sensitive"
-version = "0.30.2"
+version = "0.31.0"
 
 [[package]]
 name = "zuse-serve"
@@ -15748,7 +15748,7 @@ dependencies = [
 
 [[package]]
 name = "zuse-speech"
-version = "0.30.2"
+version = "0.31.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -15769,7 +15769,7 @@ dependencies = [
 
 [[package]]
 name = "zuse-spelling"
-version = "0.30.2"
+version = "0.31.0"
 dependencies = [
  "reqwest 0.12.28",
  "sha2 0.10.9",
@@ -15850,7 +15850,7 @@ dependencies = [
 
 [[package]]
 name = "zuse-telemetry"
-version = "0.30.2"
+version = "0.31.0"
 dependencies = [
  "async-trait",
  "opentelemetry",
@@ -16223,7 +16223,7 @@ dependencies = [
 
 [[package]]
 name = "zuse-web-sensitive"
-version = "0.30.2"
+version = "0.31.0"
 dependencies = [
  "wasm-bindgen",
  "zuse-sensitive",
@@ -16231,7 +16231,7 @@ dependencies = [
 
 [[package]]
 name = "zuse-wrapped"
-version = "0.30.2"
+version = "0.31.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
