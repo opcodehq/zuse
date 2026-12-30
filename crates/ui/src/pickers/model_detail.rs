@@ -23,6 +23,8 @@ pub(super) struct Detail {
     /// slider and the fast-mode switch own.
     pub options: Vec<SettingGroup>,
     pub favorite: bool,
+    /// Your account and credits both run it.
+    pub pay: Option<own_copy::PayWith>,
 }
 
 /// A model's long-context option as one switch ("1M context").
@@ -101,6 +103,63 @@ fn card_note(row: &ModelRowData) -> Option<SharedString> {
         .filter(|d| !d.is_empty())
         .map(|d| SharedString::from(d.to_owned()))
         .or_else(|| row.ambiguous.then(|| row.model.id.clone().into()))
+}
+
+/// A setting's label, with its control to the right.
+fn setting_row(label: &'static str, theme: &Theme) -> gpui::Div {
+    div()
+        .h(px(ROW))
+        .flex()
+        .items_center()
+        .justify_between()
+        .text_size(crate::typography::text_xs())
+        .child(div().text_color(theme.text_muted).child(label))
+}
+
+/// The track of a setting with two choices side by side.
+fn segments(id: &'static str, label: &'static str, theme: &Theme) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .role(gpui::Role::RadioGroup)
+        .aria_label(label)
+        .flex_none()
+        .p(px(2.))
+        .rounded(px(8.))
+        .bg(theme.muted_fill().opacity(0.45))
+        .flex()
+        .gap(px(2.))
+        .text_size(crate::typography::text_xs())
+        .font_weight(gpui::FontWeight::MEDIUM)
+}
+
+fn segment_choice(
+    id: &'static str,
+    text: String,
+    on: bool,
+    theme: &Theme,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .debug_selector(move || id.into())
+        .role(gpui::Role::RadioButton)
+        .aria_label(SharedString::from(text.clone()))
+        .aria_selected(on)
+        .tab_index(0)
+        .h(px(22.))
+        .min_w(px(40.))
+        .px(px(8.))
+        .rounded(px(6.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .text_color(if on {
+            theme.text_strong
+        } else {
+            theme.text_muted
+        })
+        .when(on, |el| model_selected(el, theme))
+        .child(text)
 }
 
 impl Pickers {
@@ -209,7 +268,9 @@ impl Pickers {
     pub(super) fn model_detail(&self, cx: &App) -> Option<Detail> {
         let row = self.detail_row(cx)?;
         let selected = self.row_is_selected(&row, cx);
-        let configurable = self.model_configuration_available(cx);
+        let pay = self.pay_with(&row, cx);
+        let configurable = self.model_configuration_available(cx)
+            && !pay.as_ref().is_some_and(own_copy::PayWith::in_new_chat);
         let (effort, options) = if !configurable {
             (None, serde_json::Map::new())
         } else if selected {
@@ -258,7 +319,8 @@ impl Pickers {
             Vec::new()
         };
         Some(Detail {
-            favorite: self.defaults.is_favorite(row.harness, &row.model.id),
+            favorite: self.is_starred(&row),
+            pay,
             effort,
             fast,
             long_context: long,
@@ -268,7 +330,13 @@ impl Pickers {
     }
 
     /// Keep the highlight on the same account and model after the list re-sorts.
-    fn follow_row(&mut self, harness: HarnessId, model: &str, account_id: Option<&str>, cx: &App) {
+    pub(super) fn follow_row(
+        &mut self,
+        harness: HarnessId,
+        model: &str,
+        account_id: Option<&str>,
+        cx: &App,
+    ) {
         if let Some(ix) = self.model_rows(cx).iter().position(|row| {
             row.harness == harness
                 && row.model.id == model
@@ -404,7 +472,7 @@ impl Pickers {
             .filter(|row| row.harness == harness && row.model.id == model)
             .and_then(|row| row.account_id.clone());
         self.reload_defaults();
-        self.defaults.toggle_favorite(harness, model);
+        self.toggle_star(harness, model);
         self.persist_defaults();
         self.catalog_rev += 1;
         self.follow_row(harness, model, account_id.as_deref(), cx);
@@ -505,7 +573,15 @@ impl Pickers {
             .flex()
             .flex_col()
             .gap(px(6.));
-        if billed {
+        if let Some(pay) = &detail.pay {
+            body = body.child(self.pay_with_row(pay, &theme, cx));
+        }
+        if billed
+            && !detail
+                .pay
+                .as_ref()
+                .is_some_and(own_copy::PayWith::in_new_chat)
+        {
             let line = |name: &'static str, value: SharedString| {
                 div()
                     .flex()
@@ -525,7 +601,9 @@ impl Pickers {
             if let Some(price) = detail.row.model.description.clone() {
                 body = body.child(line("Price", price.into()));
             }
-            body = body.child(line("Billing", "Zuse cloud credits".into()));
+            if detail.pay.is_none() {
+                body = body.child(line("Billing", "Zuse cloud credits".into()));
+            }
         }
         let selected_automation_row = self.is_automation() && self.row_is_selected(&detail.row, cx);
         let reset_reasoning =
@@ -628,27 +706,8 @@ impl Pickers {
                 |id: &'static str, text: String, value: String, default: bool, on: bool| {
                     let model = model_id.clone();
                     let option = long.option.clone();
-                    div()
-                        .id(id)
-                        .role(gpui::Role::RadioButton)
-                        .aria_label(SharedString::from(text.clone()))
-                        .aria_selected(on)
-                        .tab_index(0)
-                        .h(px(22.))
-                        .min_w(px(40.))
-                        .px(px(8.))
-                        .rounded(px(6.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .text_color(if on {
-                            theme.text_strong
-                        } else {
-                            theme.text_muted
-                        })
-                        .when(on, |el| model_selected(el, &theme))
-                        .on_click(cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
+                    segment_choice(id, text, on, &theme).on_click(cx.listener(
+                        move |this, _: &gpui::ClickEvent, _, cx| {
                             cx.stop_propagation();
                             if !on {
                                 this.set_detail_option(
@@ -660,22 +719,11 @@ impl Pickers {
                                     cx,
                                 );
                             }
-                        }))
-                        .child(text)
+                        },
+                    ))
                 };
-            div()
-                .id("model-detail-context")
-                .role(gpui::Role::RadioGroup)
-                .aria_label("Context window")
+            segments("model-detail-context", "Context window", &theme)
                 .tip("Context window")
-                .flex_none()
-                .p(px(2.))
-                .rounded(px(8.))
-                .bg(theme.muted_fill().opacity(0.45))
-                .flex()
-                .gap(px(2.))
-                .text_size(crate::typography::text_xs())
-                .font_weight(gpui::FontWeight::MEDIUM)
                 .child(segment(
                     "model-detail-context-off",
                     long.off_label.clone(),
@@ -692,16 +740,7 @@ impl Pickers {
                 ))
         });
         if let Some(context) = context {
-            body = body.child(
-                div()
-                    .h(px(ROW))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .text_size(crate::typography::text_xs())
-                    .child(div().text_color(theme.text_muted).child("Context"))
-                    .child(context),
-            );
+            body = body.child(setting_row("Context", &theme).child(context));
         }
         for (gx, group) in detail.options.iter().enumerate() {
             body = body.child(self.detail_option(gx, group, harness, &model_id, &theme, cx));
@@ -781,6 +820,7 @@ impl Pickers {
                         || detail.fast.is_some()
                         || detail.long_context.is_some()
                         || !detail.options.is_empty()
+                        || detail.pay.is_some()
                         || billed,
                     |el| el.child(divider()).child(body),
                 )
@@ -798,6 +838,56 @@ impl Pickers {
                     .inset_0(),
                 )
                 .into_any_element(),
+        )
+    }
+
+    /// Which of the two copies runs: the account's or the credits one.
+    fn pay_with_row(
+        &self,
+        pay: &own_copy::PayWith,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let (own, credits, on_credits) = (pay.own.clone(), pay.credits.clone(), pay.on_credits);
+        let switch = segments("model-detail-pay-with", "Pay with", theme)
+            .child(
+                segment_choice(
+                    "model-detail-pay-account",
+                    pay.account().to_owned(),
+                    !on_credits,
+                    theme,
+                )
+                .on_click(cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    if on_credits {
+                        this.pay_with_account(&own, cx);
+                    }
+                })),
+            )
+            .child(
+                segment_choice(
+                    "model-detail-pay-credits",
+                    "Credits".to_owned(),
+                    on_credits,
+                    theme,
+                )
+                .on_click(cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    if !on_credits {
+                        this.pay_with_credits(&credits, cx);
+                    }
+                })),
+            );
+        let row = setting_row("Pay with", theme).child(switch);
+        if !pay.in_new_chat() {
+            return row;
+        }
+        div().flex().flex_col().child(row).child(
+            div()
+                .pb(px(6.))
+                .text_size(crate::typography::text_xs())
+                .text_color(theme.text_muted)
+                .child("Opens in a new chat"),
         )
     }
 
