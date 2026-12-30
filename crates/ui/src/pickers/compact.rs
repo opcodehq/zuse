@@ -101,7 +101,7 @@ impl Pickers {
     ) -> AnyElement {
         let theme = Theme::of(cx).for_popup();
         let selected = self.row_is_selected(row, cx);
-        let favorite = self.defaults.is_favorite(row.harness, &row.model.id);
+        let favorite = self.is_starred(row);
         let (icon, tint) = super::ModelGroup::of(row.harness, &row.model).icon();
         let harness = row.harness;
         let model = row.model.id.clone();
@@ -490,8 +490,8 @@ impl Pickers {
         let rows = self.model_rows(cx);
         let mut groups: Vec<(Option<super::ModelGroup>, usize)> = Vec::new();
         for (ix, row) in rows.iter().enumerate() {
-            let group = (!self.defaults.is_favorite(row.harness, &row.model.id))
-                .then(|| super::ModelGroup::of(row.harness, &row.model));
+            let group =
+                (!self.is_starred(row)).then(|| super::ModelGroup::of(row.harness, &row.model));
             if groups.last().is_none_or(|(last, _)| *last != group) {
                 groups.push((group, ix));
             }

@@ -1,7 +1,8 @@
-//! A model your own account runs and credits sell too. Your account's copy is
-//! offered before any credits are spent, and in a new chat when this one's
-//! computer cannot switch to it (2026-12-30: a customer with Claude connected
-//! spent credits on a Claude model their own account runs).
+//! A model your own account runs and credits sell too. The menu lists it once,
+//! on your account; the card's "Pay with" switches it to credits. When this
+//! chat's computer cannot run your account's copy, the row opens a new chat on
+//! it (2026-12-30: a customer with Claude connected spent credits on a Claude
+//! model their own account runs).
 use super::*;
 use zuse_protocol::cloud_launch::{Billing, OfferPayer, Offers};
 use zuse_protocol::model_names::same_model;
@@ -18,24 +19,40 @@ pub(crate) struct NewChatOnAccount {
 impl gpui::EventEmitter<NewChatOnAccount> for Pickers {}
 
 /// Where the account's own copy of a credits model runs.
-#[derive(Debug)]
-enum OwnCopy {
+#[derive(Clone, Debug)]
+pub(super) enum OwnCopy {
     Here(ModelRowData),
     NewChat(NewChatOnAccount),
 }
 
-/// A credits model was picked that the member's own account also runs: the
-/// menu asks which one to use before anything is spent.
-#[derive(Debug)]
-pub(super) struct CreditCheck {
-    credits: ModelRowData,
-    own: OwnCopy,
+/// The card's "Pay with" switch.
+pub(super) struct PayWith {
+    pub own: OwnCopy,
+    pub credits: ModelRowData,
+    pub on_credits: bool,
 }
 
-#[derive(Clone, Copy, PartialEq)]
-pub(super) enum CreditAnswer {
-    Account,
-    Credits,
+impl PayWith {
+    /// What people call the account that runs the model.
+    pub fn account(&self) -> &'static str {
+        let (harness, model) = match &self.own {
+            OwnCopy::Here(row) => (row.harness, row.model.id.as_str()),
+            OwnCopy::NewChat(chat) => (chat.harness, chat.model.as_str()),
+        };
+        match Billing::of(harness, model).and_then(Billing::agent) {
+            Some(HarnessId::ClaudeCode | HarnessId::ClaudeProxy) => "Claude",
+            Some(HarnessId::Codex) => "ChatGPT",
+            Some(HarnessId::Grok) => "Grok",
+            Some(HarnessId::Antigravity) => "Google",
+            _ => "My account",
+        }
+    }
+
+    /// The account's copy, which only a new chat can run, is what the card
+    /// describes: this chat has nothing to set for it.
+    pub fn in_new_chat(&self) -> bool {
+        !self.on_credits && matches!(self.own, OwnCopy::NewChat(_))
+    }
 }
 
 /// Whether running `model` spends credits: a credit model the plan does not
@@ -44,50 +61,15 @@ pub(super) fn spends_credits(model: &Model) -> bool {
     is_billed_by_zuse(&model.id) && !model.unlimited
 }
 
-/// What people call the account that runs `harness`'s models.
-fn account_name(harness: HarnessId, model: &str) -> &'static str {
-    match Billing::of(harness, model).and_then(Billing::agent) {
-        Some(HarnessId::ClaudeCode | HarnessId::ClaudeProxy) => "Claude ",
-        Some(HarnessId::Codex) => "ChatGPT ",
-        Some(HarnessId::Grok) => "Grok ",
-        Some(HarnessId::Antigravity) => "Google ",
-        _ => "",
-    }
-}
-
-impl CreditCheck {
-    fn question(&self) -> String {
-        let (harness, model) = match &self.own {
-            OwnCopy::Here(row) => (row.harness, row.model.id.as_str()),
-            OwnCopy::NewChat(chat) => (chat.harness, chat.model.as_str()),
-        };
-        let account = account_name(harness, model);
-        let name = &self.credits.model.label;
-        match &self.own {
-            OwnCopy::Here(_) => format!("Your {account}account has {name} too."),
-            OwnCopy::NewChat(_) => {
-                format!("Your {account}account has {name} too, in a new chat.")
-            }
-        }
-    }
-    fn account_label(&self) -> &'static str {
-        match self.own {
-            OwnCopy::Here(_) => "Use my account",
-            OwnCopy::NewChat(_) => "New chat",
-        }
-    }
+/// One model, paid for by an account and by credits.
+fn pays_two_ways(a: &str, b: &str) -> bool {
+    is_billed_by_zuse(a) != is_billed_by_zuse(b) && same_model(a, b)
 }
 
 impl Pickers {
-    /// The account's own copy of `credits`, when picking it would start
-    /// spending credits on a model the member already has.
-    fn own_copy(&self, credits: &ModelRowData, cx: &App) -> Option<OwnCopy> {
-        if !spends_credits(&credits.model)
-            || self.selection(cx).model_id == Some(credits.model.id.as_str())
-            || !self.cloud_models_active(cx)
-            // An older server lists agents nobody connected.
-            || !self.cloud_offers_published()
-        {
+    /// The account's own copy of a credits model.
+    pub(super) fn own_copy(&self, credits: &ModelRowData, cx: &App) -> Option<OwnCopy> {
+        if !spends_credits(&credits.model) || !self.lists_models_once(cx) {
             return None;
         }
         let mut providers = self.rail_descriptors(cx);
@@ -135,60 +117,141 @@ impl Pickers {
         })
     }
 
-    /// Ask before `row` spends credits the member's own account would save.
-    /// Whether it asked; the row is not picked then.
-    pub(super) fn asks_before_credits(
-        &mut self,
-        row: &ModelRowData,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        self.credit_check = self.own_copy(row, cx).map(|own| CreditCheck {
-            credits: row.clone(),
-            own,
-        });
-        if self.credit_check.is_some() {
-            cx.notify();
-        }
-        self.credit_check.is_some()
+    /// Settings menus have no card to switch in, and an older server lists
+    /// agents nobody connected.
+    fn lists_models_once(&self, cx: &App) -> bool {
+        self.cloud_models_active(cx) && self.cloud_offers_published() && !self.is_settings_model()
     }
 
-    pub(super) fn answer_credit_check(&mut self, answer: CreditAnswer, cx: &mut Context<Self>) {
-        let Some(check) = self.credit_check.take() else {
-            return;
-        };
-        let row = match (answer, check.own) {
-            (CreditAnswer::Credits, _) => check.credits,
-            (CreditAnswer::Account, OwnCopy::Here(row)) => row,
-            (CreditAnswer::Account, OwnCopy::NewChat(chat)) => {
-                self.close(cx);
-                cx.emit(chat);
-                return;
+    /// The credits copy of a model the member's own account runs here.
+    fn credits_copy(&self, own: &ModelRowData, cx: &App) -> Option<ModelRowData> {
+        if is_billed_by_zuse(&own.model.id) || !self.lists_models_once(cx) {
+            return None;
+        }
+        let zuse = self
+            .rail_descriptors(cx)
+            .into_iter()
+            .find(|provider| provider.id == HarnessId::Zuse)?;
+        let models = self.catalog(cx).models.get(&HarnessId::Zuse)?.ready()?;
+        let model = models
+            .iter()
+            .find(|m| spends_credits(m) && same_model(&m.id, &own.model.id))?;
+        Some(ModelRowData {
+            account_id: None,
+            harness: HarnessId::Zuse,
+            harness_name: zuse.name.into(),
+            model: model.clone(),
+            selected_only: false,
+            ambiguous: false,
+        })
+    }
+
+    /// `rows` with each model once: the account's copy, or the credits copy in
+    /// its place while the chat runs on that one. What only credits pay for
+    /// comes last.
+    pub(super) fn list_once(&self, rows: Vec<ModelRowData>, cx: &App) -> Vec<ModelRowData> {
+        let (own, credits): (Vec<_>, Vec<_>) = rows
+            .into_iter()
+            .partition(|row| !spends_credits(&row.model));
+        let (mut listed, mut paid) = (own, vec![]);
+        for row in credits {
+            match self.own_copy(&row, cx) {
+                Some(OwnCopy::Here(own)) => listed.push(own),
+                Some(OwnCopy::NewChat(_)) => listed.push(row),
+                None => paid.push(row),
             }
-        };
-        if self.take_model_row(&row, cx) {
-            self.close(cx);
+        }
+        listed.append(&mut paid);
+        let mut seen = std::collections::HashSet::new();
+        listed.retain(|row| seen.insert((row.harness, row.model.id.clone())));
+        let selection = self.selection(cx);
+        if let Some(id) = selection.model_id.filter(|id| is_billed_by_zuse(id))
+            && let Some(own) = listed
+                .iter_mut()
+                .find(|row| pays_two_ways(&row.model.id, id))
+            && let Some(credits) = self.credits_copy(own, cx)
+            && credits.model.id == id
+        {
+            *own = credits;
+        }
+        listed
+    }
+
+    /// The new chat a click on `row` opens, when this chat cannot run it on
+    /// the account and does not already pay for it with credits.
+    pub(super) fn opens_new_chat(&self, row: &ModelRowData, cx: &App) -> Option<NewChatOnAccount> {
+        match self.own_copy(row, cx)? {
+            OwnCopy::NewChat(chat) if !self.row_is_selected(row, cx) => Some(chat),
+            _ => None,
+        }
+    }
+
+    pub(super) fn pay_with(&self, row: &ModelRowData, cx: &App) -> Option<PayWith> {
+        if let Some(own) = self.own_copy(row, cx) {
+            let on_credits = matches!(own, OwnCopy::Here(_)) || self.row_is_selected(row, cx);
+            return Some(PayWith {
+                own,
+                credits: row.clone(),
+                on_credits,
+            });
+        }
+        self.credits_copy(row, cx).map(|credits| PayWith {
+            own: OwnCopy::Here(row.clone()),
+            credits,
+            on_credits: false,
+        })
+    }
+
+    pub(super) fn pay_with_credits(&mut self, credits: &ModelRowData, cx: &mut Context<Self>) {
+        self.switch_copy(credits, cx);
+    }
+
+    pub(super) fn pay_with_account(&mut self, own: &OwnCopy, cx: &mut Context<Self>) {
+        match own {
+            OwnCopy::Here(row) => self.switch_copy(row, cx),
+            OwnCopy::NewChat(chat) => self.open_new_chat(chat.clone(), cx),
+        }
+    }
+
+    pub(super) fn open_new_chat(&mut self, chat: NewChatOnAccount, cx: &mut Context<Self>) {
+        self.close(cx);
+        cx.emit(chat);
+    }
+
+    /// Run the other copy of the card's model. The menu stays open, as for
+    /// every setting in the card.
+    fn switch_copy(&mut self, row: &ModelRowData, cx: &mut Context<Self>) {
+        if self.take_model_row(row, cx) {
+            self.follow_row(row.harness, &row.model.id, row.account_id.as_deref(), cx);
         }
         cx.notify();
     }
 
-    /// The question's keys: Enter uses the account, Escape goes back to the
-    /// list. Any other key goes on to the menu. Whether the key was taken.
-    pub(super) fn credit_check_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
-        if self.credit_check.is_none() {
-            return false;
+    /// A star belongs to the model, whichever way it is paid.
+    pub(super) fn is_starred(&self, row: &ModelRowData) -> bool {
+        self.defaults.favorites.iter().any(|star| {
+            (star.harness == row.harness && star.model == row.model.id)
+                || pays_two_ways(&star.model, &row.model.id)
+        })
+    }
+
+    pub(super) fn toggle_star(&mut self, harness: HarnessId, model: &str) {
+        let stars: Vec<_> = self
+            .defaults
+            .favorites
+            .iter()
+            .filter(|star| {
+                (star.harness == harness && star.model == model)
+                    || pays_two_ways(&star.model, model)
+            })
+            .map(|star| (star.harness, star.model.clone()))
+            .collect();
+        if stars.is_empty() {
+            self.defaults.toggle_favorite(harness, model);
         }
-        match key {
-            "enter" => self.answer_credit_check(CreditAnswer::Account, cx),
-            "escape" => self.credit_check = None,
-            "tab" => return false,
-            _ => {
-                self.credit_check = None;
-                cx.notify();
-                return false;
-            }
+        for (harness, model) in stars {
+            self.defaults.toggle_favorite(harness, &model);
         }
-        cx.notify();
-        true
     }
 
     /// A new chat's canvas starts on the account's model it was opened for.
@@ -203,64 +266,6 @@ impl Pickers {
             .unwrap_or(chat.harness);
         self.select_account(agent, chat.connection.clone(), cx);
         self.pick_model(chat.model.clone(), cx);
-    }
-
-    /// The question, pinned under the model list.
-    pub(super) fn render_credit_check(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let check = self.credit_check.as_ref()?;
-        let theme = Theme::of(cx).for_popup();
-        let button = |el: gpui::Div, id: &'static str, label: &'static str, answer| {
-            el.id(id)
-                .debug_selector(move || id.into())
-                .role(gpui::Role::Button)
-                .aria_label(label)
-                .tab_index(0)
-                .on_click(cx.listener(move |this, _, _, cx| this.answer_credit_check(answer, cx)))
-                .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
-                    if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                        cx.stop_propagation();
-                        this.answer_credit_check(answer, cx);
-                    }
-                }))
-        };
-        Some(
-            div()
-                .id("credit-check")
-                .debug_selector(|| "credit-check".into())
-                .flex_none()
-                .px(px(12.))
-                .py(px(10.))
-                .border_t_1()
-                .border_color(theme.border)
-                .flex()
-                .flex_col()
-                .gap(px(8.))
-                .child(
-                    div()
-                        .text_size(crate::typography::text_sm())
-                        .text_color(theme.text)
-                        .child(SharedString::from(check.question())),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .justify_end()
-                        .gap(px(6.))
-                        .child(button(
-                            popover::btn_ghost(&theme, "Use credits", "credit-check-credits"),
-                            "credit-check-credits",
-                            "Use credits",
-                            CreditAnswer::Credits,
-                        ))
-                        .child(button(
-                            popover::btn_primary(&theme, check.account_label()),
-                            "credit-check-account",
-                            check.account_label(),
-                            CreditAnswer::Account,
-                        )),
-                )
-                .into_any_element(),
-        )
     }
 }
 
@@ -294,12 +299,11 @@ impl Pickers {
         cx.notify();
     }
 
-    /// Fixture: click the row of `model`.
-    pub fn fixture_click_model(&mut self, model: &str, cx: &mut Context<Self>) {
-        let rows = self.model_rows(cx);
-        if let Some(index) = rows.iter().position(|row| row.model.id == model) {
-            self.active = index;
-            self.activate_model_index(index, cx);
+    /// Fixture: run the card's model on credits.
+    pub fn fixture_pay_with_credits(&mut self, model: &str, cx: &mut Context<Self>) {
+        self.fixture_highlight_model(model, cx);
+        if let Some(pay) = self.detail_row(cx).and_then(|row| self.pay_with(&row, cx)) {
+            self.pay_with_credits(&pay.credits, cx);
         }
     }
 }
@@ -411,89 +415,93 @@ mod tests {
         picker.activate_model_index(index, cx);
     }
 
+    fn ids(picker: &Pickers, cx: &App) -> Vec<String> {
+        picker
+            .model_rows(cx)
+            .iter()
+            .map(|row| row.model.id.clone())
+            .collect()
+    }
+    fn card(picker: &mut Pickers, model: &str, cx: &mut Context<Pickers>) -> Option<PayWith> {
+        let index = ids(picker, cx).iter().position(|id| id == model).unwrap();
+        picker.active = index;
+        picker.model_detail(cx).unwrap().pay
+    }
+
     /// Prod 2026-12-30: the credits copy was listed first, under the agent the
     /// chat ran on, though the member's own account had the same model.
     #[gpui::test]
-    fn your_own_accounts_come_before_credits(cx: &mut gpui::TestAppContext) {
+    fn a_model_is_listed_once_on_your_own_account(cx: &mut gpui::TestAppContext) {
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let _entered = runtime.enter();
         let picker = chat(vec![chatgpt(), claude(), credits()], vec![], cx);
         picker.update(cx, |picker, cx| {
-            let ids: Vec<_> = picker
-                .model_rows(cx)
-                .iter()
-                .map(|row| row.model.id.clone())
-                .collect();
             assert_eq!(
-                ids,
-                [
-                    "chatgpt/gpt-6-luna",
-                    "claude-sonnet-5-6",
-                    CREDITS,
-                    "managed/kimi-k3"
-                ]
+                ids(picker, cx),
+                ["chatgpt/gpt-6-luna", "claude-sonnet-5-6", "managed/kimi-k3"]
             );
-        });
-    }
-
-    #[gpui::test]
-    fn credits_are_asked_about_when_your_account_has_the_model(cx: &mut gpui::TestAppContext) {
-        let runtime = tokio::runtime::Runtime::new().unwrap();
-        let _entered = runtime.enter();
-        let picker = chat(vec![chatgpt(), claude(), credits()], vec![], cx);
-        picker.update(cx, |picker, cx| {
-            let model = |picker: &Pickers, cx: &App| {
-                let selection = picker.selection(cx);
-                (selection.harness, selection.model_id.map(str::to_owned))
-            };
-            let before = model(picker, cx);
-            pick(picker, CREDITS, cx);
-            // Nothing is picked until the question is answered.
-            assert_eq!(model(picker, cx), before);
-            assert!(picker.is_open());
-            assert_eq!(
-                picker.credit_check.as_ref().unwrap().question(),
-                "Your Claude account has Claude Sonnet 5.6 too."
-            );
-            // Escape goes back to the list; Enter takes the account.
-            assert!(picker.credit_check_key("escape", cx));
-            assert_eq!(model(picker, cx), before);
-            pick(picker, CREDITS, cx);
-            assert!(picker.credit_check_key("enter", cx));
-            assert_eq!(
-                model(picker, cx),
-                (
-                    Some(HarnessId::ClaudeCode),
-                    Some("claude-sonnet-5-6".into())
-                )
-            );
+            // A click runs it on the account.
+            pick(picker, "claude-sonnet-5-6", cx);
+            let selection = picker.selection(cx);
+            assert_eq!(selection.harness, Some(HarnessId::ClaudeCode));
+            assert_eq!(selection.model_id, Some("claude-sonnet-5-6"));
             assert!(!picker.is_open());
-            // Credits stay one click away.
-            picker.open.open(PickerKind::HarnessModel);
-            pick(picker, CREDITS, cx);
-            picker.answer_credit_check(CreditAnswer::Credits, cx);
-            assert_eq!(
-                model(picker, cx),
-                (Some(HarnessId::Zuse), Some(CREDITS.into()))
-            );
         });
     }
 
-    /// Only credits sell it: no question, as before.
     #[gpui::test]
-    fn a_model_only_credits_have_is_picked_at_once(cx: &mut gpui::TestAppContext) {
+    fn the_card_switches_a_model_to_credits_and_back(cx: &mut gpui::TestAppContext) {
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let _entered = runtime.enter();
         let picker = chat(vec![chatgpt(), claude(), credits()], vec![], cx);
         picker.update(cx, |picker, cx| {
-            pick(picker, "managed/kimi-k3", cx);
-            assert!(picker.credit_check.is_none());
-            assert_eq!(picker.selection(cx).model_id, Some("managed/kimi-k3"));
+            // Only one way to pay: nothing to switch.
+            assert!(card(picker, "chatgpt/gpt-6-luna", cx).is_none());
+            assert!(card(picker, "managed/kimi-k3", cx).is_none());
+
+            let pay = card(picker, "claude-sonnet-5-6", cx).unwrap();
+            assert_eq!(pay.account(), "Claude");
+            assert!(!pay.on_credits);
+            picker.pay_with_credits(&pay.credits, cx);
+            assert_eq!(picker.selection(cx).model_id, Some(CREDITS));
+            assert!(picker.is_open());
+            // The same place in the list, now as the credits copy.
+            assert_eq!(
+                ids(picker, cx),
+                ["chatgpt/gpt-6-luna", CREDITS, "managed/kimi-k3"]
+            );
+            assert_eq!(picker.active, 1);
+            let on_credits = picker.headings(cx);
+
+            let pay = picker.model_detail(cx).unwrap().pay.unwrap();
+            assert!(pay.on_credits);
+            picker.pay_with_account(&pay.own, cx);
+            assert_eq!(picker.selection(cx).model_id, Some("claude-sonnet-5-6"));
+            assert_eq!(picker.active, 1);
+            assert_eq!(picker.headings(cx), on_credits);
         });
     }
 
     #[gpui::test]
-    fn an_account_this_chat_cannot_switch_to_offers_a_new_chat(cx: &mut gpui::TestAppContext) {
+    fn a_star_stays_with_the_model_however_it_is_paid(cx: &mut gpui::TestAppContext) {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let _entered = runtime.enter();
+        let picker = chat(vec![chatgpt(), claude(), credits()], vec![], cx);
+        picker.update(cx, |picker, cx| {
+            // Starred while it was only listed as a credits model.
+            picker.defaults.toggle_favorite(HarnessId::Zuse, CREDITS);
+            picker.catalog_rev += 1;
+            assert_eq!(
+                ids(picker, cx),
+                ["claude-sonnet-5-6", "chatgpt/gpt-6-luna", "managed/kimi-k3"]
+            );
+            picker.toggle_star(HarnessId::ClaudeCode, "claude-sonnet-5-6");
+            assert!(picker.defaults.favorites.is_empty());
+        });
+    }
+
+    #[gpui::test]
+    fn an_account_this_chat_cannot_switch_to_opens_a_new_chat(cx: &mut gpui::TestAppContext) {
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let _entered = runtime.enter();
         let picker = chat(
@@ -509,12 +517,12 @@ mod tests {
             })
         });
         picker.update(cx, |picker, cx| {
+            let pay = card(picker, CREDITS, cx).unwrap();
+            assert!(pay.in_new_chat());
             pick(picker, CREDITS, cx);
-            let check = picker.credit_check.as_ref().unwrap();
-            assert_eq!(check.account_label(), "New chat");
-            picker.answer_credit_check(CreditAnswer::Account, cx);
             // This chat keeps its model.
             assert_eq!(picker.selection(cx).model_id, Some("chatgpt/gpt-6-luna"));
+            assert!(!picker.is_open());
         });
         cx.run_until_parked();
         assert_eq!(
@@ -526,6 +534,16 @@ mod tests {
                 connection: "claude_a".into(),
             })
         );
+        // Credits still pay for it here, from the card.
+        picker.update(cx, |picker, cx| {
+            picker.open.open(PickerKind::HarnessModel);
+            let pay = card(picker, CREDITS, cx).unwrap();
+            picker.pay_with_credits(&pay.credits, cx);
+            assert_eq!(picker.selection(cx).model_id, Some(CREDITS));
+            assert!(card(picker, CREDITS, cx).unwrap().on_credits);
+        });
+        cx.run_until_parked();
+        assert_eq!(asked.borrow_mut().take(), None);
     }
 
     #[test]
