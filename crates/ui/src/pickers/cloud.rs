@@ -69,7 +69,7 @@ pub(super) struct Cloud {
     owner: Option<String>,
     organization: Option<String>,
     pub(super) context: Value,
-    loaded: bool,
+    pub(super) loaded: bool,
     task: Option<Task<()>>,
     /// Failed context reads in a row; cleared by a successful read.
     failure: Option<reach::Failure>,
