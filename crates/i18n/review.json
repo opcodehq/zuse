@@ -2022,13 +2022,13 @@
     "native-show_sensitive_text": "0d28809f284cfff2fecc3817bbba89733c68d668f6b277c20a12def59e5f1227",
     "native-window_covered": "0c883606376f00c6fd702263208e312af5f06f8a860ad70eabb5797ed09d7faa",
     "native-compact_idle_group": "6dad4287600a54f7c17a6606fe854619d593dd4db179097822f9e848dd7d7dab",
-    "native-compact_idle": "d3e2e8f299caba0071dcdb6c7383373966b86425d4b2de113c01c38eca9b6903",
-    "native-compact_idle_detail": "0ab8a322cb51e9543014e7b761e3f5401001788495092ce84e8eb48b08748a75",
+    "native-compact_idle": "617d161ddc52f49bfae93867f6b4b1fbd64469e0cfc25b847470a883d6967a65",
+    "native-compact_idle_detail": "2c8c7bf2771b68135eabb4e7c98bc9e372f023b5f59910292fae8cc3b4e57e33",
     "native-compact_idle_on_return": "3f4383bdf2995b38f6b2bac38b50693a7cf4aea17ffbbd50e3f5d6024aab8964",
     "native-compact_idle_before_expiry": "463cd198c65ba712f110b3d393af3a3918da39cb8b5991aed7408e4a5677bff6",
     "native-compact_idle_never": "6300ef800bb884295b0b4b35682b75cecd7cc550d202db56d04a0643b8fb873f",
-    "native-compact_idle_on_return_detail": "a4f394a32ccf3c0cb5365e98fb913b41a6e8b74066081fb62c218fea6ca263e6",
-    "native-compact_idle_before_expiry_detail": "bf6cf1646dbfa6d0517636217d600fcd1f2fff1d6af67cee67d0a54a2c0f391e",
+    "native-compact_idle_on_return_detail": "a48785c539c5ba197716397170cc84cf5f1456e80236901c8acc49c8ed0a8399",
+    "native-compact_idle_before_expiry_detail": "009c8a5657c263a5f13f04051b6e05f46f551b0fe9aeb2695784b9611c2a1f9f",
     "native-compact_offer": "99452646e34b69704c9134a093d5ce5af823cc6d4ed3566fe8ad3ba1555057ae",
     "native-compact_confirm": "d461f138b6a860e0d1798de8baa6190567988b477be2a8f86e1424cb0afda313",
     "native-compact_confirm_detail": "d03803a4a694e14f78b6f3bb525f9aaf3c24f0ac8573b69f85286bfe8aef066d",
@@ -5240,6 +5240,22 @@
       "native-keep_awake_when_detail": {
         "status": "needs-review",
         "sourceHash": "47e624fda7c2118929168db461cd77684f09b02dddf5edf7a96c441da29dfb81"
+      },
+      "native-compact_idle": {
+        "status": "needs-review",
+        "sourceHash": "d3e2e8f299caba0071dcdb6c7383373966b86425d4b2de113c01c38eca9b6903"
+      },
+      "native-compact_idle_on_return_detail": {
+        "status": "needs-review",
+        "sourceHash": "a4f394a32ccf3c0cb5365e98fb913b41a6e8b74066081fb62c218fea6ca263e6"
+      },
+      "native-compact_idle_detail": {
+        "status": "needs-review",
+        "sourceHash": "0ab8a322cb51e9543014e7b761e3f5401001788495092ce84e8eb48b08748a75"
+      },
+      "native-compact_idle_before_expiry_detail": {
+        "status": "needs-review",
+        "sourceHash": "bf6cf1646dbfa6d0517636217d600fcd1f2fff1d6af67cee67d0a54a2c0f391e"
       }
     },
     "zh-Hant": {
@@ -5394,6 +5410,22 @@
       "native-keep_awake_when_detail": {
         "status": "needs-review",
         "sourceHash": "47e624fda7c2118929168db461cd77684f09b02dddf5edf7a96c441da29dfb81"
+      },
+      "native-compact_idle": {
+        "status": "needs-review",
+        "sourceHash": "d3e2e8f299caba0071dcdb6c7383373966b86425d4b2de113c01c38eca9b6903"
+      },
+      "native-compact_idle_on_return_detail": {
+        "status": "needs-review",
+        "sourceHash": "a4f394a32ccf3c0cb5365e98fb913b41a6e8b74066081fb62c218fea6ca263e6"
+      },
+      "native-compact_idle_detail": {
+        "status": "needs-review",
+        "sourceHash": "0ab8a322cb51e9543014e7b761e3f5401001788495092ce84e8eb48b08748a75"
+      },
+      "native-compact_idle_before_expiry_detail": {
+        "status": "needs-review",
+        "sourceHash": "bf6cf1646dbfa6d0517636217d600fcd1f2fff1d6af67cee67d0a54a2c0f391e"
       }
     },
     "ja": {
@@ -5548,6 +5580,22 @@
       "native-keep_awake_when_detail": {
         "status": "needs-review",
         "sourceHash": "47e624fda7c2118929168db461cd77684f09b02dddf5edf7a96c441da29dfb81"
+      },
+      "native-compact_idle": {
+        "status": "needs-review",
+        "sourceHash": "d3e2e8f299caba0071dcdb6c7383373966b86425d4b2de113c01c38eca9b6903"
+      },
+      "native-compact_idle_on_return_detail": {
+        "status": "needs-review",
+        "sourceHash": "a4f394a32ccf3c0cb5365e98fb913b41a6e8b74066081fb62c218fea6ca263e6"
+      },
+      "native-compact_idle_detail": {
+        "status": "needs-review",
+        "sourceHash": "0ab8a322cb51e9543014e7b761e3f5401001788495092ce84e8eb48b08748a75"
+      },
+      "native-compact_idle_before_expiry_detail": {
+        "status": "needs-review",
+        "sourceHash": "bf6cf1646dbfa6d0517636217d600fcd1f2fff1d6af67cee67d0a54a2c0f391e"
       }
     },
     "de": {
@@ -5702,6 +5750,22 @@
       "native-keep_awake_when_detail": {
         "status": "needs-review",
         "sourceHash": "47e624fda7c2118929168db461cd77684f09b02dddf5edf7a96c441da29dfb81"
+      },
+      "native-compact_idle": {
+        "status": "needs-review",
+        "sourceHash": "d3e2e8f299caba0071dcdb6c7383373966b86425d4b2de113c01c38eca9b6903"
+      },
+      "native-compact_idle_on_return_detail": {
+        "status": "needs-review",
+        "sourceHash": "a4f394a32ccf3c0cb5365e98fb913b41a6e8b74066081fb62c218fea6ca263e6"
+      },
+      "native-compact_idle_detail": {
+        "status": "needs-review",
+        "sourceHash": "0ab8a322cb51e9543014e7b761e3f5401001788495092ce84e8eb48b08748a75"
+      },
+      "native-compact_idle_before_expiry_detail": {
+        "status": "needs-review",
+        "sourceHash": "bf6cf1646dbfa6d0517636217d600fcd1f2fff1d6af67cee67d0a54a2c0f391e"
       }
     },
     "ko": {
@@ -5856,6 +5920,22 @@
       "native-keep_awake_when_detail": {
         "status": "needs-review",
         "sourceHash": "47e624fda7c2118929168db461cd77684f09b02dddf5edf7a96c441da29dfb81"
+      },
+      "native-compact_idle": {
+        "status": "needs-review",
+        "sourceHash": "d3e2e8f299caba0071dcdb6c7383373966b86425d4b2de113c01c38eca9b6903"
+      },
+      "native-compact_idle_on_return_detail": {
+        "status": "needs-review",
+        "sourceHash": "a4f394a32ccf3c0cb5365e98fb913b41a6e8b74066081fb62c218fea6ca263e6"
+      },
+      "native-compact_idle_detail": {
+        "status": "needs-review",
+        "sourceHash": "0ab8a322cb51e9543014e7b761e3f5401001788495092ce84e8eb48b08748a75"
+      },
+      "native-compact_idle_before_expiry_detail": {
+        "status": "needs-review",
+        "sourceHash": "bf6cf1646dbfa6d0517636217d600fcd1f2fff1d6af67cee67d0a54a2c0f391e"
       }
     },
     "fr": {
@@ -6010,6 +6090,22 @@
       "native-keep_awake_when_detail": {
         "status": "needs-review",
         "sourceHash": "47e624fda7c2118929168db461cd77684f09b02dddf5edf7a96c441da29dfb81"
+      },
+      "native-compact_idle": {
+        "status": "needs-review",
+        "sourceHash": "d3e2e8f299caba0071dcdb6c7383373966b86425d4b2de113c01c38eca9b6903"
+      },
+      "native-compact_idle_on_return_detail": {
+        "status": "needs-review",
+        "sourceHash": "a4f394a32ccf3c0cb5365e98fb913b41a6e8b74066081fb62c218fea6ca263e6"
+      },
+      "native-compact_idle_detail": {
+        "status": "needs-review",
+        "sourceHash": "0ab8a322cb51e9543014e7b761e3f5401001788495092ce84e8eb48b08748a75"
+      },
+      "native-compact_idle_before_expiry_detail": {
+        "status": "needs-review",
+        "sourceHash": "bf6cf1646dbfa6d0517636217d600fcd1f2fff1d6af67cee67d0a54a2c0f391e"
       }
     }
   }

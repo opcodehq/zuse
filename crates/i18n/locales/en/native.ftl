@@ -1268,16 +1268,16 @@ native-compact_idle_group = Long chats
 # Context: Settings, General: when a long chat that sits idle is replaced by a summary (compacted).
 native-compact_idle = Compact long chats
 
-# Context: Settings, General: under "Compact long Claude chats". The plan is the person's subscription with the provider.
+# Context: Settings, General: under "Compact long chats". The plan is the person's subscription with the provider.
 native-compact_idle_detail = After a break, the model has to read a long chat again, which is slow and uses more of your plan or credits. Compacting replaces it with a summary, which uses some of them too.
 
-# Context: Choice of "Compact long Claude chats": offered when the person comes back to the chat.
+# Context: Choice of "Compact long chats": offered when the person comes back to the chat.
 native-compact_idle_on_return = When I return
 
-# Context: Choice of "Compact long Claude chats": done without asking, before the provider drops its copy of the chat (the cache).
+# Context: Choice of "Compact long chats": done without asking, before the provider drops its copy of the chat (the cache).
 native-compact_idle_before_expiry = Before the cache expires
 
-# Context: Choice of "Compact long Claude chats".
+# Context: Choice of "Compact long chats".
 native-compact_idle_never = Never
 
 # Context: Settings, General: what "When I return" does.
