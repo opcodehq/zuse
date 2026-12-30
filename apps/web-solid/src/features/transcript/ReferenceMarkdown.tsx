@@ -241,10 +241,11 @@ export function decorateReferences(html: string, catalog: ReferenceCatalog, chat
     } else if (anchor.hasAttribute("data-local")) {
       const local = anchor.getAttribute("title") ?? "";
       const mention = decodeFileHref(local);
-      const image = decoded(local);
-      if (mention === null && chatId && isImagePath(image)) {
+      const image = decoded(local).replace(/^(?:\.\/)+/, "");
+      const listed = catalog.index.get(image);
+      if (mention === null && chatId && isImagePath(image) && listed?.status !== "directory") {
         const name = image.slice(image.lastIndexOf("/") + 1);
-        anchor.replaceWith(chip({ kind: "image", label: name, title: image, target: image.replace(/^(?:\.\/)+/, "") }, text || name));
+        anchor.replaceWith(chip({ kind: "image", label: name, title: image, target: listed?.kind === "file" ? listed.target : image }, text || name));
         count++;
         continue;
       }

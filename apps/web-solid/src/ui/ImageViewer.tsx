@@ -67,9 +67,9 @@ function Stage(props: { src: string; name: string; onClose: () => void }) {
   const zoom = (): Zoom | null => {
     const image = natural();
     const area = view();
-    if (!image || !area) return null;
+    if (!image || !area?.width || !area.height) return null;
     const at = chosen();
-    return at ? panTo(at, at.pan, image, area) : fit(image, area);
+    return at && !at.fitted ? panTo(at, at.pan, image, area) : fit(image, area);
   };
   /** Change the zoom shown now; nothing to do before the image is laid out. */
   const change = (next: (zoom: Zoom, image: Size, area: Size) => Zoom | null) => untrack(() => {

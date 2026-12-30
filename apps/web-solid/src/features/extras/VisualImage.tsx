@@ -28,7 +28,13 @@ export function VisualImage(props: { vkey: string; value: JsonObject; inButton?:
   // At its own proportions: as wide as the column, never wider than its pixels or taller than `height`.
   const picture = (src: string) => <img class="x-vimage" src={src} alt={name()} style={{ "max-height": `${Math.min(720, Math.max(1, num(props.value.height, 720)))}px` }} />;
   return (
-    <Show when={url()} fallback={<p class="x-visual-note" role="status">{!path() || image()?.status === "failed" ? `Couldn't show ${asset()}` : "Loading image…"}</p>}>
+    <Show when={url()} fallback={
+      <p class="x-visual-note" role="status">
+        {image()?.status === "loading" ? "Loading image…" : `Couldn't show ${asset()}`}
+        {/* A read that failed, or an image the cache let go. */}
+        <Show when={path() && image()?.status !== "loading"}> <button type="button" class="x-vimage-retry" onClick={(event) => (event.stopPropagation(), void loadImage(device(), path()!, undefined, true))}>Try again</button></Show>
+      </p>
+    }>
       {(src) => (
         <Show when={!props.inButton} fallback={picture(src())}>
           <button ref={opener} type="button" class="x-vimage-open" aria-label={`Open ${name()}`} onClick={(event) => (event.stopPropagation(), setOpen(true))}>{picture(src())}</button>

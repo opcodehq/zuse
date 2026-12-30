@@ -4,7 +4,7 @@
 import { agentPath } from "./composer-fixture.mjs";
 import { buildApp, openBrowser, repo, startEngine } from "./harness.mjs";
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readdirSync, renameSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { crc32, deflateSync } from "node:zlib";
 
@@ -46,9 +46,9 @@ const assets = process.env.ZUSE_ASSETS ?? buildApp();
 const shots = process.env.ZUSE_SHOTS;
 if (shots) mkdirSync(shots, { recursive: true });
 
-/** Answers once `go` exists, with one relative and one absolute image link. */
+/** Answers once `go` exists, with a relative, an absolute and a bare-name image link. */
 function writeAgent(path) {
-  const reply = "Two shots:\\n\\n![First shot](shots/first%20one.png)\\n\\n[Second shot](@CWD@/shots/second.png)\\n\\n![Missing](shots/missing.png)";
+  const reply = "Two shots:\\n\\n![First shot](shots/first%20one.png)\\n\\n[Second shot](@CWD@/shots/second.png)\\n\\n![Missing](shots/missing.png)\\n\\nSaved as shots/second.png, or [by name](second.png)";
   const say = (event) => `printf '%s\\n' '${JSON.stringify(event).replaceAll("\\\\n", "\\n")}' | sed "s#@CWD@#$PWD#g"`;
   writeFileSync(path, `#!/bin/sh
 case "$*" in *--version*) echo '2.1.0'; exit 0;; esac
@@ -135,7 +135,7 @@ try {
   }
   writeFileSync(go, "");
   await page.waitFor(`document.querySelector(".x-vimage-open img")?.naturalWidth === 1600`, 30000);
-  await page.waitFor(`document.querySelectorAll('.md-ref[data-ref-kind="image"]').length === 3`, 10000);
+  await page.waitFor(`document.querySelectorAll('.md-ref[data-ref-kind="image"]').length === 4`, 10000);
   await shot("1-chat");
 
   // A drawing's image behind a tab: click, wheel, drag, keys, double-click, backdrop.
@@ -173,7 +173,15 @@ try {
   assert.ok(await E(`document.activeElement.classList.contains("x-vimage-open")`), "focus returns to the image");
 
   // The next tab, then two images side by side.
+  // Its file can't be read at first.
+  const uploads = readdirSync(engine.root, { recursive: true }).find((path) => path.endsWith("-asset-light.png"));
+  const asset = join(engine.root, uploads);
+  renameSync(asset, `${asset}.away`);
   await tab("Light");
+  await page.waitFor(`!!document.querySelector(".x-vimage-retry")`);
+  await shot("9-retry");
+  renameSync(`${asset}.away`, asset);
+  await press(".x-vimage-retry");
   await page.waitFor(`document.querySelector(".x-vimage-open img")?.naturalWidth === 900`);
   await press(".x-vimage-open");
   await opened("The card on a light background");
@@ -184,6 +192,16 @@ try {
   await press(".x-vnode:last-child > .x-vimage-open");
   await opened("Portrait");
   await shot("5-portrait");
+  // Dragged while fitted, it still follows the window.
+  const size = (height) => page.call("Emulation.setDeviceMetricsOverride", { width: 1280, height, deviceScaleFactor: 1, mobile: false });
+  const full = await percent();
+  await mouse("mousePressed", 640, 400);
+  await mouse("mouseMoved", 600, 360);
+  await mouse("mouseReleased", 600, 360);
+  await size(500);
+  await page.waitFor(`Number.parseInt(document.querySelector(".iv-percent").textContent) < ${full}`);
+  await size(860);
+  await page.waitFor(`Number.parseInt(document.querySelector(".iv-percent").textContent) === ${full}`);
   await closed();
 
   // Inside the script's own button a click stays the script's.
@@ -199,6 +217,10 @@ try {
     await opened(name);
     await closed();
   }
+  await page.waitFor(`document.querySelectorAll('.md-ref[data-ref="second.png"][data-target="shots/second.png"]').length === 1`);
+  await press('.md-ref[data-ref="second.png"][data-target="shots/second.png"]');
+  await opened("second.png");
+  await closed();
   await press(`.md-ref[data-ref="missing.png"]`);
   await page.waitFor(`document.querySelector(".iv-note") && document.querySelector(".iv-note").textContent !== "Loading image…"`);
   await shot("7-missing");
@@ -225,7 +247,14 @@ try {
   await shot("8-files");
   await page.press(".ws-image-preview button");
   await opened("second.png");
+  // A window with no room for the image does no harm.
+  await size(90);
+  await page.waitFor(`document.querySelector(".iv-stage img").style.visibility === "hidden"`);
+  await page.key("1", "Digit1", 49);
+  await size(860);
+  await page.waitFor(`document.querySelector(".iv-stage img").getBoundingClientRect().height > 300`);
   await closed();
+  assert.ok(await E(`document.activeElement.matches(".ws-image-preview button")`), "focus returns to the preview");
   await page.press('[aria-label="Hide panel"]');
 
   // A phone: the viewer fills it and pinching zooms.

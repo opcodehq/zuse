@@ -474,6 +474,7 @@ const IMAGE_LIMIT = 25 * 1024 * 1024;
 function ImagePreview(props: { target: Target; file: WorkspaceFileText }) {
   const [url, setUrl] = createSignal<string | null>(null);
   const [error, setError] = createSignal<string | null>(null);
+  let opener: HTMLButtonElement | undefined;
   const [open, setOpen] = createSignal(false);
   let cancelled = false;
   onCleanup(() => {
@@ -518,8 +519,8 @@ function ImagePreview(props: { target: Target; file: WorkspaceFileText }) {
       <Show when={url()} fallback={<Show when={error()} fallback={<Loading label="Loading image" shape="page" />}><Empty icon="document" title="No preview" detail={error() ?? undefined} /></Show>}>
         {(src) => (
           <>
-            <button type="button" aria-label={`Enlarge ${basename(props.file.path)}`} onClick={() => setOpen(true)}><img src={src()} alt="" /></button>
-            <ImageViewer open={open()} name={basename(props.file.path)} src={src()} onClose={() => setOpen(false)} />
+            <button ref={opener} type="button" aria-label={`Enlarge ${basename(props.file.path)}`} onClick={() => setOpen(true)}><img src={src()} alt="" /></button>
+            <ImageViewer open={open()} name={basename(props.file.path)} src={src()} onClose={() => setOpen(false)} onReturnFocus={() => opener?.focus()} />
           </>
         )}
       </Show>

@@ -279,6 +279,7 @@
 .x-vimage { display: block; max-width: 100%; border: 1px solid var(--border); border-radius: 6px; }
 .x-vimage-open { display: block; max-width: 100%; padding: 0; border: 0; border-radius: 6px; background: none; cursor: zoom-in; }
 .x-vimage-open:hover .x-vimage { border-color: var(--border-strong); }
+.x-vimage-retry { padding: 0; border: 0; background: none; color: var(--text); font: inherit; text-decoration: underline; cursor: pointer; }
 .x-vgrid { display: grid; }
 .x-vtext { margin: 0; color: var(--text); line-height: 1.45; overflow-wrap: anywhere; }
 .x-vtext[data-truncate="true"] { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
