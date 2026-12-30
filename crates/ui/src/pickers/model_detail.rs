@@ -888,15 +888,20 @@ impl Pickers {
                 })),
             );
         let row = setting_row("Pay with", theme).child(switch);
-        if !pay.in_new_chat() {
+        if !matches!(pay.own, own_copy::OwnCopy::NewChat(_)) {
             return row;
         }
+        let note = if on_credits {
+            format!("{} opens in a new chat", pay.account())
+        } else {
+            "Opens in a new chat".to_owned()
+        };
         div().flex().flex_col().child(row).child(
             div()
                 .pb(px(6.))
                 .text_size(crate::typography::text_xs())
                 .text_color(theme.text_muted)
-                .child("Opens in a new chat"),
+                .child(note),
         )
     }
 
