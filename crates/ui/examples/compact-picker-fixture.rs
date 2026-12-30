@@ -293,7 +293,7 @@ fn main() -> anyhow::Result<()> {
                         });
                     })?;
                     pause(cx).await;
-                    for key in ["up", "up", "left"] {
+                    for key in ["up", "up"] {
                         press(window.into(), cx, key)?;
                     }
                     pause(cx).await;
