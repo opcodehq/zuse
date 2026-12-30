@@ -73,6 +73,7 @@ fn models() -> Models {
         reasoning: vec![],
         plan_only: false,
         images: false,
+        cache: None,
     };
     let credits = Inference::new("fixture-key".into(), vec![model], None).unwrap();
     Models {

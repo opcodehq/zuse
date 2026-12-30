@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""Write ZUSE_INFERENCE_MODELS from what the credits provider serves.
+"""Write ZUSE_INFERENCE_MODELS and ZUSE_INFERENCE_CACHE_PRICES from what the
+credits provider serves.
 
     credit_models.py rates.json models.json > catalog.json
+    credit_models.py rates.json models.json cache > cache-prices.json
 
 rates.json   https://inference.boundless.network/api/catalog (public)
 models.json  $BOUNDLESS_API_URL/v1/models, read with BOUNDLESS_INFERENCE_KEY
@@ -53,9 +55,33 @@ def catalog(rates, models, version):
     return out
 
 
+def cache_prices(rates, models):
+    """What kept text costs, by the listed models' ids. The provider's list has
+    no price for text it starts to keep: Claude and GPT models take a quarter
+    more for it than for new text (seen in its request log), the others don't.
+    """
+    listed = {model["upstream"]: model for model in catalog(rates, models, "")}
+    out = {}
+    for rate in rates["data"]:
+        model, read = listed.get(rate["id"]), rate.get("cachedInputPerMillionTokens")
+        if model is None or read is None:
+            continue
+        price = model["inputMicrosPerMillion"]
+        closed = rate["id"].startswith(("anthropic/", "openai/"))
+        out[model["id"]] = {
+            "readMicrosPerMillion": min(round(read * 1_000_000), price),
+            "writeMicrosPerMillion": round(price * 1.25) if closed else price,
+        }
+    return out
+
+
 if __name__ == "__main__":
     with open(sys.argv[1]) as rates, open(sys.argv[2]) as models:
-        found = catalog(json.load(rates), json.load(models), f"boundless-{date.today()}")
+        rates, models = json.load(rates), json.load(models)
+    if sys.argv[3:] == ["cache"]:
+        found = cache_prices(rates, models)
+    else:
+        found = catalog(rates, models, f"boundless-{date.today()}")
     if not found:
         sys.exit("No usable model: is the key valid?")
     print(json.dumps(found, separators=(",", ":")))

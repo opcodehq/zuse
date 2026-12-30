@@ -13,7 +13,7 @@ pub(super) struct Accounting {
     streamed_text_overflow: bool,
     /// Bytes of thinking, words and calls passed on so far.
     pub written: u64,
-    pub usage: Option<(u64, u64)>,
+    pub usage: Option<Tokens>,
     pub terminal: bool,
 }
 impl Accounting {
@@ -62,11 +62,7 @@ impl Accounting {
             )
         ) {
             self.terminal = true;
-            let usage = &value["response"]["usage"];
-            self.usage = usage["input_tokens"]
-                .as_u64()
-                .filter(|n| *n <= 10_000_000)
-                .zip(usage["output_tokens"].as_u64().filter(|n| *n <= 10_000_000));
+            self.usage = Tokens::read(&value["response"]["usage"]);
         }
     }
 
