@@ -27,7 +27,7 @@ export async function startGithub(root) {
   git(root, "init", "--quiet", "--bare", bare);
   git(root, "clone", "--quiet", `git@github.com:${REPOSITORY}.git`, work);
 
-  const world = { prs: new Map(), stacks: [], githubQueue: false, /** Answer the next pull request with this error. */ refuse: null, inQueue: new Map(), writes: [], next: 44 };
+  const world = { prs: new Map(), stacks: [], githubQueue: false, /** Branches need the latest base to merge. */ strict: false, /** Answer the next pull request with this error. */ refuse: null, inQueue: new Map(), writes: [], next: 44 };
   /** When each commit was first seen, so its checks take time to finish. */
   const seen = new Map();
   let branches = new Map();
@@ -75,9 +75,11 @@ export async function startGithub(root) {
       id: `PR_${pr.number}`, isMergeQueueEnabled: world.githubQueue, mergeQueueEntry: world.inQueue.get(pr.number) ?? null,
     };
   };
+  const behind = (pr) => pr.state === "OPEN" && git(bare, "rev-list", "--count", `${head(pr)}..refs/heads/${pr.base}`) !== "0";
   const rest = (pr) => ({
     number: pr.number, title: pr.title, html_url: url(pr.number), state: pr.state === "OPEN" ? "open" : "closed", merged_at: pr.state === "MERGED" ? "2026-12-01T00:00:00Z" : null, draft: !!pr.draft,
     base: { ref: pr.base, repo: { full_name: REPOSITORY, default_branch: "main" } }, head: { ref: pr.head, sha: head(pr), repo: { full_name: REPOSITORY } }, stack: stackOf(pr.number) >= 0 ? { number: stackOf(pr.number) + 1 } : null,
+    mergeable_state: world.strict && behind(pr) ? "behind" : "clean",
   });
   const open = () => [...world.prs.values()].filter((pr) => pr.state === "OPEN").sort((a, b) => b.updated - a.updated);
 
@@ -112,6 +114,16 @@ export async function startGithub(root) {
     if (kind === "pulls" && id) {
       const pr = world.prs.get(+id);
       if (!pr) return missing;
+      if (method === "PUT" && tail[0] === "update-branch") {
+        const tip = head(pr);
+        if (body.expected_head_sha !== tip) return { status: 422, body: { message: "expected head sha didn’t match current head ref." } };
+        const tree = mergedTree(`refs/heads/${pr.base}`, tip);
+        if (!tree) return { status: 422, body: { message: "merge conflict between base and head" } };
+        world.writes.push(`update-branch #${id}`);
+        pr.updated = Date.now();
+        git(bare, "update-ref", `refs/heads/${pr.head}`, commit(tree, `Merge ${pr.base}`, tip, baseSha(pr)));
+        return { status: 202, body: { message: "Updating pull request branch." } };
+      }
       if (method === "PATCH") { world.writes.push(`base #${id} ${body.base}`); pr.base = body.base; pr.updated = Date.now(); }
       return { status: 200, body: rest(pr), diff: () => diff(pr) };
     }
@@ -154,7 +166,7 @@ export async function startGithub(root) {
         const reply = reviews.graphql(asked.query, asked.variables);
         return [!reply?.errors, JSON.stringify(reply ?? { data: graphql(asked.query, asked.variables) })];
       }
-      const reply = api(method, path, stdin ? JSON.parse(stdin) : undefined);
+      const reply = api(method, path, stdin ? JSON.parse(stdin) : fields);
       if (args.some((arg) => arg.includes("github.diff"))) return [true, reply.diff?.() ?? ""];
       return reply.status < 300 ? [true, JSON.stringify(reply.body)] : [false, JSON.stringify(reply.body), `gh: ${reply.body.message} (HTTP ${reply.status})`];
     }
@@ -165,16 +177,11 @@ export async function startGithub(root) {
     world.writes.push(`${action} #${pr.number}`);
     const base = `refs/heads/${pr.base}`;
     if (action === "ready") { pr.draft = args.includes("--undo"); return [true, ""]; }
-    if (action === "update-branch") {
-      const tip = head(pr), onto = git(bare, "rev-parse", base), tree = mergedTree(base, tip);
-      if (!tree) return [false, "", "Cannot update PR branch due to conflicts"];
-      git(bare, "update-ref", `refs/heads/${pr.head}`, args.includes("--rebase") ? commit(tree, pr.title, onto) : commit(tree, `Merge ${pr.base}`, tip, onto));
-      return [true, ""];
-    }
     if (action === "merge") {
       if (world.githubQueue) { world.inQueue.set(pr.number, { state: "AWAITING_CHECKS", position: world.inQueue.size + 1 }); return [true, ""]; }
       if (flag(args, "--match-head-commit") !== head(pr)) return [false, "", "Head branch was modified. Review and try the merge again."];
       const tree = mergedTree(base, head(pr));
+      if (world.strict && behind(pr)) return [false, "", "Pull request is not mergeable"];
       if (!tree || checkState(pr) !== "SUCCESS") return [false, "", "Pull request is not mergeable"];
       const tip = head(pr), onto = git(bare, "rev-parse", base);
       git(bare, "update-ref", base, commit(tree, `${pr.title} (#${pr.number})`, onto));

@@ -723,7 +723,7 @@ impl PullRequestDetailPage {
                                 ("Add to GitHub's merge queue", "GitHub picks the method")
                             }
                             MergeService::Zuse => {
-                                ("Merge when ready", "Updated and merged in turn")
+                                ("Merge when ready", "Merged in turn once its checks pass")
                             }
                         };
                         // The queue merges later, on its own.

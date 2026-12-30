@@ -44,7 +44,8 @@ pub(super) struct Queued {
     /// Merge requests that came to nothing.
     #[serde(default)]
     pub unconfirmed: u32,
-    /// Since when GitHub hasn't said what its checks are doing.
+    /// Since when GitHub hasn't said what its checks are doing, or whether it
+    /// conflicts.
     #[serde(default)]
     pub unknown_since: Option<i64>,
     /// GitHub's queue had it; missing from there this many times since.
