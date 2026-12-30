@@ -230,7 +230,10 @@ impl ProcessNotifier for Notices {
             .notify_process(
                 notice.id,
                 &notice.agent_id,
-                format!("{}: {} ({:?})", notice.kind, notice.label, notice.status),
+                format!(
+                    "{}: {}, process_id {} ({:?})",
+                    notice.kind, notice.label, notice.process_id, notice.status
+                ),
             )
             .await
     }
