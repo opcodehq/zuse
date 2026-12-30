@@ -96,6 +96,8 @@ pub struct Inference {
     models: Vec<Model>,
     accounts: Option<std::collections::BTreeSet<String>>,
     endpoint: String,
+    /// Where the provider keeps its bills ([`bill`]).
+    bills: String,
     /// The provider asked over chat for open models ([`chat`]).
     chat_provider: &'static str,
     http: reqwest::Client,
@@ -185,6 +187,7 @@ impl Inference {
         let mut inference = Self::new(key, models, accounts)?;
         if cfg!(not(feature = "local-acceptance")) {
             inference.endpoint = crate::boundless::inference_url()?;
+            inference.bills = bill::address(&crate::boundless::api_url()?);
         }
         Ok(Some(inference))
     }
@@ -210,6 +213,10 @@ impl Inference {
             endpoint: format!("{}/v1/responses", crate::boundless::DEFAULT_API_URL),
             #[cfg(feature = "local-acceptance")]
             endpoint: crate::local_acceptance::fixture_url("/fixture-models/v1/responses")?,
+            #[cfg(not(feature = "local-acceptance"))]
+            bills: bill::address(crate::boundless::DEFAULT_API_URL),
+            #[cfg(feature = "local-acceptance")]
+            bills: bill::address(&crate::local_acceptance::fixture_url("/fixture-models")?),
             chat_provider: chat::PROVIDER,
             http: reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
@@ -598,7 +605,9 @@ impl Inference {
                 return Err(gone());
             }
             let bill = match &upstream_id {
-                Some(id) if !request.plan => bill::read(&self.http, &upstream, id).await,
+                Some(id) if !request.plan => {
+                    bill::read(&self.http, &self.bills, &self.key, id).await
+                }
                 _ => None,
             };
             return Ok(Some(request.cut(accounting.written, bill)));

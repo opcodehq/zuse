@@ -6,13 +6,14 @@ use super::*;
 const WAITS_MS: [u64; 6] = [300, 700, 1_000, 1_000, 2_000, 3_000];
 const TIMEOUT: Duration = Duration::from_secs(3);
 
-/// `https://host/v1/responses` -> `https://host/v1/requests/{id}`.
-fn url(endpoint: &str, id: &str) -> Option<String> {
-    let base = ["/responses", "/chat/completions"]
-        .iter()
-        .find_map(|path| endpoint.strip_suffix(path))?;
+/// Bills are kept by the provider's API, which can be on another host than its
+/// models: staging's are.
+pub(super) fn address(api: &str) -> String {
+    format!("{api}/v1/requests")
+}
+fn url(bills: &str, id: &str) -> Option<String> {
     let plain = !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
-    plain.then(|| format!("{base}/requests/{id}"))
+    plain.then(|| format!("{bills}/{id}"))
 }
 /// The bill as the provider words it: a decimal number of dollars.
 pub(super) fn usage(bill: &Value) -> Option<Usage> {
@@ -32,13 +33,14 @@ pub(super) fn usage(bill: &Value) -> Option<Usage> {
 }
 pub(super) async fn read(
     http: &reqwest::Client,
-    upstream: &Upstream<'_>,
+    bills: &str,
+    key: &str,
     id: &str,
 ) -> Option<Usage> {
-    let url = url(upstream.endpoint, id)?;
+    let url = url(bills, id)?;
     for wait in WAITS_MS {
         tokio::time::sleep(Duration::from_millis(wait)).await;
-        let request = http.get(&url).bearer_auth(upstream.bearer.as_str());
+        let request = http.get(&url).bearer_auth(key);
         let Ok(response) = request.timeout(TIMEOUT).send().await else {
             continue;
         };

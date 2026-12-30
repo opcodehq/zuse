@@ -942,7 +942,7 @@ async fn paced_upstream(
             Ok(Json(bill))
         }
     });
-    let router = Router::new().route("/requests/paced-1", bill).route(
+    let router = Router::new().route("/api/v1/requests/paced-1", bill).route(
         "/responses",
         post(move || {
             let counter = counter.clone();
@@ -985,6 +985,8 @@ async fn paced_upstream(
     )
     .unwrap();
     inference.endpoint = format!("http://{address}/responses");
+    // Not under the models' address: staging's bills are on another host.
+    inference.bills = bill::address(&format!("http://{address}/api"));
     (inference, produced, server)
 }
 
