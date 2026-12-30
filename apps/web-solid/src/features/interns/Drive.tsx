@@ -61,7 +61,7 @@ function FileRow(props: { intern: Intern; file: InternFile; folder?: boolean }) 
         <Show when={props.file.updatedAt}>{at => <small class="zp-line-age">{shortAge(at(), now())}</small>}</Show>
       </button>
       <Show when={!role()}>
-        <Menu placement="bottom-end" trigger={attrs => <button {...attrs} type="button" class="zp-file-more" tabindex={-1} aria-label={`Actions for ${props.file.path}`}><Icon name="more-horizontal" size={13} /></button>} items={actions(props.intern, target())} />
+        <Menu placement="bottom-end" trigger={attrs => <button {...attrs} type="button" class="zp-file-more" aria-label={`Actions for ${props.file.path}`}><Icon name="more-horizontal" size={13} /></button>} items={actions(props.intern, target())} />
       </Show>
     </div>
   );
@@ -133,7 +133,10 @@ function Documents(props: { intern: Intern }) {
 }
 
 export function Drive(props: { intern: Intern }) {
-  const [query, setQuery] = createSignal<string | null>(null);
+  // The panel stays mounted when another Intern is opened; a search belongs to the one it was typed for.
+  const [search, setSearch] = createSignal<{ intern: string; text: string } | null>(null);
+  const query = () => (search()?.intern === props.intern.id ? search()!.text : null);
+  const setQuery = (text: string | null) => setSearch(text === null ? null : { intern: props.intern.id, text });
   const folders = () => props.intern.folders ?? [];
   // A folder deleted or moved elsewhere leaves you in the nearest one that is still there.
   const at = createMemo(() => {

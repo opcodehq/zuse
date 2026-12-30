@@ -61,7 +61,7 @@ export function InternSettings(props: { intern: Intern }) {
               <MemoryOptions config={draft()} onChange={patch} />
               <Show when={peers().length}>
                 <div class="zp-option zp-option-tall"><span><strong>Collaborators</strong><small>Enable on both Interns to exchange questions and read Markdown in each other’s shared/ folder.</small></span>
-                  <div class="zp-tools"><For each={peers()}>{peer => <button type="button" class="zp-tool" aria-pressed={collaborators().includes(peer.id) ? "true" : "false"} onClick={() => toggle(peer.id)}>{peer.config.name}</button>}</For></div>
+                  <div class="zp-chips"><For each={peers()}>{peer => <button type="button" class="zp-chip" aria-pressed={collaborators().includes(peer.id) ? "true" : "false"} onClick={() => toggle(peer.id)}>{peer.config.name}</button>}</For></div>
                 </div>
               </Show>
               <LimitOptions config={draft()} onChange={patch} />
@@ -94,8 +94,8 @@ function Repositories(props: { value: InternRepository[]; onChange: (value: Inte
       <Show when={all().length} fallback={<p class="zp-ov-empty">No projects yet. Add one from GitHub or a folder on this device.</p>}>
         <label class="zp-search"><Icon name="palette-search" size={14} /><input aria-label="Search repositories" placeholder="Search by name or path" value={query()} onInput={e => setQuery(e.currentTarget.value)} /></label>
         <Show when={props.value.length}>
-          <div class="zp-tools">
-            <For each={props.value}>{row => <button type="button" class="zp-tool" aria-pressed="true" aria-label={`Remove ${repositoryName(row)}`} onClick={() => toggle(row)}>{repositoryName(row)}<Icon name="close" size={10} /></button>}</For>
+          <div class="zp-chips">
+            <For each={props.value}>{row => <button type="button" class="zp-chip" aria-pressed="true" aria-label={`Remove ${repositoryName(row)}`} onClick={() => toggle(row)}>{repositoryName(row)}<Icon name="close" size={10} /></button>}</For>
           </div>
         </Show>
         <div class="zp-repos">

@@ -62,16 +62,20 @@ export const ancestors = (path: string) => {
   return out;
 };
 
-const HEADING = /^# +(.+?)\s*$/m;
+/** The title a line of Markdown gives its document, when it is one. */
+const heading = (line: string) => (line.startsWith("# ") ? line.slice(2).replaceAll("**", "").replaceAll("`", "").trim() : "");
 const markdown = (path: string) => /\.md$/i.test(path);
 /** What a file calls itself: a Markdown file's first heading, else its name. */
 export function documentTitle(file: Pick<InternFile, "path" | "content">): string {
-  const title = markdown(file.path) ? HEADING.exec(file.content)?.[1]?.replaceAll("**", "").replaceAll("`", "").trim() : undefined;
-  return title || fileName(file.path);
+  if (markdown(file.path)) for (const line of file.content.split("\n")) if (heading(line)) return heading(line);
+  return fileName(file.path);
 }
 /** The text under the title, without the heading the title came from when the file opens with it. */
-export const documentBody = (file: Pick<InternFile, "path" | "content">) =>
-  markdown(file.path) ? file.content.replace(/^\s*# +.+(\r?\n|$)/, "") : file.content;
+export function documentBody(file: Pick<InternFile, "path" | "content">): string {
+  const lines = file.content.split("\n");
+  const opening = lines.findIndex((line) => line.trim());
+  return markdown(file.path) && heading(lines[opening] ?? "") ? lines.slice(opening + 1).join("\n") : file.content;
+}
 
 // Files without a date keep the order they came in, last.
 const newestFirst = (files: InternFile[]) => files.sort((a, b) => (b.updatedAt ?? -1) - (a.updatedAt ?? -1));

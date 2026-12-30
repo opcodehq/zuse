@@ -117,28 +117,40 @@ pub fn file_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
+fn is_markdown(file: &InternFile) -> bool {
+    file.path.to_lowercase().ends_with(".md")
+}
+
+/// The title a line of Markdown gives its document, when it is one.
+fn heading(line: &str) -> Option<String> {
+    let title = line.strip_prefix("# ")?;
+    let title = title.replace("**", "").replace('`', "").trim().to_owned();
+    (!title.is_empty()).then_some(title)
+}
+
 /// What a file calls itself: a Markdown file's first heading, else its name.
 pub fn document_title(file: &InternFile) -> String {
-    let name = file_name(&file.path);
-    if !name.to_lowercase().ends_with(".md") {
-        return name.to_owned();
-    }
-    file.content
-        .lines()
-        .find_map(|line| line.trim_end().strip_prefix("# "))
-        .map(|title| title.replace("**", "").replace('`', "").trim().to_owned())
-        .filter(|title| !title.is_empty())
-        .unwrap_or_else(|| name.to_owned())
+    is_markdown(file)
+        .then(|| file.content.lines().find_map(heading))
+        .flatten()
+        .unwrap_or_else(|| file_name(&file.path).to_owned())
 }
 
 /// The text under the title, without the heading the title came from when
 /// the file opens with it.
 pub fn document_body(file: &InternFile) -> &str {
-    let content = file.content.trim_start();
-    if !file.path.to_lowercase().ends_with(".md") || !content.starts_with("# ") {
-        return &file.content;
+    let mut rest = file.content.as_str();
+    while let Some((line, after)) = rest.split_once('\n')
+        && line.trim().is_empty()
+    {
+        rest = after;
     }
-    content.split_once('\n').map_or("", |(_, rest)| rest)
+    let (opening, body) = rest.split_once('\n').unwrap_or((rest, ""));
+    if is_markdown(file) && heading(opening).is_some() {
+        body
+    } else {
+        &file.content
+    }
 }
 
 /// The newest first. Files without a date keep the order they came in, last.

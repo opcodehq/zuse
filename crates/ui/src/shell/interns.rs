@@ -1281,6 +1281,7 @@ impl Shell {
         self.intern_ui.tabs.reset();
         self.intern_page_changed(history);
         self.intern_ui.tabs_intern = Some(intern_id.to_owned());
+        self.intern_ui.drive.leave();
     }
 
     /// A deleted Intern's panel tabs, settings page and menus close: they

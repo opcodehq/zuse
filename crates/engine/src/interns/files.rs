@@ -297,7 +297,8 @@ pub(super) fn delete_file(
 }
 
 /// Moves a live file to `to`, continuing any history a deleted file there
-/// left. It keeps its date: moving a file does not change what it says.
+/// left. It keeps its date, or stays without one: moving a file does not
+/// change what it says.
 fn relocate(
     tx: &rusqlite::Transaction<'_>,
     intern: &str,
@@ -309,16 +310,14 @@ fn relocate(
     check_free(tx, intern, to)?;
     let version = check_write(tx, intern, to)? + 1;
     insert(tx, intern, to, version, &content)?;
-    let written: Option<i64> = tx
-        .query_row(
-            "SELECT at FROM intern_file_times WHERE intern=?1 AND path=?2 AND version=?3",
-            params![intern, path, expected],
-            |r| r.get(0),
-        )
-        .optional()?;
-    if let Some(at) = written {
-        dated(tx, intern, to, version, at)?;
-    }
+    tx.execute(
+        "DELETE FROM intern_file_times WHERE intern=?1 AND path=?2 AND version=?3",
+        params![intern, to, version],
+    )?;
+    tx.execute(
+        "INSERT INTO intern_file_times SELECT intern,?4,?5,at FROM intern_file_times WHERE intern=?1 AND path=?2 AND version=?3",
+        params![intern, path, expected, to, version],
+    )?;
     Ok(())
 }
 
@@ -519,6 +518,15 @@ mod tests {
             },
         )
         .unwrap();
+        run(
+            &store,
+            InternAction::MoveFile {
+                path: "reports/b.md".into(),
+                to: "handoffs/b.md".into(),
+                expected_version: 1,
+            },
+        )
+        .unwrap();
         let all = store.files("release", true).unwrap();
         let at = |path: &str| all.iter().find(|f| f.path == path).unwrap().updated_at;
         let first = all
@@ -531,10 +539,10 @@ mod tests {
             first.updated_at,
             "a move keeps the date"
         );
-        assert_eq!(at("reports/b.md"), None);
+        assert_eq!(at("handoffs/b.md"), None, "a move gives no date either");
         let live = live_paths(&store);
-        assert_eq!(live[0].0, "handoffs/a.md");
-        assert_eq!(live[1].0, "reports/b.md");
+        assert_eq!(live[0].0, "handoffs/b.md", "the last one written is first");
+        assert_eq!(live[1].0, "handoffs/a.md");
     }
 
     #[test]

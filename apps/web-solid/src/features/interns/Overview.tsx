@@ -14,7 +14,7 @@ import { documentPreview } from "./files-model";
 import { IssueEditor } from "./Issue";
 import { overviewIssues, overviewThreadShown, progressOf } from "./issues-model";
 import { Chip, Heading, Progress } from "./panel-parts";
-import { openThread, setTab, statusLabel, workerLabel, workerMark } from "./state";
+import { openThread, statusLabel, workerLabel, workerMark } from "./state";
 import { THREAD_LOOKS } from "./thread-model";
 import { ThreadMarkIcon } from "./ThreadMark";
 import { IssueRow, showWork } from "./Work";
@@ -61,7 +61,7 @@ export function Overview(props: { intern: Intern; onOpenIssue: (id: string) => v
             <Show when={open().length} fallback={<p class="zp-hint">No open work.</p>}>
               <div class="zp-box">
                 <For each={open().slice(0, SHOWN)}>{issue => <IssueRow intern={props.intern} issue={issue} onOpen={props.onOpenIssue} />}</For>
-                <Show when={open().length > SHOWN}><button type="button" class="zp-line zp-more" onClick={() => setTab("issues")}><span class="zp-line-title">{open().length - SHOWN} more</span><Icon name="alt-arrow-right" size={11} /></button></Show>
+                <Show when={open().length > SHOWN}><button type="button" class="zp-line zp-more" onClick={() => showWork(props.intern.id, false)}><span class="zp-line-title">{open().length - SHOWN} more</span><Icon name="alt-arrow-right" size={11} /></button></Show>
               </div>
             </Show>
           </section>

@@ -31,6 +31,16 @@ pub(super) struct Drive {
     menu: popover::Popup<()>,
 }
 
+impl Drive {
+    /// Closes the search and the menu and lists from the top: the page they
+    /// were opened on is no longer on show.
+    pub(super) fn leave(&mut self) {
+        self.search = None;
+        self.more = 0;
+        self.menu = Default::default();
+    }
+}
+
 /// Where Drive goes once a command is done: the folder it put something in,
 /// and a file's old and new path.
 pub(in crate::shell) struct DriveStep {
@@ -111,10 +121,13 @@ impl Shell {
         folder: String,
         cx: &mut Context<Self>,
     ) {
+        // A command can finish after another Intern was opened.
+        let on_show = self.intern_ui.tabs_intern.as_deref() == Some(intern.as_str());
         let drive = &mut self.intern_ui.drive;
         drive.places.insert(intern, folder);
-        drive.search = None;
-        drive.more = 0;
+        if on_show {
+            drive.leave();
+        }
         cx.notify();
     }
 
@@ -836,6 +849,8 @@ impl Shell {
                 .debug_selector(move || id.into())
                 .role(gpui::Role::MenuItem)
                 .aria_label(label)
+                .tab_index(0)
+                .focus_visible(|s| s.bg(crate::theme::card_selected_bg()))
                 .text_size(crate::typography::text_sm())
                 .text_color(color)
                 .py(px(5.0))
