@@ -2,7 +2,7 @@
 //! keys. Unlike [`super::shell`] it never gives up: a command nobody can read
 //! completely must still ask before it touches a key. It leaves out what only
 //! looks like a name: a search pattern, a commit message, a here-document.
-use super::shell::{OPAQUE, SHELLS};
+use super::shell::{SHELLS, is_opaque, program_name};
 use std::iter::Peekable;
 use std::str::Chars;
 
@@ -174,13 +174,12 @@ fn arguments(words: &[String], continues: bool, depth: usize, found: &mut Vec<St
         }
     }
     let Some(program) = words.first() else { return };
-    let base = |word: &str| word.rsplit('/').next().unwrap_or(word).to_owned();
-    let mut program = base(program);
+    let mut program = program_name(program);
     // `sudo sh -c 'cat a.key'`: a script in one argument.
-    if OPAQUE.contains(&program.as_str())
+    if is_opaque(&program)
         || words
             .iter()
-            .any(|word| SHELLS.contains(&base(word).as_str()))
+            .any(|word| SHELLS.contains(&program_name(word).as_str()))
     {
         for script in words
             .iter()
@@ -290,6 +289,8 @@ mod tests {
             "python3 - <<E\nprint(1)\nE\ncat KEY",
             "cat - KEY <<'E'\nhello\nE",
             "A=1 cat KEY",
+            r"'C:\bin\pwsh.exe' -Command 'cat KEY | more'",
+            "cmd /c \"type KEY & more\"",
         ] {
             assert!(
                 operands(command).iter().any(|word| word == "KEY"),

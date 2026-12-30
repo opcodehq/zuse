@@ -390,7 +390,9 @@ fn file_grants_cover_the_project_a_folder_or_everything() {
     // Git's own folder, keys and other folders stay out.
     for path in [
         project.join(".git/hooks/pre-commit"),
+        project.join(".GIT/hooks/pre-commit"),
         project.join(".env"),
+        project.join(".ENV"),
         project.join("../notes/a.md"),
         notes.join("a.md"),
     ] {
@@ -503,6 +505,8 @@ fn only_real_credentials_force_a_prompt() {
     }
     for command in [
         "cat .env",
+        "cat .ENV",
+        "cat ID_RSA",
         "cat ~/.ssh/config",
         "cat a/b.key",
         "openssl x509 -in cert.pem",
@@ -541,6 +545,30 @@ fn only_real_credentials_force_a_prompt() {
         ),
     ] {
         assert!(forced(&asked(tool, cwd, input)), "{tool}");
+    }
+}
+
+/// Cmd and PowerShell take `\` for a folder, a search pattern doesn't.
+#[test]
+fn a_windows_path_to_a_key_forces_a_prompt() {
+    for (command, expected) in [
+        (r"type C:\project\.env", true),
+        (r"type config\.env", true),
+        (r"Get-Content \\server\home\id_rsa", true),
+        (r#"python -c "open(r'C:\project\.env').read()""#, true),
+        (
+            r"'C:\bin\pwsh.exe' -Command 'cat config\.env | Select -First 3'",
+            true,
+        ),
+        (r"type C:\project\notes.txt", false),
+        (r#"rg "process\.env|event\.key" src"#, false),
+        (r#"git commit -m "Say \"credentials\" once""#, false),
+    ] {
+        assert_eq!(
+            grants::command_touches_credentials(command, true),
+            expected,
+            "{command}"
+        );
     }
 }
 
