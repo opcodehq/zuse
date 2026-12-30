@@ -1,122 +1,246 @@
 ---
-title: "Capy alternative: open-source and cheaper options compared"
-description: "Looking for a Capy (capy.ai) alternative? What Capy does well, its 2026 pricing, and how Zuse, Devin, Conductor, OpenHands and first-party cloud agents compare. Updated 3 Dec 2026."
+title: "Capy alternatives: Capy vs Codex, Claude Code, Devin and more"
+seoTitle: "Capy alternatives: Capy vs Codex, Claude Code, Devin"
+description: "Capy alternatives compared: how Capy stacks up against Codex cloud, Claude Code cloud sessions, Devin, Replicas, T3 Code, Freebuff and Zuse."
 date: "2026-12-03"
+updated: "2026-12-31"
 category: "Guide"
-related: ["devin-alternatives", "conductor-alternative", "best-cloud-coding-agents"]
-timeToRead: "10 min read"
+related: ["t3-code-alternative", "best-cloud-coding-agents", "devin-alternatives"]
+timeToRead: "14 min read"
 authorName: "Zuse team"
 authorRole: "Product and engineering"
 authorAvatar: "/app-icon.png"
 labels: [{ name: "Comparison", hex: "#c9f34e" }]
 faq:
   - q: "Is Capy open source?"
-    a: "No. Capy is a closed-source commercial product from Scrapybara, Inc. It runs an open source program that gives credits to maintainers of public GitHub projects, but the product itself is proprietary. Open-source alternatives include Zuse (AGPL-3.0), OpenHands (MIT core), T3 Code (MIT) and Orca (MIT)."
+    a: "Capy is a commercial product from Scrapybara, Inc. If open source matters to you, Zuse is AGPL-3.0, T3 Code is MIT, Freebuff is Apache-2.0 and OpenHands is MIT."
   - q: "How much does Capy cost?"
-    a: "As of 3 December 2026, Capy is free on your own computers with your own subscriptions or keys. Capy Lite is $1 for the first week, then $20/month with 30,000 machine minutes, 250 review credits and $20 of model usage. Pro is $100/month, Max is $200/month, and Enterprise is custom. Paid plans are one subscription per organization with unlimited members."
-  - q: "Capy vs Devin: which is better?"
-    a: "They target the same job, an autonomous agent that opens pull requests, but price it differently. Capy charges per organization with unlimited members and machine minutes; Devin has Free, Pro $20/month, Max $200/month and a flat $80/month Teams plan for up to 100 members. Capy runs on many models and on your own computers for free; Devin adds Devin Desktop and enterprise VPC deployment."
-  - q: "What is the cheapest Capy alternative with cloud machines?"
-    a: "Zuse Cloud costs $1 for the first week (8 vCPU-hours), then $20/month for 160 vCPU-hours, 40 hours on a 4 vCPU / 16 GB computer. Capy Lite is the same price and includes $20 of model usage that Zuse does not, but its 30,000 minutes come to about 125 hours on a machine of the same size."
-  - q: "Can I use my Claude or ChatGPT subscription instead of Capy?"
-    a: "Capy itself accepts Claude Code (Pro or Max), Codex, GitHub Copilot and SuperGrok subscriptions. Zuse runs the first-party Claude Code, Codex and Grok agents on your accounts in its cloud, and many more agents locally."
+    a: "Capy Free is $0 and runs agents on your own computers. Capy Lite is $1 for the first week, then $20/month; Pro is $100/month, Max is $200/month and Enterprise is custom. Annual billing saves 20%."
+  - q: "How much does Capy cost for a small team?"
+    a: "Capy paid plans are one subscription per organization, with unlimited members and no per-seat charge. A small team can start on Lite at $1 for the first week, then $20/month, and SSO/SAML costs $100/month extra on Lite, Pro and Max."
+  - q: "Can I use my Claude or ChatGPT subscription with Capy?"
+    a: "Yes. Capy accepts Claude (Pro or Max), Codex, GitHub Copilot and SuperGrok subscriptions, plus API keys, on every plan, and never charges for those tokens. On a Claude subscription, Capy runs the Claude models on the Claude Agent SDK."
+  - q: "Does Capy work with GitLab?"
+    a: "No. Capy works with repositories on GitHub.com, and GitHub Enterprise Server and other git hosts aren't supported. Codex cloud, Replicas and Devin work with GitLab."
+  - q: "Capy vs Codex cloud: which should I use?"
+    a: "Codex cloud comes with ChatGPT Plus, Pro, Business and Enterprise, runs Codex, and can check out GitHub or GitLab repositories. Capy adds Captains and built-in review, and works only with GitHub.com."
+  - q: "Capy vs Claude Code: what's the difference?"
+    a: "Claude Code cloud sessions run Claude Code on Pro, Max, Ultra, Team and eligible Enterprise seats, with no separate charge for the cloud VM. On a Claude subscription, Capy runs the Claude models through the Claude Agent SDK."
+  - q: "Capy vs Devin: which is better for a team?"
+    a: "Capy charges one subscription per organization with unlimited members. Devin Teams is a flat $80/month for up to 100 members, and Devin supports GitHub, GitLab and Bitbucket, while Capy works only with GitHub.com."
+  - q: "Capy vs Replicas?"
+    a: "Replicas runs Claude Code, Codex, Grok Build and other agents in cloud Linux VMs, works with GitHub and GitLab, and its Developer plan is $50/month including $50 of usage. Capy works only with GitHub.com and charges one subscription per organization with unlimited members."
+  - q: "Capy vs Freebuff?"
+    a: "Freebuff Code is a free, ad-funded coding agent with free cloud VMs, and its Free plan has a daily allowance of 30 hours refilled daily. Capy Free runs on your own computers, and Capy's cloud machines start with Lite at $1 for the first week, then $20/month."
+  - q: "Capy vs T3 Code?"
+    a: "T3 Code is free and open source (MIT) and runs coding agents on computers you provide, using your existing agent subscription or API key. Capy is hosted, with cloud machines on paid plans, Captains and built-in review."
 ---
 
-**Short answer:** Capy is a strong choice for teams that want hosted "agent swarms": Captain agents that split up a backlog, built-in code review, Slack and Linear, cloud machines and unlimited seats on one plan. Look elsewhere if you want **open source**, want to run **the first-party Claude Code or Codex CLIs** rather than Capy's own agent, or just want **one person's cloud agent** without a team platform. [Zuse](/) is the closest open-source alternative with hosted computers, at the same $1-then-$20 entry price as Capy Lite. Devin, Conductor, OpenHands and the cloud modes in Codex and Claude Code are the other honest options.
+**Short answer:** Stay on Capy if your team wants Captains that coordinate many agents, built-in PR review, and unlimited members on one organization plan. Look elsewhere if you want open-source code or a GitLab repository. If you already pay for ChatGPT Plus or Claude Pro and use only Codex or Claude Code, their built-in cloud modes may be enough. [Zuse](/) is open source, runs agents such as Claude Code and Codex on your own computer for free during beta, and its Cloud plan costs $1 for the first week, then $20/month, the same entry price as Capy Lite.
 
-We build Zuse, so check the links. Capy details link to [capy.ai/pricing](https://capy.ai/pricing), [docs.capy.ai](https://docs.capy.ai) and the [Capy home page](https://capy.ai). Updated 3 December 2026.
+We make Zuse.
 
-## What Capy is good at
+## Pick by situation
 
-- **Orchestration at scale.** "Capy Captains are long-lived orchestrator agents. One Captain orchestrates hundreds of agents" on your backlog ([home page](https://capy.ai)).
-- **One plan for the whole team.** "Paid plans are one subscription per organization, with unlimited members and no per-seat charge" ([pricing](https://capy.ai/pricing)).
-- **Free on your own computers.** The Free plan runs agents on your own machines with your own subscriptions and keys, and includes 100 review credits a month.
-- **Many models, your subscriptions too.** Its [FAQ](https://docs.capy.ai/faq) lists Claude Code (Claude Pro or Max), Codex, GitHub Copilot and SuperGrok subscriptions. On Capy credits, model tokens are billed at list price with "0% markup."
-- **Cloud machines with clear units.** One machine minute is one minute on a 1 CPU / 4 GB machine; larger machines use minutes faster. Sizes run from 1 vCPU / 4 GB to 16 vCPU / 128 GB.
-- **Review, mobile QA, integrations.** Built-in PR review with review credits, cloud iPhone and Android phones on Pro and up, and integrations such as GitHub, Slack, Linear and Vercel.
-- **Enterprise basics.** SOC 2 Type II, SSO and audit logs, and zero data retention on request.
-
-## Capy pricing (3 December 2026)
-
-| Plan | Price | Included each month |
+| Your situation | Pick | Why |
 | --- | --- | --- |
-| Free | $0 | Your own computers, subscriptions and keys; 100 review credits |
-| Lite | $1 first week, then $20/mo | 30,000 machine minutes, 250 review credits, $20 model usage, machines up to 4 CPU / 16 GB |
-| Pro | $100/mo | 150,000 minutes, 1,250 review credits, $100 model usage, up to 8 CPU / 32 GB, mobile builds and devices |
-| Max | $200/mo | 300,000 minutes, 2,500 review credits, $200 model usage, up to 16 CPU / 64 GB |
-| Enterprise | Custom | SOC 2 Type II, SSO, audit logs, SLA |
+| Your team wants orchestrator agents, built-in review and unlimited members on one bill | Capy | Captains coordinate many agents, Capy reviews PRs and fixes CI failures, and paid plans have unlimited members per organization |
+| You already pay for ChatGPT Plus and only use Codex | Codex cloud | Included on Plus, Pro, Business and Enterprise, with GitHub or GitLab |
+| You already pay for Claude Pro or Max and only use Claude | Claude Code cloud sessions | Included on those plans, with no separate charge for the cloud VM |
+| You want Claude Code, Codex, Grok Build and other agents in cloud VMs, including on GitLab | Replicas | Runs Claude Code, Codex, Grok Build and others, and supports GitHub and GitLab |
+| You need GitLab or Bitbucket, or a VPC deployment | Devin | Supports GitHub, GitLab and Bitbucket; Enterprise offers VPC deployment |
+| You want free and local, running agents on computers you provide | T3 Code | Free and MIT-licensed; runs agents on computers you provide |
+| You want free, with cloud VMs | Freebuff | Free, ad-funded, with free cloud VMs and a daily allowance |
+| You want open source, with cloud chats on your own Codex, Claude or Grok account | Zuse | AGPL-3.0; Cloud chats run on your own Codex, Claude or Grok account |
 
-Annual billing saves 20%. After included minutes, machines cost $0.10 per 60 machine minutes in Capy credits. Source: [capy.ai/pricing](https://capy.ai/pricing).
+## What Capy does well
 
-## Why people look for a Capy alternative
+Capy is a hosted agent platform pitched at engineering teams as "agent swarms" ([Capy](https://capy.ai)). Its strengths are coordination, review and team billing.
 
-1. **It is closed source.** You cannot audit or self-build it. That rules it out for some teams.
-2. **It is Capy's agent, not the vendor CLIs.** Capy runs its own agent on the model you pick. Your Claude or ChatGPT plan pays for tokens, but you are not running the official Claude Code or Codex agent.
-3. **A team platform is more than some people need.** Captains, review credits, automations and an org balance are great for teams. A solo developer who wants "run this task while my laptop is closed" may want something simpler.
-4. **Repositories go through GitHub.** Capy's docs describe pull requests through the Capy GitHub App. If you work on GitLab or Bitbucket, check before you commit.
+- **Captains.** "Capy Captains are long-lived orchestrator agents. One Captain orchestrates hundreds of agents and ships thousands of features, and only tells you what needs you." Since 18 December 2026, Captains can run a swarm with `/swarm`, splitting work into waves of crew threads on cloud machines, and can run goals with `/goal` ([changelog](https://capy.ai/changelog)).
+- **Built-in review.** Capy fixes CI failures, review comments and merge conflicts as they happen, looping until the PR is ready to merge.
+- **One plan for the whole team.** Paid plans are one subscription per organization, with unlimited members and no per-seat charge ([pricing](https://capy.ai/pricing)).
+- **Your subscriptions.** Capy accepts Claude (Pro or Max), Codex, GitHub Copilot and SuperGrok subscriptions, and API keys, on every plan, and never charges for those tokens ([FAQ](https://docs.capy.ai/faq)).
+- **Your own machines.** Since 25 December 2026, organizations on any paid plan can run Capy's cloud threads on their own machines through Docks. Time on a dock doesn't use the plan's machine minutes or Capy credits ([Docks docs](https://docs.capy.ai/docks)).
+- **Mobile testing.** On Pro and up, Capy installs your build on a cloud iPhone or Android phone and taps through it.
+- **Where you use it.** Capy has web and desktop apps on macOS, Windows and Linux, and you can start it from Slack or Linear.
 
-## The alternatives
+The tradeoffs: Capy works only with repositories on GitHub.com, and its cloud machines run Linux only.
 
-### Zuse: open source, first-party agents, hosted computers
+## What Capy costs
 
-[Zuse](/) is an [AGPL-3.0](https://github.com/opcodehq/zuse) workspace that runs the official agents you already use, such as Claude Code, Codex, Cursor, OpenCode, Grok and Devin, in parallel chats with Git worktrees, diffs and pull-request review. Desktop builds cover macOS, Windows x64 and Linux x64 and ARM64. Local use is free during the beta.
+![Capy pricing page showing the Free plan at $0 for your own computers, Capy Lite at $1 for the first week then $20/month, Capy Pro at $100/month and Capy Max at $200/month](/blog/capy-alternative/capy-pricing.png)
 
-**Zuse Cloud** runs a chat on a computer Zuse runs and bills ([pricing](/pricing)):
+| Plan | Price | What it includes |
+| --- | --- | --- |
+| Free | $0 | Agents on your own computers, your own subscriptions and keys, 4 free models, 100 review credits a month |
+| Lite | $1 first week, then $20/mo | 30,000 machine minutes, 250 review credits, $20 of model usage, machines up to 4 CPU / 16 GB |
+| Pro | $100/mo | Adds mobile builds and devices |
+| Max | $200/mo | For teams running parallel |
+| Enterprise | Custom | SSO/SAML included; your own cloud on request |
 
-- **Cloud:** $1 for the first week (8 vCPU-hours), then $20/month for 160 vCPU-hours. That is 40 hours on a Standard 4 vCPU / 16 GB computer, or 20 hours on a Large 8 vCPU / 32 GB computer.
-- **Cloud Max:** $50/month for 400 vCPU-hours.
-- **No model charges.** Zuse never bills model tokens. Cloud chats run Codex, Claude or Grok on your own account ([cloud setup](https://docs.zuse.sh/how-to/cloud-start-chat)).
+Annual billing saves 20%. Lite's 30,000 machine minutes come to 7,500 minutes, or 125 hours, on the default 4 CPU / 16 GB machine. A machine counts only while it's awake, plus a 2-minute wind-down.
 
-Compared with Capy Lite at the same price: Capy includes $20 of model usage and 250 review credits, which Zuse does not. Zuse gives you 40 hours on a 4 vCPU / 16 GB computer against about 125 for Capy's 30,000 minutes on its 4 vCPU / 16 GB Large size. Capy has Captains, built-in review and unlimited members; Zuse is built for one developer running the first-party agents. Zuse Cloud also needs GitHub, and supports fewer agents in the cloud than locally.
+Three of the four free models on Free (DeepSeek V4.1 Flash 1214, DeepSeek V4.1 Flash 1017 and GLM-5.3-Flash) are free only in the United States, Canada, United Kingdom and Australia, and show a small ad card above the composer.
 
-### Devin: the autonomous engineer, now with a flat Teams plan
+On security, Capy includes SOC 2 Type II and an audit log on every plan. SSO/SAML is a $100/month add-on on Lite, Pro and Max, and is included on Enterprise.
 
-[Devin](https://devin.ai) by Cognition has Free ($0, light quota, Devin Desktop), Pro ($20/month, cloud agents, can use your ChatGPT plan), Max ($200/month), Teams ($80/month flat for up to 100 members, shared credits, SSO) and Enterprise (ACU-based, VPC deployment) ([pricing](https://devin.ai/pricing)). It connects to GitHub, GitLab and Bitbucket and works from Slack, Teams, Linear and Jira. Choose Devin over Capy if you need GitLab or Bitbucket or VPC deployment. See [Zuse vs Devin](/blog/zuse-vs-devin) and [Devin alternatives](/blog/devin-alternatives).
+## Why people look past Capy
 
-### Conductor: parallel agents on a Mac
+- **Your code is on GitLab or another host.** Capy works with repositories on GitHub.com. GitHub Enterprise Server and other git hosts aren't supported ([Capy GitHub docs](https://docs.capy.ai/integrations/github)).
+- **Open source matters to you.** Zuse is AGPL-3.0, T3 Code is MIT, Freebuff is Apache-2.0 and OpenHands is MIT.
+- **You work alone.** Capy's headline features, Captains and unlimited members on one bill, are built around teams. A solo developer may get what they need from a plan they already pay for.
 
-[Conductor](https://www.conductor.build) runs Claude Code, Codex, Cursor, OpenCode and Muse Code in parallel worktrees on macOS only, with cloud workspaces on paid plans that have no published price yet. It joined Meta in November 2026. Pick it if you want the official CLIs with Mac polish. See our [Conductor alternative guide](/blog/conductor-alternative).
+## Capy vs Codex cloud
 
-### OpenHands: open source you can self-host
+[Codex cloud](https://developers.openai.com/codex/cloud) takes coding tasks in the cloud, from investigating bugs to building features, and you review changes and continue from the web, mobile or desktop app. Each task has its own workspace and can keep working while your computer is asleep.
 
-[OpenHands](https://github.com/OpenHands/OpenHands) has an MIT-licensed core you can run on your own infrastructure, plus a hosted cloud. Choose it if self-hosting the agent itself is the requirement. See [OpenHands vs Zuse](/blog/openhands-vs-zuse).
+| | Capy | Codex cloud |
+| --- | --- | --- |
+| Agent | Capy's agent (a Claude plan runs on the Claude Agent SDK) | Codex |
+| Price to start | Lite: $1 first week, then $20/mo | ChatGPT Plus: $20/mo |
+| Model usage | Included usage, or your subscriptions | Shares your plan's usage allowance with local messages |
+| Git hosts | GitHub.com | GitHub or GitLab |
+| Team billing | One plan per organization, unlimited members | Business: $20/user/month billed annually, $25 monthly |
 
-### First-party cloud agents
+Codex cloud is available on ChatGPT Plus, Pro, Business and Enterprise, not with an API key ([Codex pricing](https://developers.openai.com/codex/pricing)). Weekly limits may also apply to the shared allowance.
 
-OpenAI's Codex and Anthropic's Claude Code both offer cloud tasks on their paid plans, and Cursor has cloud agents. If you use only one model vendor, these are the simplest swap. Check [OpenAI](https://developers.openai.com/codex), [Anthropic](https://www.anthropic.com/claude-code) and [Cursor's docs](https://cursor.com/docs/cloud-agent) for current plans and limits.
+Pick Codex cloud if you already pay for ChatGPT and only use Codex, or if your repositories are on GitLab. Pick Capy if you want Captains, built-in review, or several model subscriptions in one place.
 
-### Free local options
+## Capy vs Claude Code cloud sessions
 
-If you never needed Capy's cloud, [T3 Code](https://t3.codes) (MIT) and [Orca](https://orca.dev) (MIT) are free, open-source desktop apps that drive your installed agents on macOS, Windows and Linux.
+[Claude Code cloud sessions](https://code.claude.com/docs/en/claude-code-on-the-web) run on cloud infrastructure. The session keeps running after you close your laptop, and you can check on it or steer it from any device.
+
+| | Capy | Claude Code cloud sessions |
+| --- | --- | --- |
+| Agent | Capy's agent (a Claude plan runs on the Claude Agent SDK) | Claude Code |
+| Price to start | Lite: $1 first week, then $20/mo | Claude Pro: $20/mo, or $17/mo billed annually |
+| Model usage | Included usage, or your subscriptions | Counts toward your plan's usage limits; no separate charge for the cloud VM |
+| Git hosts | GitHub.com | GitHub for cloning and pull requests |
+| Own infrastructure | Docks on paid plans | Self-hosted environments on Team and Enterprise |
+
+Cloud sessions are available on Pro, Max, Ultra and Team plans, and for Enterprise users with a seat that includes Claude Code. Running multiple tasks in parallel consumes more rate limits proportionately. Cloning and pull requests in Anthropic-hosted sessions require GitHub; a GitLab or Bitbucket repository can be sent as a local bundle, but the session can't push results back. Claude Code Projects, in public beta, let Claude coordinate related work as parallel cloud sessions.
+
+Pick Claude Code cloud sessions if you already pay for Claude and only use Claude. Pick Capy if you want built-in review, or if your team wants one organization plan.
+
+## Capy vs Devin
+
+[Devin](https://devin.ai) is Cognition's autonomous AI software engineer that can write, run and test code.
+
+![Devin pricing page with the Teams and Enterprise tab selected, showing Teams at $80 per month with shared on-demand credits for up to 100 members](/blog/capy-alternative/devin-pricing.png)
+
+- **Price.** Devin Free is $0 with a light quota. Pro is $20/month and includes cloud agents. Max is $200/month ([Devin pricing](https://devin.ai/pricing)).
+- **Teams.** Devin Teams is a flat $80/month for up to 100 members, with no per-seat price. Capy also avoids per-seat charges, with unlimited members per organization.
+- **Git hosts.** Devin supports GitHub, GitLab and Bitbucket.
+- **Your ChatGPT plan.** Devin Pro can use your ChatGPT plan.
+- **VPC.** Devin Enterprise offers deployment in your virtual private cloud.
+
+Pick Devin over Capy if you need GitLab or Bitbucket, or VPC deployment. See [Zuse vs Devin](/blog/zuse-vs-devin) and [Devin alternatives](/blog/devin-alternatives).
+
+## Capy vs Replicas
+
+[Replicas](https://replicas.dev) runs Claude Code, Codex, Grok Build, Gemini, Muse Code, OpenCode or Pi, each in its own Linux VM, and returns pull requests. In the week of 19 December 2026, Replicas renamed its Cursor agent to Grok Build.
+
+![Replicas pricing page showing Developer at $50/month including $50 of usage, Team from $200/month, and Enterprise custom with BYOC](/blog/capy-alternative/replicas-pricing.png)
+
+- **Price.** Replicas starts with $100 of free usage and no time limit. Developer is $50/month and includes $50 of usage. Team starts at $200/month, and Enterprise is custom with BYOC ([Replicas pricing](https://replicas.dev/pricing)).
+- **Billing.** Replicas bills per workspace minute. A large workspace (4 vCPU, 16 GB) costs $0.008/min from included usage and $0.012/min after. Idle and archived workspaces cost nothing, and after 72 hours without activity the machine is deleted.
+- **Models.** Model costs are not included, and agents use your own model account.
+- **Git hosts.** Replicas works from Slack, Linear, GitHub, GitLab or the dashboard, and supports GitHub and GitLab.
+- **Desktop.** Replicas has a desktop app for macOS, Windows and Linux.
+
+Pick Replicas over Capy if you want Claude Code, Codex or Grok Build in cloud VMs, or if your code is on GitLab. Pick Capy if you want built-in review and one organization plan for unlimited members.
+
+## Capy vs T3 Code
+
+[T3 Code](https://t3.codes) runs the coding agents on your machine and gives them one interface. It is free and open source under the MIT License.
+
+- **Where it runs.** T3 Code runs agents on computers you provide. Its desktop app runs on macOS, Windows and Linux, and a phone or browser controls a host.
+- **Models.** T3 Code uses your existing agent subscription or API key. It added built-in GitHub Copilot in v0.1.18 on 26 December 2026.
+- **Capy's free tier.** Capy Free also runs agents on your own computers with your own subscriptions and keys.
+
+Pick T3 Code if you want a free, open-source app for agents on your own machine and don't need hosted computers. For the full comparison of T3 Code and its alternatives, see [T3 Code alternatives](/blog/t3-code-alternative).
+
+## Capy vs Freebuff
+
+[Freebuff Code](https://freebuff.com/code) is a free, ad-funded coding agent on desktop, web, phone and terminal. It offers free cloud VMs that keep building after your laptop closes.
+
+![Freebuff plans page showing Free at $0/month with 30 hours refilled daily, Starter at $8, Plus at $25 and Pro at $60 per month](/blog/capy-alternative/freebuff-plans.png)
+
+- **Price.** Freebuff's Free plan is $0 with no card. Optional paid plans are Starter $8, Plus $25 and Pro $60 per month ([Freebuff plans](https://freebuff.com/plans)).
+- **The daily allowance.** Freebuff describes itself as unlimited, but the Free plan lists 30 hours refilled daily. Freebuff says use is unlimited in 16 countries, including the US, UK, Canada, Germany and Australia, and at least five hours a day everywhere else.
+- **Models.** Freebuff can run on your Claude subscription or ChatGPT sign-in, or your API keys.
+- **GitHub.** Freebuff connects GitHub repositories and can push a branch and open a pull request.
+- **License.** The Freebuff repository is Apache-2.0 licensed.
+
+Pick Freebuff if you want free cloud VMs and can live within the daily allowance. Pick Capy if you want Captains, built-in review and predictable paid plans.
+
+## Zuse: open source, with cloud chats on your own Codex, Claude or Grok account
+
+[Zuse](/) is open source under AGPL-3.0. Locally it runs Claude Code, Codex, Cursor, Devin, Grok, Hermes, Kiro, Muse Code, OpenCode, Pi, Oh My Pi, Antigravity, the Zuse agent and any ACP agent in one workspace. Desktop builds cover macOS (Apple silicon and Intel), Windows x64, and Linux x64 and ARM64.
+
+![Zuse pricing page with the headline "Local is free during beta." and plans Free at $0 during beta, Cloud at $1 for the first week then $20/month, and Cloud Max from $50/month](/blog/capy-alternative/zuse-pricing.png)
+
+- **Local.** Free during beta: agents on your own computer, your own subscriptions and keys, parallel chats and worktrees, and diff review ([pricing](/pricing)).
+- **Cloud.** $1 for the first week (8 vCPU-hours), then $20/month for 160 vCPU-hours. That is 40 hours on a Standard 4 vCPU / 16 GB computer, or 20 hours on a Large 8 vCPU / 32 GB computer.
+- **Cloud Max.** From $50/month, with 400 vCPU-hours a month.
+- **Models.** Cloud chats sign in with your own Codex, Claude or Grok account, and Zuse never charges for model tokens.
+- **Extra time.** $0.50 per Standard hour or $1 per Large hour. Only awake time counts, and a computer sleeps after about 10 quiet minutes.
+- **Cloud details.** Every cloud chat gets a fresh computer and checks out only its repository, on a fresh branch. Cloud chats work on GitHub repositories you connect to Zuse Cloud.
+
+Compared with Capy Lite at the same entry price: Capy Lite includes $20 of model usage and 250 review credits, and its 30,000 machine minutes come to 125 hours on its 4 CPU / 16 GB machine. Zuse Cloud gives 40 hours on a Standard 4 vCPU / 16 GB computer, and you bring your own agent account. Capy has Captains and built-in review. Zuse is open source.
+
+Zuse also has Interns, persistent coordinators that start and message worker threads. Interns are experimental and off by default; you turn them on under Settings → Experimental → Interns. You can start cloud chats from Slack by mentioning @Zuse, or from a GitHub issue by mentioning @zusehq.
+
+## Conductor and OpenHands in brief
+
+**Conductor** now presents itself as a cloud agent platform from Meta: "Run a team of coding agents in the cloud." It runs the first-party Claude Code, Codex, Cursor, OpenCode, Muse Code and Antigravity agents, and its desktop app is offered for macOS. Cloud workspaces are on Pro, Teams or Enterprise plans, with no extra cloud fee for now, and support GitHub repositories only ([Conductor cloud FAQ](https://www.conductor.build/docs/cloud/faq)). See our [Conductor alternative guide](/blog/conductor-alternative).
+
+**OpenHands** is MIT-licensed and can run locally or be self-hosted. On 21 December 2026, OpenHands announced it is joining micro1, and said nothing changes for users. See [OpenHands vs Zuse](/blog/openhands-vs-zuse).
 
 ## Comparison table
 
-Updated 3 December 2026.
+Hosted options:
 
-| | Capy | Zuse | Devin | Conductor |
+| | Capy | Codex cloud | Claude Code cloud | Devin | Replicas | Zuse Cloud |
+| --- | --- | --- | --- | --- | --- | --- |
+| Agent | Capy's agent (a Claude plan runs on the Claude Agent SDK) | Codex | Claude Code | Devin | Claude Code, Codex, Grok Build, others | Codex, Claude or Grok |
+| Entry price | Lite: $1 first week, then $20/mo | Plus: $20/mo | Pro: $20/mo | Pro: $20/mo | $100 free usage, then $50/mo | $1 first week, then $20/mo |
+| Model billing | Included usage, or your subscriptions | Plan allowance | Plan allowance | Usage allowance; ChatGPT plan on Pro | Your own model account | Your own account |
+| Git hosts | GitHub.com | GitHub or GitLab | GitHub for cloning and PRs | GitHub, GitLab, Bitbucket | GitHub and GitLab | GitHub |
+| Team pricing | Unlimited members, one plan per org | Business per user | Team plan | Teams $80/mo flat, up to 100 members | Team from $200/mo | Enterprise by contact |
+
+Free and local options:
+
+| | Capy Free | T3 Code | Freebuff | Zuse Local |
 | --- | --- | --- | --- | --- |
-| License | Proprietary | AGPL-3.0 | Proprietary | Proprietary |
-| Free tier | Free on your own computers | Local free (beta); cloud is paid | Free, light quota | Free local Mac app |
-| Entry cloud plan | Lite: $1 first week, then $20/mo | Cloud: $1 first week, then $20/mo | Pro $20/mo | Pro (price not published) |
-| Team pricing | Unlimited members, one plan per org | Contact for Enterprise | Teams $80/mo flat, up to 100 members | Teams, invite only |
-| Agent | Capy's agent on many models | First-party Claude Code, Codex, Grok (cloud) and many more locally | Devin | Claude Code, Codex, Cursor, OpenCode, Muse Code |
-| Model tokens | Included usage, or your subscriptions | Your accounts; Zuse never bills tokens | Credits; Pro can use a ChatGPT plan | Your subscriptions or keys |
-| Git hosts | GitHub | GitHub (cloud) | GitHub, GitLab, Bitbucket | GitHub |
-| Desktop | macOS, Windows, Linux | macOS, Windows x64, Linux x64/ARM64 | Devin Desktop | macOS only |
+| Price | $0 | Free | Free, ad-funded; paid plans optional | Free during beta |
+| Where it runs | Your own computers | Computers you provide | Desktop, web, phone, terminal; free cloud VMs | Your own computer |
+| Open source | Not stated | MIT | Apache-2.0 | AGPL-3.0 |
+| Models | Own subscriptions and keys, 4 free models | Existing agent subscription or API key | Claude subscription, ChatGPT sign-in or API keys | Own subscriptions and keys |
+
+## Who should not pick Zuse
+
+- **Your team wants Captains, built-in PR review and unlimited members on one plan.** Capy has these. In Zuse, you read the diff yourself, or open another conversation in the same chat so a second agent can review the same files.
+- **Your code is on GitLab or Bitbucket.** Zuse Cloud works on GitHub repositories. Devin supports GitHub, GitLab and Bitbucket, and Replicas supports GitHub and GitLab.
+- **You only use Codex or Claude Code and already pay for Plus or Pro.** Codex cloud and Claude Code cloud sessions come with those plans and may be enough.
+- **You want agents to test mobile builds on cloud phones.** Capy offers mobile builds and devices on Pro and up.
+- **You need a VPC or your own infrastructure today.** Capy offers Docks on paid plans and your own cloud on request for Enterprise, Replicas Enterprise offers BYOC, and Devin Enterprise offers VPC deployment.
 
 ## Moving from Capy to Zuse
 
-1. **Merge or push open Capy branches.** Capy opens pull requests through its GitHub App, so your work is already on GitHub.
-2. **Install Zuse** and add the repository as a project. Locally, Zuse reuses the agent CLIs and logins you already have ([provider setup](https://docs.zuse.sh/providers/setup)).
-3. **Recreate shared instructions.** Zuse reads your repository's `AGENTS.md`, and Cloud has machine-level instructions and a setup script under **Settings → Cloud computer → Machine** ([cloud computers](https://docs.zuse.sh/how-to/choose-cloud-provider)).
-4. **Start a Cloud chat** on a GitHub repository with a Codex, Claude or Grok account. The first week is $1.
-5. **Replace Capy review with your own loop:** ask a second agent to review in another conversation tab of the same chat, and read the diff and checks before merging. See [review the evidence](/blog/review-the-evidence).
+1. **Merge or push open Capy branches.** Your Capy work lives in your GitHub.com repository, so it stays there.
+2. **Install Zuse** from the [download page](/download) and add the repository as a project ([provider setup](https://docs.zuse.sh/providers/setup)).
+3. **Set shared instructions.** Cloud computer instructions are given to every agent in every new chat, alongside the repository's own `AGENTS.md`. You set them under Settings → Cloud computer → Machine ([cloud computers](https://docs.zuse.sh/how-to/choose-cloud-provider)).
+4. **Start a Cloud chat** on a GitHub repository with a Codex, Claude or Grok account ([start a cloud chat](https://docs.zuse.sh/how-to/cloud-start-chat)). The first week is $1.
+5. **Replace Capy review with your own loop.** Open another conversation in the same chat when another agent should review or take over the same files, and read the diff before merging. See [review the evidence](/blog/review-the-evidence).
 
 ## Bottom line
 
-- **Stay on Capy** if you are a team that wants Captains, built-in review, mobile QA and unlimited seats on one bill.
-- **Pick Zuse** if you want open source, the official agents, and a hosted computer for $20/month.
-- **Pick Devin** for GitLab or Bitbucket, a flat team price, or VPC deployment.
-- **Pick Conductor** for official CLIs on a Mac.
+- **Stay on Capy** if your team wants Captains, built-in review and unlimited members on one bill.
+- **Use Codex cloud or Claude Code cloud sessions** if you already pay for Plus or Pro and use only that vendor's agent.
+- **Pick Replicas or Devin** if your repositories are on GitLab; Devin also supports Bitbucket.
+- **Pick T3 Code or Freebuff** if free matters most: T3 Code on your own machines, Freebuff with free cloud VMs and a daily allowance.
+- **Pick Zuse** if you want open source, locally for free during beta or in a hosted computer.
 
-Compare more tools in the [cloud coding agents directory](/cloud-coding-agents) and [the best cloud coding agents in 2026](/blog/best-cloud-coding-agents).
+If Zuse fits, [download it](/download), add a GitHub repository, and start one Cloud chat with your Codex, Claude or Grok account to see how it works on a hosted computer.
