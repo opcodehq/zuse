@@ -1,5 +1,6 @@
 //! First-party Slack ingress and durable delivery alongside the cloud API.
 //! This module owns bot credentials; public settings contain identifiers only.
+mod alerts;
 mod channel;
 mod context;
 mod files;
@@ -118,6 +119,8 @@ pub struct Slack {
     http: reqwest::Client,
     api_origin: String,
     retry_after: Arc<std::sync::atomic::AtomicI64>,
+    /// Who is told about operator alerts, if anyone.
+    operator: Option<Arc<alerts::Operator>>,
 }
 impl Slack {
     pub async fn connect(app: AppState, config: Config, pool: PgPool) -> anyhow::Result<Self> {
@@ -178,6 +181,14 @@ impl Slack {
             wakes,
             "Apply 0124_delivery_wakeups.sql before enabling Slack"
         );
+        let operator = alerts::Operator::from_env()?.map(Arc::new);
+        if operator.is_some() {
+            let told: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='zuse_rust_operator_alerts' AND column_name='told_at')").fetch_one(&pool).await?;
+            anyhow::ensure!(
+                told,
+                "Apply 0126_tell_operator_alerts.sql before setting ZUSE_OPERATOR_ALERTS_SLACK"
+            );
+        }
         let master = MasterKey::parse(
             &std::env::var("CLOUD_DATA_ENCRYPTION_KEY")
                 .or_else(|_| std::env::var("CLOUD_CREDENTIAL_VAULT_KEY"))?,
@@ -200,6 +211,7 @@ impl Slack {
             #[cfg(feature = "local-acceptance")]
             api_origin: crate::local_acceptance::fixture_url("/fixture-chat-app/api")?,
             retry_after: Arc::new(std::sync::atomic::AtomicI64::new(0)),
+            operator,
         })
     }
     pub fn router(self) -> Router {

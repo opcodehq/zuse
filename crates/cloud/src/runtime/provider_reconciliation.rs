@@ -54,6 +54,8 @@ const LIST_TIMEOUT: Duration = Duration::from_secs(120);
 const ACTION_TIMEOUT: Duration = Duration::from_secs(60);
 /// Machines classified per facts query.
 const BATCH: usize = 200;
+/// How full the provider account is when that is flagged.
+const NEARLY_FULL_PERCENT: i64 = 85;
 
 /// What the pass may do. Unset means `dry-run`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -124,6 +126,9 @@ pub struct Config {
     pub drift_alert_ms: i64,
     /// ... and so is the day when the totals over all owned machines do.
     pub drift_total_alert_ms: i64,
+    /// How many machines the provider account may hold, every environment on
+    /// it together. Nearly full is flagged: once full, no computer starts.
+    pub machine_limit: i64,
     /// Where our own meter (Boxd billing settlement) starts: its cutover.
     /// `None` when settlement is off, so there is no meter to compare.
     pub meter_since_ms: Option<i64>,
@@ -205,6 +210,7 @@ impl Config {
                 MINUTE,
                 30 * 24 * HOUR,
             )?,
+            machine_limit: number("ZUSE_CLOUD_MACHINE_LIMIT", 100, 1, 1_000_000)?,
             // Settlement validates this configuration at startup; a broken
             // one leaves nothing settled, so nothing to compare here either.
             meter_since_ms: crate::billing::BoxdSettlementConfig::from_lookup(&env)
@@ -549,6 +555,9 @@ pub struct Summary {
     /// Machines this environment does not own, awake for the cost alert
     /// bound (`provider-machine:awake-not-recorded-here`).
     pub foreign_awake: usize,
+    /// Finished Intern threads archived to give their computers back
+    /// (`lifecycle::finished_threads`).
+    pub threads_archived: usize,
     /// Actions skipped by dry-run or still inside their confirmation window.
     pub deferred: usize,
     pub errors: Vec<String>,
@@ -614,7 +623,15 @@ impl RuntimeControl {
             return Ok(None);
         };
         match self.reconcile_machines(registry, config, now).await {
-            Ok(summary) => {
+            Ok(mut summary) => {
+                // Not a disagreement with the provider, so every mode does it.
+                match self.archive_finished_threads(now).await {
+                    Ok(archived) => summary.threads_archived = archived,
+                    Err(error) => {
+                        tracing::warn!(?error, "Finished Intern threads kept their computers");
+                        summary.errors.push("finished-threads".into());
+                    }
+                }
                 let next = clock().max(now).saturating_add(config.interval_ms);
                 self.finish_reconciliation(
                     MACHINES_TASK,
@@ -667,6 +684,7 @@ impl RuntimeControl {
                     continue;
                 }
             };
+            self.check_room(id, listing.len(), config, now).await?;
             self.reconcile_listing(&*provider, id, &listing, config, now, &mut summary)
                 .await?;
         }
@@ -729,6 +747,37 @@ impl RuntimeControl {
             }
         }
         Ok(facts)
+    }
+
+    /// Flags a provider account that is nearly full. `held` counts machines of
+    /// other environments too: they share the limit.
+    async fn check_room(
+        &self,
+        id: ProviderId,
+        held: usize,
+        config: &Config,
+        now: i64,
+    ) -> Result<(), ApiError> {
+        const KIND: &str = "cost:machines-near-limit";
+        let limit = config.machine_limit;
+        let held = i64::try_from(held).unwrap_or(i64::MAX);
+        if held >= limit * NEARLY_FULL_PERCENT / 100 {
+            return self
+                .record_alert(
+                    KIND,
+                    id.as_str(),
+                    &format!(
+                        "{held} of {limit} computers in use at {}; at {limit} no new chat can start",
+                        id.as_str()
+                    ),
+                    json!({"held":held,"limit":limit}),
+                    now,
+                )
+                .await;
+        }
+        sqlx::query("UPDATE zuse_rust_operator_alerts SET resolved_at=$3 WHERE kind=$1 AND subject=$2 AND resolved_at IS NULL")
+            .bind(KIND).bind(id.as_str()).bind(now).execute(&self.pool).await?;
+        Ok(())
     }
 
     async fn reconcile_listing(

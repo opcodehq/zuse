@@ -31,6 +31,7 @@ impl Slack {
         )
         .fetch_one(&self.pool)
         .await?;
+        let due = due.into_iter().chain(self.alerts_due().await?).min();
         let retry_after = self.retry_after.load(std::sync::atomic::Ordering::Relaxed);
         Ok(due.map(|at| at.max(retry_after)))
     }
@@ -72,6 +73,8 @@ impl Slack {
         .execute(&self.pool)
         .await?;
         }
+
+        self.tell_operator().await;
 
         let row=sqlx::query("SELECT team_id,event_id,payload,phase,attempts,created_at FROM zuse_rust_slack_jobs WHERE phase NOT IN ('done','dead') AND next_at<=$1 AND NOT EXISTS(SELECT 1 FROM zuse_rust_slack_jobs earlier WHERE earlier.team_id=zuse_rust_slack_jobs.team_id AND earlier.channel_id=zuse_rust_slack_jobs.channel_id AND earlier.thread_ts=zuse_rust_slack_jobs.thread_ts AND earlier.sequence<zuse_rust_slack_jobs.sequence AND earlier.phase IN ('queued','context','dispatch','enqueue')) ORDER BY next_at,sequence LIMIT 1").bind(now()).fetch_optional(&self.pool).await?;
         let Some(row) = row else {

@@ -49,7 +49,9 @@
 //! 20. an image sent to a model that cannot view images gets a reply, and so
 //!     does the message after it;
 //! 21. the app's connection drops mid-turn: the reply that finished meanwhile
-//!     shows once it is back.
+//!     shows once it is back;
+//! 28. Stop in the middle of a long answer on credits: the model's request is
+//!     cut, and only what was written until then is charged.
 //!
 //! Flow 27 (`traffic`) holds what the database sends the server for one person
 //! with a large account to a budget: the app idle, opened again, and a message
@@ -1248,4 +1250,13 @@ fn stores_that_close_while_they_are_copied_are_copied_whole() {
         failed
     });
     assert_eq!(failed, None);
+}
+
+#[gpui::test]
+fn flow_28_stop_cuts_the_credit_request(cx: &mut TestAppContext) {
+    run(
+        "28 Stop cuts the credit request",
+        cx,
+        faults::stop_cuts_the_credit_request,
+    );
 }

@@ -23,7 +23,7 @@ Status counts come from each file's Invariants table:
 |---|---|---|---|---|---|
 | Cloud Intern is not the local Intern (UI and behaviour drift) | [cloud-intern-parity.md](cloud-intern-parity.md) | 80 | 13 | 63 | 4 (ZAP-16, 17, 19, 49); ZAP-16 to 19 each appear twice (two branches numbered in parallel) |
 | Version skew between desktop, server and runtime | [version-skew.md](version-skew.md) | 17 | 10 | 4 | 3 (SKEW-10, 13, 14) |
-| Silent machine cost, computers that never sleep | [machine-cost.md](machine-cost.md) | 28 | 10 | 15 | 3 (COST-06, 15, 16) |
+| Silent machine cost, computers that never sleep | [machine-cost.md](machine-cost.md) | 29 | 10 | 16 | 3 (COST-06, 15, 16) |
 | Updates that block work or never apply | [updates.md](updates.md) | 30 | 11 | 18 | 1 (UPD-15) |
 | Base and runtime rollouts breaking new computers | [base-runtime-rollouts.md](base-runtime-rollouts.md) | 17 | 6 | 8 | 3 (ROLL-2, 3, 14) |
 | Slack delivery | [slack-delivery.md](slack-delivery.md) | 30 rows (SLACK-19 used three times) | 18 | 11 | 1 (SLACK-17); SLACK-25 Intern files; SLACK-26 anyone in the Slack workspace may message a team Intern |
@@ -36,16 +36,16 @@ Status counts come from each file's Invariants table:
 | Lost in-flight work: a session restart stops every agent | [lost-in-flight-work.md](lost-in-flight-work.md) | 4 | 0 | 1 | 3 (WORK-1, 3, 4) |
 | Silent turn failures: a turn that never starts, one message failing every later turn, or a model that stops responding | [silent-turn-failures.md](silent-turn-failures.md) | 19 | 0 | 18 | 1 (SILENT-7) |
 | Model names: the chip switches to a raw id mid-chat | [model-names.md](model-names.md) | 6 | 0 | 5 | 1 (NAME-5) |
-| Inference relay: replies dropped for being slow, and charged anyway | [inference-relay.md](inference-relay.md) | 22 | 0 | 21 | 1 (INF-5) |
+| Inference relay: replies dropped for being slow, and charged anyway | [inference-relay.md](inference-relay.md) | 23 | 0 | 22 | 1 (INF-5) |
 | Shipped but off on the hosted servers, and nothing says so | [hosted-features-off.md](hosted-features-off.md) | 5 | 0 | 3 | 2 (HOSTED-3, 4) |
 | Prod database connections: a restart crash-loops, or held connections stall the pool | [database-connections.md](database-connections.md) | 9 | 1 | 6 | 2 (DB-1, 2) |
 | Database traffic that grows with time instead of with changes | [database-egress.md](database-egress.md) | 27 | 0 | 27 | 0 |
 | Brief outages told people to set up or reconnect again, or refused a model pick | [transient-failures-as-setup-errors.md](transient-failures-as-setup-errors.md) | 10 | 0 | 9 | 1 (TRANS-7) |
 | Teams locked out of their own workspace by a static allow-list | [team-access.md](team-access.md) | 1 | 0 | 1 | 0 |
 | Messages lost, blocked or sent twice on the way to a cloud computer | [message-delivery.md](message-delivery.md) | 56 | 0 | 56 | 0 |
-| Failures that take hours to find: no shared id, no code on screen, logs lost on deploy | [untraceable-failures.md](untraceable-failures.md) | 10 | 0 | 8 | 2 (TRACE-8, 9) |
+| Failures that take hours to find: no shared id, no code on screen, logs lost on deploy | [untraceable-failures.md](untraceable-failures.md) | 12 | 0 | 10 | 2 (TRACE-8, 9) |
 | Visible reconnects | [reconnect.md](reconnect.md) | see file | | | |
-| **Total (excluding reconnect)** | | **427** | **92** | **292** | **43** |
+| **Total (excluding reconnect)** | | **431** | **92** | **296** | **43** |
 
 Open work that will flip rows from Missing to Tested when it merges:
 

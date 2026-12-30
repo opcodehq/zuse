@@ -5161,6 +5161,19 @@ impl AppState {
         let Some(newest) = self.newest_unanswered() else {
             return false;
         };
+        // GitHub activity may be there only to be read (a note for the next
+        // turn). Nobody waits on it: a turn it starts says so itself.
+        if newest.parts.iter().any(|part| {
+            matches!(
+                part,
+                zuse_model::MessagePart::MessageSource {
+                    source: zuse_protocol::slack::MessageSource::GitHub { .. },
+                    ..
+                }
+            )
+        }) {
+            return false;
+        }
         if crate::turn_activity::cloud::turn_ended(&self.transcript, &newest.id, None) {
             return false;
         }
@@ -9553,6 +9566,33 @@ mod tests {
         assert!(state.reply_landing("c", now), "only its start is here");
         state.transcript[3].status = Some(zuse_doc::MessageStatus::Complete);
         assert!(!state.reply_landing("c", now), "all of it is here");
+    }
+
+    /// A GitHub note kept for the next turn runs nothing, so the chat shows no
+    /// working line or Stop under it; a person's message still does.
+    #[test]
+    fn a_github_note_is_not_a_message_waiting_for_its_reply() {
+        let now = Utc::now();
+        let mut state = AppState::new();
+        state.selected_chat = Some("c".into());
+        let mut entry = user_entry("asked");
+        entry.created_at = now.timestamp_millis();
+        state.transcript = vec![entry];
+        assert!(state.reply_awaited("c", now));
+        state.transcript[0]
+            .parts
+            .push(zuse_model::MessagePart::MessageSource {
+                id: "source".into(),
+                source: zuse_protocol::slack::MessageSource::GitHub {
+                    text: "ada merged it.".into(),
+                    repository: "o/r".into(),
+                    number: 7,
+                    url: "https://github.com/o/r/pull/7".into(),
+                    event: zuse_protocol::pull_request_links::PullRequestEventKind::Merged,
+                    author: Some("ada".into()),
+                },
+            });
+        assert!(!state.reply_awaited("c", now));
     }
 
     fn user_entry(id: &str) -> SessionMessageEntry {
