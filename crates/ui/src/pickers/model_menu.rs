@@ -103,6 +103,10 @@ pub(super) struct MenuState {
     /// The side is chosen once, from the menu's measured frame, so the card
     /// never jumps sides while the pointer moves between rows.
     pub(super) card_side_decided: bool,
+    /// The agent whose models came first when "Pay with" changed the chat's
+    /// agent. They stay first until the menu opens again, so the switched
+    /// row keeps its place.
+    pub(super) listed_first: Option<HarnessId>,
     frame_bounds: Option<gpui::Bounds<gpui::Pixels>>,
     #[cfg(test)]
     rows_built: usize,
@@ -196,13 +200,14 @@ pub(super) fn card_opens_left(menu_right: f32, window_width: f32) -> bool {
 }
 
 impl MenuState {
-    /// A fresh opening of the menu measures its frame and picks the card's
-    /// side again.
+    /// A fresh opening of the menu measures its frame, picks the card's side
+    /// again and puts the chat's agent first.
     pub(super) fn reset_card_side(&mut self) {
         self.card_left = false;
         self.card_side_decided = false;
         self.frame_bounds = None;
         self.open_option = None;
+        self.listed_first = None;
     }
 }
 impl Default for MenuState {
@@ -216,6 +221,7 @@ impl Default for MenuState {
             card_bounds: None,
             card_left: false,
             card_side_decided: false,
+            listed_first: None,
             open_option: None,
             frame_bounds: None,
             #[cfg(test)]
@@ -328,9 +334,10 @@ impl Pickers {
     pub(super) fn reference_model_rows(&self, cx: &App) -> Vec<ModelRowData> {
         let query = self.search.read(cx).text().trim().to_lowercase();
         let current = self.selection(cx).harness;
+        let first = self.model_menu.listed_first.or(current);
         let mut providers = self.rail_descriptors(cx);
         if self.model_scope.is_none() && query.is_empty() {
-            providers.sort_by_key(|p| Some(p.id) != current);
+            providers.sort_by_key(|p| Some(p.id) != first);
         }
         let matches = |id: &str, label: &str| {
             query.is_empty()

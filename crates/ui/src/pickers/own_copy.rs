@@ -221,6 +221,8 @@ impl Pickers {
     /// Run the other copy of the card's model. The menu stays open, as for
     /// every setting in the card.
     fn switch_copy(&mut self, row: &ModelRowData, cx: &mut Context<Self>) {
+        let first = self.selection(cx).harness;
+        self.model_menu.listed_first = self.model_menu.listed_first.or(first);
         if self.take_model_row(row, cx) {
             self.follow_row(row.harness, &row.model.id, row.account_id.as_deref(), cx);
         }
