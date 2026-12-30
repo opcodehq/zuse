@@ -36,7 +36,7 @@ We build [Zuse](/), so treat our section with appropriate skepticism. Updated De
 | [Devin](#devin) | Devin, with models from several labs | No | Cognition cloud, VPC on Enterprise | $20/month Pro |
 | [Amp](#amp) | Amp | No | Amp-hosted or self-hosted orbs | Free Hobby tier, pay as you go |
 | [Capy](#capy) | Capy, many models | No | Capy cloud, your computers and servers, or your own cloud | $20/month Lite |
-| [Replicas](#replicas) | Claude Code, Codex, Cursor, Gemini, Muse Code, OpenCode, Pi | No | Replicas cloud, dedicated single-tenant, or Enterprise VPC | $100 trial, then $50/month Developer |
+| [Replicas](#replicas) | Claude Code, Codex, Grok Build, Gemini, Muse Code, OpenCode, Pi | No | Replicas cloud, dedicated single-tenant, or Enterprise VPC | $100 trial, then $50/month Developer |
 | [OpenHands Agent Canvas](#openhands-agent-canvas) | OpenHands, Claude Code, Codex, Gemini, any ACP agent | Yes (MIT) | Wherever you deploy it | Free to self-host |
 | [LemonLime](#lemonlime) | Claude Code, Codex, OpenCode, any ACP agent | Yes (MIT) | Your computer, LemonLime cloud sandboxes, or self-hosted | $5/month plus your AI plan |
 | [Zuse](#zuse) | Locally: twelve built-in integrations plus the Zuse agent, and ACP agents such as Gemini CLI. Cloud: Codex, Claude, or Grok | Yes (AGPL-3.0) | Zuse Cloud, or locally | Free locally; Cloud $1 then $20/month, or $50 Cloud Max |
@@ -111,13 +111,13 @@ It is a hosted, commercial product. If your bottleneck is orchestrating dozens o
 
 ### Replicas
 
-[Replicas](https://replicas.dev) is a hosted cloud coding-agent platform for engineering teams. Instead of locking you to a single vendor harness, it runs [Claude Code](https://docs.replicas.dev/features/coding-agents/claude-code), [Codex](https://docs.replicas.dev/features/coding-agents/codex), Cursor, Gemini (Antigravity CLI), Muse Code, OpenCode, and Pi inside isolated Linux cloud VMs. It does not support the Agent Client Protocol (ACP).
+[Replicas](https://replicas.dev) is a hosted cloud coding-agent platform for engineering teams. Instead of locking you to a single vendor harness, it runs [Claude Code](https://docs.replicas.dev/features/coding-agents/claude-code), [Codex](https://docs.replicas.dev/features/coding-agents/codex), [Grok Build](https://docs.replicas.dev/features/coding-agents/cursor) (formerly Cursor), Gemini (Antigravity CLI), Muse Code, OpenCode, and Pi inside isolated Linux cloud VMs. It does not support the Agent Client Protocol (ACP).
 
 Each task gets its own [workspace](https://docs.replicas.dev/features/workspaces/overview) with your GitHub or GitLab repositories, environment setup, [MCP servers](https://docs.replicas.dev/features/mcp), and [plugins](https://docs.replicas.dev/features/plugins). You can start tasks from Slack, Linear, GitHub, GitLab, Sentry, the web dashboard, the [iOS and Android apps](https://replicas.dev/mobile), the [CLI](https://docs.replicas.dev/features/cli), or the API, and steer active turns or fork chats to another agent harness. Long-lived [Managers](https://docs.replicas.dev/features/workspaces/managers) can coordinate and delegate tasks across multiple workspaces.
 
 Billing is per active workspace minute with no per-seat fee. Per the [pricing page](https://replicas.dev/pricing), new organizations start with a $100 free trial and no time limit, Developer is $50/month ($50 of usage included), and Team starts at $200/month. VM sizes run from small (2 vCPU / 8 GB at $0.004/minute included) through large (4 vCPU / 16 GB at $0.008/minute) to ultra (8 vCPU / 32 GB at $0.016/minute), with overage at 1.5x and idle workspaces pausing after 15 quiet minutes at zero cost. Model usage stays on your own Claude, ChatGPT, API, AWS Bedrock, or Microsoft Foundry accounts.
 
-Replicas is closed source. Dedicated single-tenant deployments and [BYOC (bring your own cloud)](https://replicas.dev/enterprise/byoc) in your own AWS, GCP, or Azure VPC are offered on Enterprise contracts rather than as a self-serve install.
+Replicas does not publish an open-source license for its agent. Dedicated single-tenant deployments and [BYOC (bring your own cloud)](https://replicas.dev/enterprise/byoc) in your own AWS, GCP, or Azure VPC are offered on Enterprise contracts rather than as a self-serve install. For a head-to-head, see [Replicas vs Zuse](/blog/replicas-vs-zuse).
 
 ## Open source cloud agents
 
