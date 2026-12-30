@@ -69,7 +69,9 @@ class Model(BaseHTTPRequestHandler):
         with self.counter_lock:
             type(self).requests += 1
         if body["model"] == "fixture-rate-limited":
-            encoded = json.dumps({"error": {"type": "rate_limit_error", "message": "Fixture rate limit"}}).encode()
+            # A used-up plan is final. A busy model (`rate_limit_error`) is asked
+            # again, and the retry over the cap is then rightly "capped".
+            encoded = json.dumps({"error": {"type": "usage_limit_reached", "message": "Fixture plan limit"}}).encode()
             self.send_response(429)
             self.send_header("content-type", "application/json")
             self.send_header("content-length", str(len(encoded)))
