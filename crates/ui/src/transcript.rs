@@ -9706,8 +9706,20 @@ impl Transcript {
                     publisher: owner.to_owned(),
                     fallbacks: self.attachment_device_ids(cx),
                 };
+                let transcript = cx.weak_entity();
                 let frame = cx.new(|cx| {
-                    crate::visuals::VisualFrame::new(row_id.clone(), title.to_owned(), source, cx)
+                    let mut frame = crate::visuals::VisualFrame::new(
+                        row_id.clone(),
+                        title.to_owned(),
+                        source,
+                        cx,
+                    );
+                    frame.set_open_pictures(Rc::new(move |pictures, index, window, cx| {
+                        let _ = transcript.update(cx, |this, cx| {
+                            this.open_gallery(pictures, index, window, cx)
+                        });
+                    }));
+                    frame
                 });
                 // A visual whose tree changes shape (a tab switch, a load)
                 // resizes its row, like a diagram finishing.

@@ -8,7 +8,7 @@ A DOM client for the Zuse engine. Desktop (`crates/ui`) is the reference for beh
 | --- | --- |
 | `src/core` | Transport, RPC, auth, the store, view state, the selected chat's transcript. Plain TypeScript, no components. |
 | `src/core` helpers | `util.ts` (`uuid`, `errorText`, compact `timeAgo`, `maskedEmail`, `deviceOnline`), `paths.ts` (host path handling for folder browsers). Areas import these instead of keeping their own copies. |
-| `src/ui` | Tokens (`tokens.css`), the desktop icon set (`Icon`), shared controls (`primitives.tsx`), `clipboard.ts` (`writeClipboard`, works on plain-http origins), `harness.ts` (`harnessIcon`, `harnessTint`), `imageUrl.ts` (the only way to turn image bytes into a URL: raster types get a blob URL, SVG a data URL, anything else octet-stream), `markdown.ts` (the one sanitizer for markdown written by agents or third parties: raw HTML shows as text, images become links, no inline styles). |
+| `src/ui` | Tokens (`tokens.css`), the desktop icon set (`Icon`), shared controls (`primitives.tsx`), `clipboard.ts` (`writeClipboard`, works on plain-http origins), `harness.ts` (`harnessIcon`, `harnessTint`), `imageUrl.ts` (the only way to turn image bytes into a URL: raster types get a blob URL, SVG a data URL, anything else octet-stream), `ImageViewer.tsx` (the full-size, zoomable view every image opens in), `markdown.ts` (the one sanitizer for markdown written by agents or third parties: raw HTML shows as text, images become links, no inline styles). |
 | `src/shell` | The window frame and theme. It mounts one component per area and never needs editing by areas. Settings, Usage, Plugins, New project and the archive load on demand and are warmed when the first screen is idle. |
 | `src/features/<area>` | One directory per area. Each area exports exactly the components named below. |
 
@@ -68,6 +68,7 @@ bun install
 bun run typecheck && bun run lint
 ZUSE_WEB_OUT=/tmp/my-build bun run build   # private output; default is dist/web-solid
 node e2e/smoke.mjs                          # real engine + headless Chromium
+node e2e/image-viewer.mjs                   # every kind of image opens and zooms
 node e2e/transcript/stream-bench.mjs [4]    # per-frame cost of a streaming list/table/paragraph; BENCH_CODE=1500 for code
 zuse serve --assets dist/web-solid          # serve the production build
 ```

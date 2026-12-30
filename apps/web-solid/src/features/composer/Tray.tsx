@@ -6,8 +6,8 @@ import { navigate, view } from "@/core/view";
 import { ProjectCreationNotice } from "@/features/projects/CreationNotice";
 import { writeClipboard } from "@/ui/clipboard";
 import { Icon } from "@/ui/Icon";
+import { ImageViewer } from "@/ui/ImageViewer";
 import { Spinner, toast } from "@/ui/primitives";
-import { Dialog } from "@kobalte/core/dialog";
 import { type JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
 import { deviceOnline, draftSpace, resolve, selectedChat } from "./catalog";
@@ -391,29 +391,13 @@ const sizeText = (bytes: number) => (bytes < 1024 ? `${bytes} B` : bytes < 1024 
 
 const [lightbox, setLightbox] = createSignal<{ src: string; name: string } | null>(null);
 
-/** Full-size view of a staged image: dimmed backdrop, the image at most 90% by 85% of the window, its name below. */
-function Lightbox() {
-  return (
-    <Dialog open={!!lightbox()} onOpenChange={(open) => !open && setLightbox(null)}>
-      <Dialog.Portal>
-        <Dialog.Overlay class="cmp-lightbox-scrim" />
-        <Dialog.Content class="cmp-lightbox" aria-label={lightbox()?.name} onClick={() => setLightbox(null)} onCloseAutoFocus={(event) => { event.preventDefault(); focusComposer(); }}>
-          <img src={lightbox()?.src} alt={lightbox()?.name ?? ""} />
-          <span class="cmp-lightbox-name">{lightbox()?.name}</span>
-          <Dialog.CloseButton class="cmp-sr">Close preview</Dialog.CloseButton>
-        </Dialog.Content>
-      </Dialog.Portal>
-    </Dialog>
-  );
-}
-
 /** `slot`: another draft slot than the composer's, and what takes the caret after a file is removed there. */
 export function AttachmentsRow(props: { slot?: string; onRemoved?: () => void }) {
   const key = () => props.slot ?? draftKey();
   return (
     <>
     {/* The message box is always there with its preview, which shows any slot's picture. */}
-    <Show when={!props.slot}><Lightbox /></Show>
+    <Show when={!props.slot}><ImageViewer open={!!lightbox()} name={lightbox()?.name ?? ""} src={lightbox()?.src} onClose={() => setLightbox(null)} onReturnFocus={focusComposer} /></Show>
     <Show when={attachmentsFor(key()).length}>
       <div class="cmp-attachments" role="list" aria-label="Attachments">
         <For each={attachmentsFor(key())}>

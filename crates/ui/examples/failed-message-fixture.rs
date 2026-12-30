@@ -187,7 +187,7 @@ fn main() -> anyhow::Result<()> {
                 let (transcript, composer) = window
                     .update(cx, |shell, _, cx| {
                         (
-                            shell.fixture_transcript(),
+                            shell.fixture_transcript(cx),
                             shell.fixture_appshots_composer(cx),
                         )
                     })

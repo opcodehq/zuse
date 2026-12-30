@@ -1,0 +1,34 @@
+/* Always on a dark scrim, in both themes, as desktop's lightbox. */
+.iv-scrim { position: fixed; inset: 0; z-index: 60; background: rgb(0 0 0 / 0.88); }
+.iv {
+  position: fixed; inset: 0; z-index: 61; outline: none; color: rgb(255 255 255 / 0.85);
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
+  padding: max(16px, env(safe-area-inset-top)) 16px max(16px, env(safe-area-inset-bottom));
+}
+.iv-stage { position: relative; flex: 1; min-height: 0; width: 100%; overflow: hidden; touch-action: none; user-select: none; }
+.iv-stage img { position: absolute; left: 50%; top: 50%; max-width: none; border-radius: 8px; cursor: zoom-in; }
+.iv-stage[data-zoomed="true"] img { border-radius: 0; cursor: grab; }
+.iv-stage[data-zoomed="true"]:active img { cursor: grabbing; }
+.iv-note { margin: auto; font-size: var(--text-md); color: rgb(255 255 255 / 0.85); }
+.iv-note::first-letter { text-transform: uppercase; }
+.iv-stage .iv-note { position: absolute; inset: 0; display: grid; place-items: center; }
+.iv-controls {
+  flex: none; display: flex; align-items: center; gap: 2px; padding: 3px; border-radius: 999px;
+  border: 1px solid rgb(255 255 255 / 0.12); background: rgb(28 28 28 / 0.92);
+}
+.iv-controls button {
+  min-width: 30px; height: 28px; padding: 0 8px; border: 0; border-radius: 999px; background: none; color: inherit;
+  font-size: var(--text-sm); line-height: 1; font-variant-numeric: tabular-nums; cursor: pointer;
+}
+.iv-controls button:hover { background: rgb(255 255 255 / 0.1); }
+.iv-controls .iv-percent { min-width: 54px; }
+.iv-name { flex: none; max-width: 90vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-sm); color: rgb(255 255 255 / 0.55); }
+.iv-close {
+  position: absolute; top: max(16px, env(safe-area-inset-top)); right: 16px; width: 36px; height: 36px; padding: 0; display: grid; place-items: center;
+  border: 0; border-radius: 999px; background: rgb(28 28 28 / 0.92); color: inherit; cursor: pointer;
+}
+.iv-close:hover { background: rgb(60 60 60 / 0.92); }
+@media (pointer: coarse) {
+  .iv-controls button { min-width: 44px; height: 40px; }
+  .iv-close { width: 44px; height: 44px; }
+}

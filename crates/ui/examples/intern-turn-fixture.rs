@@ -218,7 +218,7 @@ fn main() -> anyhow::Result<()> {
                         .timer(std::time::Duration::from_millis(1200))
                         .await;
                     let transcript = window
-                        .update(cx, |shell, _, _| shell.fixture_transcript())
+                        .update(cx, |shell, _, cx| shell.fixture_transcript(cx))
                         .unwrap();
                     transcript.update(cx, |t, cx| t.fixture_open_intern_prompts(cx));
                 }

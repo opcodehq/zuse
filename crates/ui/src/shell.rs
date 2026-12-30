@@ -20519,6 +20519,10 @@ impl Shell {
         self.chat(cx).composer().clone()
     }
 
+    pub fn fixture_transcript(&self, cx: &App) -> Entity<crate::transcript::Transcript> {
+        self.chat(cx).transcript().clone()
+    }
+
     pub fn fixture_appshots_sidebar(&mut self, collapsed: bool, cx: &mut Context<Self>) {
         self.settings.sidebar_collapsed = collapsed;
         cx.notify();
@@ -20529,13 +20533,6 @@ impl Shell {
             .transcript()
             .clone()
             .update(cx, |t, cx| t.fixture_appshots_start(cx));
-    }
-}
-
-#[cfg(feature = "appshots-fixture")]
-impl ChatSurface {
-    pub fn fixture_transcript(&self) -> Entity<crate::transcript::Transcript> {
-        self.chat.transcript().clone()
     }
 }
 

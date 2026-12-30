@@ -15,9 +15,9 @@ import { activityLabel, internActivity } from "./turn-activity";
 import { chatProvider } from "@/ui/harness";
 import { Icon } from "@/ui/Icon";
 import { GlyphSpinner } from "@/ui/loaders";
-import { Dialog } from "@/ui/primitives";
 import { createEffect, createMemo, createSignal, For, Match, onCleanup, Show, Switch } from "solid-js";
 import { copyText } from "./clipboard";
+import { DeviceImageViewer } from "./DeviceImageViewer";
 import { FileIcon } from "@/features/workspace/parts";
 import { agentBrand, agentLabel, answersWithFiles, fileBadgeName, formatElapsed, harnessIcon, harnessName, isImagePath, type AgentIdentity, type MessageAttachment } from "./model";
 import { blobState, fetchBlob, imageState, loadImage } from "./resources";
@@ -182,31 +182,8 @@ function ImageThumb(props: { path: string; name: string; device: string | null }
           {(ready) => <img src={(ready() as { url: string }).url} alt="" />}
         </Show>
       </button>
-      <Lightbox open={open()} onClose={() => setOpen(false)} opener={() => button} name={props.name} path={props.path} device={props.device} />
+      <DeviceImageViewer open={open()} onClose={() => setOpen(false)} opener={() => button} name={props.name} path={props.path} device={props.device} />
     </>
-  );
-}
-
-function Lightbox(props: { open: boolean; onClose: () => void; opener: () => HTMLElement | undefined; name: string; path: string; device: string | null }) {
-  const image = () => imageState(props.device, props.path);
-  // Opened from a plain button rather than a dialog trigger, so focus goes back to it by hand.
-  const close = () => {
-    props.onClose();
-    queueMicrotask(() => props.opener()?.focus());
-  };
-  return (
-    <Dialog
-      open={props.open}
-      onOpenChange={(open) => !open && close()}
-      title={props.name}
-      footer={<button type="button" class="btn" onClick={close}>Close</button>}
-    >
-      <div class="t-lightbox">
-        <Show when={image()?.status === "ready" && image()} fallback={<span class="t-muted">{image()?.status === "failed" ? (image() as { error: string }).error : "Loading image…"}</span>}>
-          {(ready) => <img src={(ready() as { url: string }).url} alt={props.name} />}
-        </Show>
-      </div>
-    </Dialog>
   );
 }
 
@@ -236,7 +213,7 @@ export function GeneratedImage(props: { part: Part<"image">; device: string | nu
           </button>
         )}
       </Show>
-      <Lightbox open={open()} onClose={() => setOpen(false)} opener={() => button} name={props.part.name} path={props.part.path} device={props.device} />
+      <DeviceImageViewer open={open()} onClose={() => setOpen(false)} opener={() => button} name={props.part.name} path={props.part.path} device={props.device} />
     </figure>
   );
 }
