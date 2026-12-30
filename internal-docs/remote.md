@@ -137,7 +137,7 @@ Connecting starts this network's last winner and adds other routes every 200 ms;
 
 In a chat on another computer, `localhost` means that computer. The desktop app makes such an address work here by listening on this computer's loopback and carrying each connection over the computer's own connection. `crates/ui/src/port_forward.rs` owns the forwards; browser tabs, links in replies and detected previews all go through its `local_address`.
 
-- **Transport.** `OpenPortTunnel {port}` dials the port on the host and streams its bytes; `WritePortTunnel` carries the other direction (`zuse_preview::tunnel`). The bytes are raw TCP, so WebSockets, live reload, server-sent events and TLS work unchanged, over any route the connection uses. They use a separate socket (`media_client`), so page traffic does not delay chat.
+- **Transport.** `OpenPortTunnel {port}` dials the port on the host and streams its bytes; `WritePortTunnel` carries the other direction (`zuse_preview::tunnel`). The bytes are raw TCP, so WebSockets, live reload, server-sent events and TLS work unchanged, over any route the connection uses. They use a separate socket (`media_client`), so page traffic does not delay chat. The host builds a new `EngineRpc` for each call, so the open tunnels live on `EngineCore`.
 - **Flow control.** The host stops reading a port after 64 unacknowledged 32 KiB chunks. The limit is per tunnel, so one stalled page does not stop another.
 - **Port numbers.** The forward keeps the remote port's number when it is free here. Otherwise it takes any free port and the address is rewritten; the Browser tab shows both. Clicking the port there changes it (`forward_to`), and its last row forwards any other port; a taken number is then an error rather than swapped. The project's other detected servers are forwarded at the same time, because a page often calls an API on a second port. If that API's number is taken here, a page with the number written into it reaches this computer's server instead.
 - **Which computer an address names.** Links, detected servers and saved tabs always use the other computer's port numbers. A tab keeps its own record of the local ports its pages had (`PagePorts`), because a forward can move or stop while the page stays open. Only typed or pasted addresses are ambiguous: the page's own port and the computer's own forwards come first, then a number only a forward has here.
@@ -146,7 +146,7 @@ In a chat on another computer, `localhost` means that computer. The desktop app 
 - **Lifetime.** Forwards belong to the app, not a tab, so a page stays open in the system browser. They end with Stop in the Browser tab, when the computer is removed, or when the app quits. A lost connection is dialed again on the next request. The forwards hold the computer's `Controller`, so they also follow an engine that was opened afresh.
 - **Not covered.** Cloud computers refuse both methods and use private preview links. Older hosts answer with an unknown method, shown as a request to update them.
 
-Tests: `crates/preview/tests/tunnel.rs`, `rpc::port_tunnels` in the engine, `port_forward::tests`, and `a_paired_computers_port_opens_here_and_survives_a_reconnect`, which runs over a real encrypted socket.
+Tests: `crates/preview/tests/tunnel.rs`, `rpc::port_tunnels` and `a_page_on_this_computers_port_answers_through_the_host` in the engine, `port_forward::tests`, and `a_paired_computers_port_opens_here_and_survives_a_reconnect`, which runs over a real encrypted socket.
 
 ## Resumable sessions
 
