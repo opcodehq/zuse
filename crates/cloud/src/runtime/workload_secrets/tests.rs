@@ -281,7 +281,9 @@ async fn credits_follow_the_computer_not_the_opening_of_its_connection(
             let replies = Arc::new(std::sync::Mutex::new(Vec::<InferenceReply>::new()));
             let seen = replies.clone();
             let control = state.runtime.clone().unwrap();
-            crate::inference::relay::serve(control, channel, request, move |reply| {
+            let requests = crate::inference::relay::OpenRequests::default();
+            let open = requests.open("r1");
+            crate::inference::relay::serve(control, channel, request, open, move |reply| {
                 seen.lock().unwrap().push(reply);
                 async { true }
             })
@@ -513,6 +515,7 @@ async fn exercise_inference_grant(
         reasoning: vec![],
         plan_only: false,
         images: false,
+        cache: None,
     };
     let store = crate::store::Store::from_pool(pool.clone()).with_inference(
         Inference::new("fixture-key".into(), vec![model], None).unwrap(),

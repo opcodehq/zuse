@@ -189,6 +189,7 @@ fn input(reasoning: Option<&str>, shown: Arc<std::sync::Mutex<String>>) -> Model
         cancel: CancellationToken::new(),
         text: Arc::new(move |delta| shown.lock().unwrap().push_str(&delta)),
         thinking: Arc::new(|_| {}),
+        busy: Arc::new(|| {}),
         budget: Arc::new(Budget(AtomicUsize::new(0))),
         report: Arc::new(|_| {}),
     }

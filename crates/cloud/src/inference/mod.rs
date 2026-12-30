@@ -1,4 +1,5 @@
 //! Zuse-managed inference. The upstream key never reaches a client or a log.
+mod bill;
 mod catalog;
 mod chat;
 mod ledger;
@@ -18,8 +19,9 @@ use axum::{
     response::{IntoResponse, Response},
 };
 pub use catalog::Model;
+use catalog::Tokens;
 use futures::StreamExt;
-use ledger::{Admission, Ledger, VerifiedUsage};
+use ledger::{Admission, Ledger, Usage};
 pub(crate) use lifecycle::CONSUMER_IDLE;
 pub use route::{CLOUD_ONLY, PLAN_ONLY, PLAN_UNAVAILABLE, PlanCredential, PlanUpstream};
 use route::{Covered, Route};
@@ -51,6 +53,42 @@ struct AdmittedRequest {
     model: Model,
     /// Runs on the account's plan: verified usage is recorded, never charged.
     plan: bool,
+    /// The credits held, and so the most it is charged.
+    estimate: i64,
+}
+impl AdmittedRequest {
+    /// What a reply is charged that a person stopped after `written` bytes:
+    /// what the provider billed us for it. Without its bill only what was
+    /// written is charged, counted low.
+    fn cut(&self, written: u64, bill: Option<Usage>) -> Usage {
+        const BYTES_PER_TOKEN: u64 = 5;
+        let usage = bill.or_else(|| {
+            self.usage(Tokens {
+                input: 0,
+                cached: 0,
+                written: 0,
+                output: written.div_ceil(BYTES_PER_TOKEN),
+            })
+        });
+        let usage = usage.unwrap_or_default();
+        Usage {
+            charge_micros: usage.charge_micros.min(self.estimate),
+            ..usage
+        }
+    }
+    /// A plan request records its usage and charges nothing.
+    fn usage(&self, tokens: Tokens) -> Option<Usage> {
+        let charge_micros = if self.plan {
+            0
+        } else {
+            self.model.cost(tokens).ok()?
+        };
+        Some(Usage {
+            input_tokens: tokens.input,
+            output_tokens: tokens.output,
+            charge_micros,
+        })
+    }
 }
 
 pub struct Inference {
@@ -58,6 +96,8 @@ pub struct Inference {
     models: Vec<Model>,
     accounts: Option<std::collections::BTreeSet<String>>,
     endpoint: String,
+    /// Where the provider keeps its bills ([`bill`]).
+    bills: String,
     /// The provider asked over chat for open models ([`chat`]).
     chat_provider: &'static str,
     http: reqwest::Client,
@@ -114,8 +154,24 @@ impl Inference {
         let raw = std::env::var("ZUSE_INFERENCE_MODELS").map_err(|_| {
             anyhow::anyhow!("ZUSE_INFERENCE_MODELS is required when inference is enabled")
         })?;
-        let models: Vec<Model> = serde_json::from_str(&raw)
+        let mut models: Vec<Model> = serde_json::from_str(&raw)
             .map_err(|_| anyhow::anyhow!("Invalid ZUSE_INFERENCE_MODELS"))?;
+        // A setting of its own: an older server refuses to start with a model
+        // field it does not know.
+        let raw = std::env::var("ZUSE_INFERENCE_CACHE_PRICES").unwrap_or_else(|_| "{}".into());
+        let prices: std::collections::HashMap<String, catalog::CachePrice> =
+            serde_json::from_str(&raw)
+                .map_err(|_| anyhow::anyhow!("Invalid ZUSE_INFERENCE_CACHE_PRICES"))?;
+        for model in &mut models {
+            model.cache = prices.get(&model.id).copied();
+        }
+        let unpriced = models.iter().filter(|model| model.cache.is_none()).count();
+        if unpriced > 0 {
+            tracing::warn!(
+                unpriced,
+                "Models without a cache price charge kept text in full"
+            );
+        }
         let accounts = match std::env::var("ZUSE_INFERENCE_ACCOUNTS") {
             Ok(value) => Some(
                 value
@@ -131,6 +187,7 @@ impl Inference {
         let mut inference = Self::new(key, models, accounts)?;
         if cfg!(not(feature = "local-acceptance")) {
             inference.endpoint = crate::boundless::inference_url()?;
+            inference.bills = bill::address(&crate::boundless::api_url()?);
         }
         Ok(Some(inference))
     }
@@ -156,6 +213,10 @@ impl Inference {
             endpoint: format!("{}/v1/responses", crate::boundless::DEFAULT_API_URL),
             #[cfg(feature = "local-acceptance")]
             endpoint: crate::local_acceptance::fixture_url("/fixture-models/v1/responses")?,
+            #[cfg(not(feature = "local-acceptance"))]
+            bills: bill::address(crate::boundless::DEFAULT_API_URL),
+            #[cfg(feature = "local-acceptance")]
+            bills: bill::address(&crate::local_acceptance::fixture_url("/fixture-models")?),
             chat_provider: chat::PROVIDER,
             http: reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
@@ -336,7 +397,10 @@ impl Inference {
             id,
             model,
             plan,
+            estimate,
         };
+        let stopped = Stopped::default();
+        let reader_stopped = stopped.clone();
         // Own dispatch after durable admission even if the caller disconnects. A bounded
         // deadline ends the stream; a consumer that is gone cancels it (see `run`).
         let forwarding_failed = Arc::new(AtomicBool::new(false));
@@ -355,6 +419,7 @@ impl Inference {
                     bytes,
                     &sender,
                     &failed,
+                    &reader_stopped,
                 ),
             )
             .await
@@ -386,6 +451,14 @@ impl Inference {
                             return;
                         }
                     }
+                    // Nobody took the reply, and nothing of it is charged:
+                    // the credits held for it are free again now, not when
+                    // their hold runs out.
+                    Err(error) if consumer_gone(&error) => {
+                        let _ = ledger.reconcile(&request.owner, &request.id).await;
+                        let _ = ledger.release(&request.owner, &request.id).await;
+                        return;
+                    }
                     _ => {}
                 }
                 let _ = ledger.reconcile(&request.owner, &request.id).await;
@@ -405,7 +478,7 @@ impl Inference {
                 }
             }
         });
-        Ok((
+        let mut response = (
             [
                 ("content-type", "text/event-stream"),
                 ("cache-control", "no-store"),
@@ -414,8 +487,11 @@ impl Inference {
             ],
             Body::from_stream(stream),
         )
-            .into_response())
+            .into_response();
+        response.extensions_mut().insert(stopped);
+        Ok(response)
     }
+    #[allow(clippy::too_many_arguments)]
     async fn run(
         &self,
         ledger: Arc<dyn Ledger>,
@@ -424,14 +500,13 @@ impl Inference {
         body: Vec<u8>,
         sender: &mpsc::Sender<Result<axum::body::Bytes, std::io::Error>>,
         forwarding_failed: &AtomicBool,
-    ) -> Result<Option<VerifiedUsage>, ApiError> {
+        stopped: &Stopped,
+    ) -> Result<Option<Usage>, ApiError> {
         let AdmittedRequest {
-            owner,
-            id,
-            model,
-            plan,
+            owner, id, model, ..
         } = request;
         let over_chat = upstream.over_chat;
+        let gone = || ApiError::unavailable(CONSUMER_GONE);
         let response = self
             .http
             .post(upstream.endpoint)
@@ -440,16 +515,22 @@ impl Inference {
             .header("accept", "text/event-stream")
             .header("x-client-request-id", id.as_str())
             .body(body)
-            .send()
-            .await
-            .map_err(|_| ApiError::unavailable("inference_upstream_unreachable"))?;
-        if let Some(upstream) = response
+            .send();
+        // Whatever upstream is waited for, a consumer that goes away ends the
+        // wait, and dropping the request cuts it.
+        let response = tokio::select! { biased;
+            () = sender.closed() => return Err(gone()),
+            response = response => response
+                .map_err(|_| ApiError::unavailable("inference_upstream_unreachable"))?,
+        };
+        let upstream_id = response
             .headers()
             .get("x-request-id")
             .and_then(|v| v.to_str().ok())
             .filter(|s| s.len() <= 256)
-        {
-            ledger.upstream_id(owner, id, upstream).await?;
+            .map(str::to_owned);
+        if let Some(upstream_id) = &upstream_id {
+            ledger.upstream_id(owner, id, upstream_id).await?;
         }
         if !response.status().is_success() {
             tracing::warn!(
@@ -461,7 +542,8 @@ impl Inference {
             // Only explicit request/auth/payment rejection proves no
             // generation was admitted. Provider billing details never reach
             // the chat: a 402 is its own code, nothing more.
-            if let Some(code) = rejection_code(response.status().as_u16()) {
+            let status = response.status().as_u16();
+            if let Some(code) = rejection_code(status, &refusal(response).await) {
                 ledger.release(owner, id).await?;
                 let event = format!(
                     "event: error\ndata: {{\"type\":\"error\",\"error\":{{\"code\":\"{code}\"}}}}\n\n"
@@ -483,7 +565,14 @@ impl Inference {
         let mut stream = response.bytes_stream();
         let mut accounting = stream::Accounting::default();
         let mut reply = over_chat.then(chat::Reply::default);
-        while let Some(chunk) = stream.next().await {
+        let whole = loop {
+            let chunk = tokio::select! { biased;
+                () = sender.closed() => break false,
+                chunk = stream.next() => chunk,
+            };
+            let Some(chunk) = chunk else {
+                break true;
+            };
             let chunk = chunk.map_err(|_| ApiError::unavailable("inference_stream_interrupted"))?;
             let chunk = match &mut reply {
                 Some(reply) => accounting.push(&reply.push(&chunk)?)?,
@@ -495,38 +584,59 @@ impl Inference {
                 // consumer takes chunks, so a slow consumer still gets the whole
                 // reply. A consumer that is gone (disconnected, or idle past
                 // `consumer_idle`) cancels upstream by dropping its stream here.
-                // Nothing it was not sent is charged: without terminal usage the
-                // request reconciles and its hold is released.
                 match tokio::time::timeout(self.consumer_idle, sender.send(Ok(chunk))).await {
                     Ok(Ok(())) => {}
-                    Ok(Err(_)) => return Err(ApiError::unavailable("inference_consumer_gone")),
+                    Ok(Err(_)) => break false,
                     Err(_) => {
                         forwarding_failed.store(true, Ordering::Release);
-                        return Err(ApiError::unavailable("inference_consumer_idle"));
+                        return Err(ApiError::unavailable(CONSUMER_IDLE_CODE));
                     }
                 }
             }
             if accounting.terminal {
-                break;
+                break true;
             }
+        };
+        if !whole {
+            // Cuts the provider's answer, which then bills it.
+            drop(stream);
+            // Only a person's Stop costs anything, and only what was written.
+            if !stopped.get() || accounting.written == 0 {
+                return Err(gone());
+            }
+            let bill = match &upstream_id {
+                Some(id) if !request.plan => {
+                    bill::read(&self.http, &self.bills, &self.key, id).await
+                }
+                _ => None,
+            };
+            return Ok(Some(request.cut(accounting.written, bill)));
         }
         if !accounting.terminal {
             return Err(ApiError::unavailable("inference_stream_interrupted"));
         }
         // Return verified usage to settlement after the client stream closes.
-        Ok(accounting.usage.and_then(|(input_tokens, output_tokens)| {
-            // A plan request records its usage and charges nothing.
-            let cost = if *plan {
-                Ok(0)
-            } else {
-                model.cost(input_tokens, output_tokens)
-            };
-            cost.ok().map(|charge_micros| VerifiedUsage {
-                input_tokens,
-                output_tokens,
-                charge_micros,
-            })
-        }))
+        Ok(accounting.usage.and_then(|tokens| request.usage(tokens)))
+    }
+}
+
+const CONSUMER_GONE: &str = "inference_consumer_gone";
+const CONSUMER_IDLE_CODE: &str = "inference_consumer_idle";
+fn consumer_gone(error: &ApiError) -> bool {
+    matches!(error.code, CONSUMER_GONE | CONSUMER_IDLE_CODE)
+}
+
+/// Set by whoever hands a reply on when its reader ended it (a Stop), before
+/// letting go of the response that carries this. A reply let go of without it
+/// lost its reader to a broken connection.
+#[derive(Clone, Default)]
+struct Stopped(Arc<AtomicBool>);
+impl Stopped {
+    fn set(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+    fn get(&self) -> bool {
+        self.0.load(Ordering::Acquire)
     }
 }
 
@@ -631,12 +741,35 @@ pub async fn responses(
 ) -> Result<Response, ApiError> {
     responses_relay(state.store, state.runtime.as_deref(), headers, body, None).await
 }
+/// The code an upstream refusal names, or nothing. Only compared with known
+/// codes: the rest of the answer never leaves this function.
+async fn refusal(response: reqwest::Response) -> String {
+    let mut body = Vec::new();
+    let mut stream = response.bytes_stream();
+    let read = async {
+        while let Some(Ok(chunk)) = stream.next().await {
+            body.extend_from_slice(&chunk);
+            if body.len() > 64 * 1024 {
+                break;
+            }
+        }
+    };
+    let _ = tokio::time::timeout(Duration::from_secs(5), read).await;
+    let body: Value = serde_json::from_slice(&body).unwrap_or_default();
+    body["error"]["code"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned()
+}
 /// The chat-visible code for an upstream answer that admitted no
-/// generation, or `None` when one may have been admitted.
-pub(crate) fn rejection_code(status: u16) -> Option<&'static str> {
+/// generation, or `None` when one may have been admitted. `busy` is the only
+/// one the computer waits out (`busy` in the harness broker).
+pub(crate) fn rejection_code(status: u16, code: &str) -> Option<&'static str> {
     match status {
         402 => Some(zuse_protocol::cloud_catalog::INFERENCE_PAYMENT_REQUIRED),
-        400 | 401 | 403 | 404 | 422 | 429 => Some("inference_upstream_rejected"),
+        429 if code == "service_quota_exceeded" => Some("inference_upstream_quota"),
+        429 | 503 | 529 => Some("inference_upstream_busy"),
+        400 | 401 | 403 | 404 | 422 => Some("inference_upstream_rejected"),
         _ => None,
     }
 }

@@ -144,7 +144,10 @@ async fn require_room(
     }
 }
 
-async fn lock_account(tx: &mut Transaction<'_, Postgres>, owner: &str) -> Result<(), ApiError> {
+pub(super) async fn lock_account(
+    tx: &mut Transaction<'_, Postgres>,
+    owner: &str,
+) -> Result<(), ApiError> {
     // One model hold decision at a time per account, so two requests never
     // both take the last of the allowance.
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,68142))")

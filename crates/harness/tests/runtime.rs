@@ -43,6 +43,8 @@ struct Fixture {
     responses: Mutex<VecDeque<ModelOutput>>,
     events: Mutex<Vec<Event>>,
     models: Mutex<Vec<(String, Option<String>)>>,
+    /// What each request was for, and how many tools it had.
+    purposes: Mutex<Vec<(RequestPurpose, usize)>>,
     requests: Mutex<Vec<(String, Messages)>>,
     executions: AtomicUsize,
     mode: AtomicUsize,
@@ -57,6 +59,7 @@ impl Fixture {
             responses: Mutex::new(responses.into()),
             events: Mutex::new(vec![]),
             models: Mutex::new(vec![]),
+            purposes: Mutex::new(vec![]),
             requests: Mutex::new(vec![]),
             executions: AtomicUsize::new(0),
             mode: AtomicUsize::new(0),
@@ -114,12 +117,13 @@ impl Host for Fixture {
     }
     async fn model(&self, input: ModelInput) -> Result<ModelOutput, Error> {
         lock(&self.models).push((input.model.clone(), input.reasoning.clone()));
+        lock(&self.purposes).push((input.purpose, input.tools.len()));
         lock(&self.requests).push((input.agent_id.clone(), input.messages.to_vec()));
         if self.mode.load(Ordering::Relaxed) == 14 {
             (input.thinking)("Visible reasoning".into());
             (input.text)("Answer".into());
         }
-        if self.mode.load(Ordering::Relaxed) == 4 && input.tools.is_empty() {
+        if self.mode.load(Ordering::Relaxed) == 4 && input.purpose == RequestPurpose::Summary {
             return Ok(output(
                 "Preserve the original request and unfinished work.",
                 vec![],
@@ -682,6 +686,76 @@ async fn summarizing_ahead_shrinks_the_context_before_the_next_turn_and_stays_qu
     }
 }
 
+/// A conversation of about this many tokens in a window of a million.
+async fn long_chat(f: &Arc<Fixture>, tokens: u64) -> Engine {
+    let initial = engine(f.clone()).await;
+    let mut state = initial.snapshot().await;
+    let history = &mut state.agent_mut("root").unwrap().history;
+    history.push(Message::text(Role::User, "The original request.").into());
+    while prompt::estimate_context(history, None) < tokens {
+        history.push(Message::text(Role::User, "old context ".repeat(300)).into());
+        history.push(Message::text(Role::Assistant, "prior outcome ".repeat(300)).into());
+    }
+    *lock(&f.store) = Some(state);
+    let mut options = Options::new("model");
+    options.window_tokens = 1_000_000;
+    Engine::open("root", options, f.clone()).await.unwrap()
+}
+
+#[tokio::test]
+async fn asked_to_compact_a_long_chat_is_summarized_from_what_is_cached() {
+    let f = Fixture::new(vec![output("before", vec![]), output("answered", vec![])]);
+    let e = long_chat(&f, 150_000).await;
+    e.send("One more question".into(), vec![]).await.unwrap();
+    f.mode.store(4, Ordering::Relaxed);
+    e.send("/compact".into(), vec![]).await.unwrap();
+    let purposes = lock(&f.purposes).clone();
+    assert_eq!(purposes.len(), 2, "no answer beside the summary");
+    assert_eq!(purposes[1].0, RequestPurpose::Summary);
+    assert_eq!(
+        purposes[1].1, purposes[0].1,
+        "other tools read it all again"
+    );
+    {
+        // The summary begins exactly like the turn before it.
+        let requests = lock(&f.requests);
+        let (turn, summary) = (&requests[0].1, &requests[1].1);
+        assert!(summary.len() > turn.len() / 2);
+        assert_eq!(
+            serde_json::to_value(&summary[..summary.len() - 1]).unwrap(),
+            serde_json::to_value(&turn[..summary.len() - 1]).unwrap()
+        );
+    }
+    let state = e.snapshot().await;
+    let root = state.agent("root").unwrap();
+    assert_eq!(root.status, Status::Completed);
+    let rendered = prompt::render(&root.history, root.checkpoint.as_ref());
+    assert!(prompt::estimate(&rendered) < 40_000);
+    let has = |text: &str| rendered.iter().any(|m| m.content == text);
+    assert!(has("The original request.") && !has("/compact"));
+    assert!(lock(&f.events).iter().any(
+        |e| matches!(e, Event::Compaction { status, before, after: Some(after), .. } if status == "completed" && after < before)
+    ));
+    // The chat goes on as usual.
+    e.send("Next".into(), vec![]).await.unwrap();
+    assert_eq!(lock(&f.purposes).last().unwrap().0, RequestPurpose::Agent);
+}
+
+#[tokio::test]
+async fn asked_to_compact_a_short_chat_says_so_and_asks_no_model() {
+    let f = Fixture::new(vec![]);
+    let e = long_chat(&f, 2_000).await;
+    e.send(" /compact ".into(), vec![]).await.unwrap();
+    assert!(lock(&f.purposes).is_empty());
+    assert!(
+        lock(&f.events)
+            .iter()
+            .any(|e| matches!(e, Event::Text { text, .. } if text.contains("nothing to compact")))
+    );
+    let state = e.snapshot().await;
+    assert_eq!(state.agent("root").unwrap().status, Status::Completed);
+}
+
 #[tokio::test]
 async fn a_turn_that_starts_while_summarizing_ahead_is_not_held_up_or_lost() {
     let f = Fixture::new(vec![
@@ -1229,6 +1303,7 @@ async fn stop(engine: &Engine) {
 
 /// INVARIANT SILENT-17: wherever a person's Stop ends a turn, the conversation
 /// says so behind everything the turn had, once, and the next message follows.
+/// What was written of an answer is part of that: the person has read it.
 /// That models obey the note is seen in the real app.
 #[tokio::test]
 async fn a_stopped_turn_is_called_off_for_the_next_message() {
@@ -1261,6 +1336,9 @@ async fn a_stopped_turn_is_called_off_for_the_next_message() {
             expected.push(
                 "This call did not run: the call before it was cut off. Make it again if it is still needed.",
             );
+        }
+        if mode == IN_THE_TEXT {
+            expected.push("One, two, thr");
         }
         expected.push("STOPPED");
         let saved = lock(&f.store).clone().unwrap();
@@ -1324,8 +1402,9 @@ async fn nothing_else_is_called_off() {
         ["first", "Durable context summary:\nshort"]
     );
 
-    // The computer goes away in the middle: the turn goes on.
-    f.mode.store(3, Ordering::Relaxed);
+    // The computer goes away in the middle: the turn goes on, and says its
+    // answer from the start.
+    f.mode.store(16, Ordering::Relaxed);
     let turn = {
         let e = e.clone();
         tokio::spawn(async move { e.send("second".into(), vec![]).await })

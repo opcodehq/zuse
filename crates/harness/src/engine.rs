@@ -109,6 +109,9 @@ struct Inner {
     stage_tools: Arc<Mutex<HashMap<String, (u64, u64)>>>,
     storage_us: Arc<AtomicU64>,
     runners: Mutex<HashMap<String, Runner>>,
+    /// What each agent has said of the answer it is writing. A Stop that cuts
+    /// it leaves this much in the conversation ([`Engine::call_off`]).
+    saying: Mutex<HashMap<String, String>>,
     mode: Mutex<PermissionMode>,
     stopping: AtomicBool,
     active: AtomicBool,
@@ -170,6 +173,18 @@ fn signature(value: &Value) -> String {
         Sha256::digest(serde_json::to_vec(&canonical(value)).unwrap_or_default())
     )
 }
+/// Why a conversation is summarized.
+#[derive(Clone, Copy, PartialEq)]
+enum Why {
+    /// It would not fit otherwise.
+    Full,
+    /// It soon will not fit, and nobody is waiting.
+    Ahead,
+    /// The person asked, or it sits idle and its time in the cache runs out.
+    Asked,
+}
+/// A person who asks to compact less than this gains nothing by it.
+const WORTH_COMPACTING: u64 = 8_000;
 /// A conversation this full is summarized between turns.
 fn ahead_at(compact_at: u64) -> u64 {
     compact_at / 4 * 3
@@ -319,6 +334,7 @@ impl Engine {
             stage_tools: Arc::new(Mutex::new(HashMap::new())),
             storage_us: Arc::new(AtomicU64::new(0)),
             runners: Mutex::new(HashMap::new()),
+            saying: Mutex::new(HashMap::new()),
             mode: Mutex::new(PermissionMode::Default),
             stopping: AtomicBool::new(recovered),
             active: AtomicBool::new(false),
@@ -827,6 +843,12 @@ impl Engine {
             self.cut_off(&mut state, &id, true)?;
             let calls = std::mem::take(&mut state.agent_mut(&id)?.pending_calls);
             let mut rest = vec![];
+            // The person has read it, and may ask about it or to go on.
+            let said = lock(&self.0.saying).remove(&id).unwrap_or_default();
+            let cut = !said.trim().is_empty();
+            if cut {
+                rest.push(Message::cut(&said));
+            }
             for call in calls {
                 let receipt = state.tools.get(&format!("{id}:{}", call.id));
                 let output = receipt.and_then(|receipt| receipt.output.as_ref());
@@ -848,7 +870,7 @@ impl Engine {
             let open = agent.history.last().is_some_and(|last| match last.role {
                 Role::System => false,
                 Role::User => !last.is_called_off(),
-                Role::Assistant => root && children,
+                Role::Assistant => cut || root && children,
                 Role::Tool => true,
             });
             if open {
@@ -973,7 +995,8 @@ impl Engine {
                 }
                 continue;
             }
-            {
+            let mut compacting = false;
+            let only_compacts = {
                 let observations = self.0.host.notifications(agent_id);
                 let observed_ids = observations
                     .iter()
@@ -986,6 +1009,7 @@ impl Engine {
                     }
                 }
                 let mail = std::mem::take(&mut state.agent_mut(agent_id)?.mailbox);
+                let only_compacts = mail.iter().all(Mail::asks_to_compact);
                 let has_mail = !mail.is_empty();
                 if has_mail {
                     (asked, ask) = (0, false);
@@ -1001,6 +1025,10 @@ impl Engine {
                             .consumed_notifications
                             .insert(message.id.clone(), agent_id.into());
                         consumed.push(message.id.clone());
+                    }
+                    if agent_id == state.root_id && message.asks_to_compact() {
+                        compacting = true;
+                        continue;
                     }
                     let joins = working && agent_id == state.root_id && self.waits(&message.text);
                     let history = &mut state.agent_mut(agent_id)?.history;
@@ -1027,8 +1055,19 @@ impl Engine {
                         delivery_id,
                     });
                 }
+                only_compacts
+            };
+            if compacting {
+                let compacted = self.compact(agent_id, cancel, Why::Asked).await?;
+                if only_compacts && !working {
+                    self.show_compacted(agent_id, compacted).await?;
+                    if self.more_to_answer(agent_id, cancel).await? {
+                        continue;
+                    }
+                    return self.complete(agent_id, Some(String::new())).await;
+                }
             }
-            self.compact(agent_id, cancel, false).await?;
+            self.compact(agent_id, cancel, Why::Full).await?;
             let mut messages = {
                 let state = self.0.state.lock().await;
                 let agent = state.agent(agent_id)?;
@@ -1058,13 +1097,20 @@ impl Engine {
             let thinking_host = host.clone();
             let thinking_agent = agent_id.to_owned();
             let agent = agent_id.to_owned();
+            lock(&self.0.saying).remove(agent_id);
+            let engine = self.downgrade();
             let response = self
                 .request(
                     agent_id,
                     messages,
                     self.0.tools.clone(),
+                    RequestPurpose::Agent,
                     cancel,
                     Arc::new(move |text| {
+                        if let Some(engine) = engine.upgrade() {
+                            let mut saying = lock(&engine.0.saying);
+                            saying.entry(agent.clone()).or_default().push_str(&text);
+                        }
                         host.notify(Event::Text {
                             agent_id: agent.clone(),
                             item_id: item_id.clone(),
@@ -1106,6 +1152,7 @@ impl Engine {
                 if !has_calls && !silent {
                     agent.summary = response.text;
                 }
+                lock(&self.0.saying).remove(agent_id);
                 self.persist(&state).await?;
             }
             self.0.host.notify(Event::ModelCompleted {
@@ -1119,48 +1166,7 @@ impl Engine {
             if has_calls {
                 continue;
             }
-            let root = self.0.state.lock().await.root_id.clone();
-            if agent_id == root {
-                loop {
-                    let watches = lock(&self.0.runners)
-                        .iter()
-                        .filter(|(id, _)| id.as_str() != agent_id)
-                        .map(|(_, r)| r.done.clone())
-                        .collect::<Vec<_>>();
-                    if watches.is_empty() {
-                        break;
-                    }
-                    for watch in watches {
-                        completion(watch, cancel).await?;
-                    }
-                }
-                check(cancel)?;
-                let mut state = self.0.state.lock().await;
-                let messages = finished_children(&mut state);
-                let delivered = !messages.is_empty();
-                state.agent_mut(agent_id)?.history.extend(messages);
-                if delivered || !state.agent(agent_id)?.mailbox.is_empty() {
-                    self.persist(&state).await?;
-                    continue;
-                }
-                if state
-                    .agents
-                    .iter()
-                    .any(|a| a.parent_id.is_some() && a.status == Status::Interrupted)
-                {
-                    return Err(Error::paused(
-                        "A child requires recovery before final synthesis.",
-                    ));
-                }
-            } else if !self
-                .0
-                .state
-                .lock()
-                .await
-                .agent(agent_id)?
-                .mailbox
-                .is_empty()
-            {
+            if self.more_to_answer(agent_id, cancel).await? {
                 continue;
             }
             if silent && !was_asked && asked < MAX_ASKED {
@@ -1168,23 +1174,84 @@ impl Engine {
                 ask = true;
                 continue;
             }
-            let summary = {
-                let mut state = self.0.state.lock().await;
-                let agent = state.agent_mut(agent_id)?;
-                if silent {
-                    agent.summary = self.silent_end(agent)?;
-                }
-                agent.status = Status::Completed;
-                let summary = agent.summary.clone();
-                self.persist(&state).await?;
-                summary
+            let result = if silent {
+                let state = self.0.state.lock().await;
+                Some(self.silent_end(state.agent(agent_id)?)?)
+            } else {
+                None
             };
-            self.0.host.notify(Event::Completed {
-                agent_id: agent_id.into(),
-                summary,
-            });
-            return Ok(());
+            return self.complete(agent_id, result).await;
         }
+    }
+    /// Waits for the agent's children. Whether there is more to answer: what
+    /// they found, or a message that arrived meanwhile.
+    async fn more_to_answer(
+        &self,
+        agent_id: &str,
+        cancel: &CancellationToken,
+    ) -> Result<bool, Error> {
+        let root = self.0.state.lock().await.root_id.clone();
+        if agent_id != root {
+            return Ok(!self
+                .0
+                .state
+                .lock()
+                .await
+                .agent(agent_id)?
+                .mailbox
+                .is_empty());
+        }
+        loop {
+            let watches = lock(&self.0.runners)
+                .iter()
+                .filter(|(id, _)| id.as_str() != agent_id)
+                .map(|(_, r)| r.done.clone())
+                .collect::<Vec<_>>();
+            if watches.is_empty() {
+                break;
+            }
+            for watch in watches {
+                completion(watch, cancel).await?;
+            }
+        }
+        check(cancel)?;
+        let mut state = self.0.state.lock().await;
+        let messages = finished_children(&mut state);
+        let delivered = !messages.is_empty();
+        state.agent_mut(agent_id)?.history.extend(messages);
+        if delivered || !state.agent(agent_id)?.mailbox.is_empty() {
+            self.persist(&state).await?;
+            return Ok(true);
+        }
+        if state
+            .agents
+            .iter()
+            .any(|a| a.parent_id.is_some() && a.status == Status::Interrupted)
+        {
+            return Err(Error::paused(
+                "A child requires recovery before final synthesis.",
+            ));
+        }
+        Ok(false)
+    }
+    /// Ends the agent's turn with this result, or with its last answer.
+    async fn complete(&self, agent_id: &str, result: Option<String>) -> Result<(), Error> {
+        let summary = {
+            let mut state = self.0.state.lock().await;
+            let agent = state.agent_mut(agent_id)?;
+            if let Some(result) = result {
+                agent.summary = result;
+            }
+            agent.status = Status::Completed;
+            let summary = agent.summary.clone();
+            self.persist(&state).await?;
+            summary
+        };
+        self.0.host.notify(Event::Completed {
+            agent_id: agent_id.into(),
+            summary,
+        });
+        Ok(())
     }
     /// Whether this message waits for an answer. A report or a notice doesn't.
     fn waits(&self, text: &str) -> bool {
@@ -1214,11 +1281,13 @@ impl Engine {
             None => String::new(),
         }))
     }
+    #[allow(clippy::too_many_arguments)]
     async fn request(
         &self,
         agent_id: &str,
         messages: Messages,
         tools: Arc<Tools>,
+        purpose: RequestPurpose,
         cancel: &CancellationToken,
         text: Arc<dyn Fn(String) + Send + Sync>,
         thinking: Arc<dyn Fn(String) + Send + Sync>,
@@ -1227,6 +1296,7 @@ impl Engine {
         let options = self.options();
         let host = self.0.host.clone();
         let report_agent = agent_id.to_owned();
+        let (busy_host, busy_agent) = (host.clone(), report_agent.clone());
         let stage_tools = self.0.stage_tools.clone();
         let storage = self.0.storage_us.clone();
         let input = ModelInput {
@@ -1236,15 +1306,16 @@ impl Engine {
             model: options.model,
             reasoning: options.reasoning,
             messages: Arc::new(messages),
-            purpose: if tools.is_empty() {
-                RequestPurpose::Summary
-            } else {
-                RequestPurpose::Agent
-            },
+            purpose,
             tools,
             cancel: cancel.clone(),
             text,
             thinking,
+            busy: Arc::new(move || {
+                busy_host.notify(Event::ModelBusy {
+                    agent_id: busy_agent.clone(),
+                })
+            }),
             budget: Arc::new(self.clone()),
             report: Arc::new(move |mut attempt| {
                 let (tools, count) = lock(&stage_tools)
@@ -1564,17 +1635,31 @@ impl Engine {
     /// meanwhile, since history only grows past what the summary covers.
     pub async fn compact_ahead(&self, cancel: &CancellationToken) -> Result<(), Error> {
         let root = self.root_id().await;
-        self.compact(&root, cancel, true).await?;
+        self.compact(&root, cancel, Why::Ahead).await?;
+        self.show_context(&root).await
+    }
+    async fn show_context(&self, agent_id: &str) -> Result<(), Error> {
         let used = {
             let state = self.0.state.lock().await;
-            self.context_size(state.agent(&root)?)
+            self.context_size(state.agent(agent_id)?)
         };
         self.0.host.notify(Event::Context {
-            agent_id: root,
+            agent_id: agent_id.into(),
             used_tokens: used,
             window_tokens: self.limits().usable,
         });
         Ok(())
+    }
+    /// The answer to a message that only asked to compact.
+    async fn show_compacted(&self, agent_id: &str, compacted: bool) -> Result<(), Error> {
+        if !compacted {
+            self.0.host.notify(Event::Text {
+                agent_id: agent_id.into(),
+                item_id: id(),
+                text: "This chat is still short. There is nothing to compact.".into(),
+            });
+        }
+        self.show_context(agent_id).await
     }
     fn limits(&self) -> prompt::Limits {
         let options = self.options();
@@ -1592,26 +1677,37 @@ impl Engine {
             &agent.id,
         )
     }
+    /// Replaces the older part of the conversation with a summary. Whether it
+    /// did: a conversation that is not that full stays as it is.
     async fn compact(
         &self,
         agent_id: &str,
         cancel: &CancellationToken,
-        ahead: bool,
-    ) -> Result<(), Error> {
+        why: Why,
+    ) -> Result<bool, Error> {
         let options = self.options();
         let estimate = |history: &[Message], checkpoint: Option<&Compaction>| {
             prompt::estimate_policy_context(history, checkpoint, options.context_policy, agent_id)
         };
         let limits = self.limits();
-        let due = if ahead {
-            ahead_at(limits.compact_at)
-        } else {
-            limits.compact_at
+        // What no summary takes away: the instructions and the first task.
+        let fixed = |agent: &Agent| {
+            let all = Compaction {
+                covered: agent.history.len(),
+                summary: String::new(),
+            };
+            estimate(&agent.history, Some(&all))
+        };
+        let due = |agent: &Agent| match why {
+            Why::Full => limits.compact_at,
+            Why::Ahead => ahead_at(limits.compact_at),
+            Why::Asked => fixed(agent) + WORTH_COMPACTING,
         };
         let is_root = {
             let state = self.0.state.lock().await;
-            if self.context_size(state.agent(agent_id)?) < due {
-                return Ok(());
+            let agent = state.agent(agent_id)?;
+            if self.context_size(agent) < due(agent) {
+                return Ok(false);
             }
             state.root_id == agent_id
         };
@@ -1627,12 +1723,16 @@ impl Engine {
             let agent = state.agent(agent_id)?;
             // The summary this turn waited for may have made room already.
             let before = self.context_size(agent);
-            if before < due {
-                return Ok(());
+            if before < due(agent) {
+                return Ok(false);
             }
             (agent.clone(), before)
         };
-        let target = (limits.window / 2).min(limits.compact_at * 6 / 10);
+        let mut target = (limits.window / 2).min(limits.compact_at * 6 / 10);
+        if why == Why::Asked {
+            let fixed = fixed(&agent);
+            target = target.min(fixed + (before.saturating_sub(fixed) / 5).clamp(2_000, 30_000));
+        }
         let previous = agent.checkpoint.as_ref().map_or(0, |c| c.covered);
         let mut covered = prompt::boundary(&agent.history);
         for candidate in agent
@@ -1666,7 +1766,7 @@ impl Engine {
         let item_id = id();
         let started_at = milliseconds();
         let notify = |status: &str, after| {
-            if ahead {
+            if why == Why::Ahead {
                 return;
             }
             self.0.host.notify(Event::Compaction {
@@ -1694,19 +1794,25 @@ impl Engine {
             if budget < 128 {
                 return Err(Error::paused("The original task and required instructions exceed the compaction budget. This conversation is preserved."));
             }
-            let prefix = prompt::render(&agent.history[..covered], agent.checkpoint.as_ref());
+            // Exactly how the last turn began: the provider still has all of
+            // that, and reads it for a fraction of the price. Other tools, or
+            // none, would make it read everything again.
+            let mut prefix = prompt::render(&agent.history[..covered], agent.checkpoint.as_ref());
+            prompt::apply_policy(&mut prefix, options.context_policy, agent_id);
+            let mut tools = self.0.tools.clone();
             let mut best: Option<(String, u64)> = None;
             for attempt in 0..2 {
                 crate::broker::reserve(self).await?;
                 let mut messages = prefix.clone();
                 messages.push(Message::text(Role::User, format!(
-                    "Summarize this context for continuation in at most {} tokens. Preserve the original task, requirements, decisions, unresolved work, instructions, paths, and tool outcomes. Do not claim pending work is complete. Omit raw tool output and repetition. {}",
+                    "Summarize this context for continuation in at most {} tokens. Preserve the original task, requirements, decisions, unresolved work, instructions, paths, and tool outcomes. Do not claim pending work is complete. Omit raw tool output and repetition. Reply with the summary only and call no tools. {}",
                     (budget / (attempt + 1)).max(64),
                     if attempt > 0 { "The previous summary was too large; make this substantially shorter." } else { "" },
                 )).into());
-                let result = self.request(agent_id, messages, Arc::new(Tools::new()), cancel, Arc::new(|_| {}), Arc::new(|_| {})).await?;
+                let result = self.request(agent_id, messages, tools.clone(), RequestPurpose::Summary, cancel, Arc::new(|_| {}), Arc::new(|_| {})).await?;
                 self.0.host.notify(Event::Usage { agent_id: agent_id.into(), usage: result.usage });
                 if !result.calls.is_empty() || result.text.trim().is_empty() {
+                    tools = Arc::new(Tools::new());
                     continue;
                 }
                 let checkpoint = Compaction { covered, summary: result.text };
@@ -1732,7 +1838,7 @@ impl Engine {
         match result {
             Ok(after) => {
                 notify("completed", Some(after));
-                Ok(())
+                Ok(true)
             }
             Err(error) => {
                 notify("failed", None);

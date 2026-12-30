@@ -106,6 +106,7 @@ fn input() -> ModelInput {
         cancel: CancellationToken::new(),
         text: Arc::new(|_| {}),
         thinking: Arc::new(|_| {}),
+        busy: Arc::new(|| {}),
         budget: Arc::new(Budget),
         report: Arc::new(|_| {}),
     }
@@ -1086,21 +1087,28 @@ fn the_note_of_a_stopped_turn_keeps_its_place_in_every_protocol() {
         ),
     ]);
     let before = stopped.messages.clone();
-    Arc::make_mut(&mut stopped.messages)
-        .extend([Message::called_off(), Message::text(Role::User, "the next")]);
+    Arc::make_mut(&mut stopped.messages).extend([
+        Message::cut("half an ans"),
+        Message::called_off(),
+        Message::text(Role::User, "the next"),
+    ]);
     let note = Message::called_off().plain();
     for (protocol, history, roles) in [
-        (Protocol::Responses, "input", "user - - user user"),
-        (Protocol::Messages, "messages", "user assistant user"),
+        (Protocol::Responses, "input", "user - - assistant user user"),
+        (
+            Protocol::Messages,
+            "messages",
+            "user assistant user assistant user",
+        ),
         (
             Protocol::GenerateContent,
             "contents",
-            "user model user user user",
+            "user model user model user user",
         ),
         (
             Protocol::ChatCompletions,
             "messages",
-            "system user assistant tool user user",
+            "system user assistant tool assistant user user",
         ),
     ] {
         let mut route = Route::subscription("chatgpt").unwrap();
@@ -1119,10 +1127,13 @@ fn the_note_of_a_stopped_turn_keeps_its_place_in_every_protocol() {
             roles,
             "{protocol:?}"
         );
-        assert!(!body.to_string().contains("zuseStopped"), "{protocol:?}");
+        for mark in ["zuseStopped", "zuseCut"] {
+            assert!(!body.to_string().contains(mark), "{protocol:?}");
+        }
         let wire = body[history].to_string();
         let place = |text: &str| wire.find(text).expect(text);
-        assert!(place("the result") < place(&note), "{protocol:?}");
+        assert!(place("the result") < place("half an ans"), "{protocol:?}");
+        assert!(place("half an ans") < place(&note), "{protocol:?}");
         assert!(place(&note) < place("the next"), "{protocol:?}");
         let earlier = ModelInput {
             messages: before.clone(),
@@ -1132,5 +1143,94 @@ fn the_note_of_a_stopped_turn_keeps_its_place_in_every_protocol() {
             request::fingerprint(&earlier, &credential),
             request::fingerprint(&stopped, &credential)
         );
+    }
+}
+
+#[test]
+fn an_attempt_says_until_when_its_conversation_is_cached() {
+    let minutes = |protocol, model: &str| {
+        let mut route = Route::subscription("chatgpt").unwrap();
+        route.protocol = protocol;
+        diagnostics::keeps(&route, model).map(|keeps| keeps.as_secs() / 60)
+    };
+    for (protocol, model, kept) in [
+        (Protocol::Messages, "claude-opus-5-6", Some(5)),
+        (Protocol::Responses, "claude-sonnet-5.6", Some(5)),
+        (Protocol::Responses, "openai/gpt-6-luna", Some(30)),
+        (Protocol::Responses, "gpt-5.5", None),
+        (Protocol::Responses, "qwen4-35b-a3b", None),
+        (Protocol::ChatCompletions, "gpt-6-luna", None),
+    ] {
+        assert_eq!(minutes(protocol, model), kept, "{model}");
+    }
+}
+
+#[tokio::test]
+async fn only_a_conversation_that_was_kept_has_a_time() {
+    for (details, error, kept) in [
+        (json!({"cached_tokens":80}), false, true),
+        (json!({"cache_write_tokens":80}), false, true),
+        (json!({"cached_tokens":0}), false, false),
+        (json!({"cached_tokens":80}), true, false),
+    ] {
+        let status = if error { "failed" } else { "completed" };
+        let answer = json!({"type":"response.output_item.done","output_index":0,"item":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"hi"}]}});
+        let ended = json!({"type":format!("response.{status}"),"response":{"status":status,"usage":{"input_tokens":100,"output_tokens":10,"input_tokens_details":details}}});
+        let (credential, _body) = fixture(Protocol::Responses, vec![answer, ended], false).await;
+        let reports = Arc::new(std::sync::Mutex::new(vec![]));
+        let seen = reports.clone();
+        let mut request = input();
+        request.model = "gpt-6-luna".into();
+        request.report = Arc::new(move |attempt| seen.lock().unwrap().push(attempt));
+        let before = std::time::SystemTime::now();
+        let result = NativeTransport::new()
+            .unwrap()
+            .request(request, credential)
+            .await;
+        assert_eq!(result.is_err(), error, "{details}");
+        let reports = reports.lock().unwrap();
+        let until = reports.last().unwrap().cached_until;
+        assert_eq!(until.is_some(), kept, "{details} {error}");
+        if let Some(until) = until {
+            let asked = before
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis() as i64;
+            assert!((0..60_000).contains(&(until - asked - 30 * 60_000)));
+        }
+    }
+}
+
+/// GPT-6.2 and later read `instructions` after the conversation, where no
+/// cached text can cover them.
+#[test]
+fn instructions_stand_where_the_model_can_read_them_from_the_cache() {
+    let wire = |model: &str, subscription| {
+        let mut request = input();
+        request.model = model.into();
+        request.messages = Arc::new(vec![
+            Message::text(Role::System, "Be kind"),
+            Message::text(Role::User, "Hello"),
+        ]);
+        let mut route = Route::subscription("chatgpt").unwrap();
+        route.subscription = subscription;
+        let credential = Credential {
+            connection_id: "account".into(),
+            access_token: "unused".into(),
+            authorization_generation: 0,
+            route,
+        };
+        request::body(&request, &credential).unwrap()
+    };
+    let new = wire("gpt-6.2-sol", false);
+    assert!(new.get("instructions").is_none());
+    assert_eq!(
+        new["input"][0],
+        json!({"role":"developer","content":[{"type":"input_text","text":"Be kind"}]})
+    );
+    assert_eq!(new["input"].as_array().unwrap().len(), 2);
+    for unchanged in [wire("gpt-6-luna", false), wire("gpt-6.2-sol", true)] {
+        assert_eq!(unchanged["instructions"], "Be kind");
+        assert_eq!(unchanged["input"].as_array().unwrap().len(), 1);
     }
 }

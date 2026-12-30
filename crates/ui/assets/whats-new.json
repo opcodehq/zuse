@@ -1,4 +1,58 @@
 {
+	"0.31.0": {
+		"summary": "Say it, don't type it",
+		"scene": "dictation",
+		"tint": "olive",
+		"highlights": [
+			{
+				"icon": "microphone",
+				"title": "Dictate without an account",
+				"body": "Your computer turns speech into text, and the audio stays on it. Teach it your own names and terms."
+			},
+			{
+				"icon": "history",
+				"title": "Edit from here",
+				"body": "Go back to a message you sent, change it and go on from there. Undo works until you send something new."
+			},
+			{
+				"icon": "pull-request",
+				"title": "Review pull requests",
+				"body": "Comment on lines, resolve threads and approve in Zuse. Your comments stay drafts until you send them."
+			},
+			{
+				"icon": "bolt",
+				"title": "Long chats cost less",
+				"body": "On credits, text the model already read has a lower price. Type /compact to shorten a long chat with Zuse's own agent."
+			}
+		]
+	},
+	"0.30.3": {
+		"summary": "Switch accounts in the middle of a chat",
+		"scene": "switch-account",
+		"tint": "slate",
+		"highlights": [
+			{
+				"icon": "refresh",
+				"title": "Move a cloud chat to another account",
+				"body": "Out of usage on one subscription? Pick another connected account in the model picker. The chat or Intern goes on with its history."
+			},
+			{
+				"icon": "laptop",
+				"title": "Your computer stays awake",
+				"body": "While a chat works and the computer is plugged in, it won't go to sleep. Change it in Settings, General."
+			},
+			{
+				"icon": "monitor",
+				"title": "Zuse in the tray",
+				"body": "On Windows and Linux, agents keep working after you close the window. The menu shows what needs you first."
+			},
+			{
+				"icon": "chat",
+				"title": "Help in one place",
+				"body": "The button next to Settings has the docs, every way to reach us, and bug reports you send without leaving the app."
+			}
+		]
+	},
 	"0.30.2": {
 		"summary": "Agents ride out a dropped connection",
 		"scene": "short-drop",

@@ -1621,9 +1621,9 @@ native-window_covered = Dieses Fenster ist verdeckt, solange vertraulicher Text 
 
 native-compact_idle_group = Lange Chats
 
-native-compact_idle = Lange Claude-Chats komprimieren
+native-compact_idle = Lange Chats komprimieren
 
-native-compact_idle_detail = Nach einer Pause muss Claude einen langen Chat erneut lesen. Das ist langsam und verbraucht mehr von deinem Tarif. Beim Komprimieren wird er durch eine Zusammenfassung ersetzt, was ebenfalls etwas von deinem Tarif verbraucht.
+native-compact_idle_detail = Nach einer Pause muss das Modell einen langen Chat erneut lesen. Das ist langsam und verbraucht mehr von deinem Tarif oder Guthaben. Beim Komprimieren wird er durch eine Zusammenfassung ersetzt, was ebenfalls etwas davon verbraucht.
 
 native-compact_idle_on_return = Wenn ich zurückkomme
 
@@ -1631,9 +1631,9 @@ native-compact_idle_before_expiry = Bevor der Cache abläuft
 
 native-compact_idle_never = Nie
 
-native-compact_idle_on_return_detail = Im Nachrichtenfeld erscheint „Komprimieren“, sobald Claude den Chat nicht mehr im Cache hat.
+native-compact_idle_on_return_detail = Im Nachrichtenfeld erscheint „Komprimieren“, sobald der Chat nicht mehr im Cache ist.
 
-native-compact_idle_before_expiry_detail = Zuse komprimiert einen ruhenden Chat kurz bevor der Cache abläuft. Das ist mit einem Abo etwa eine Stunde nach dem letzten Zug und mit einem API-Schlüssel nach fünf Minuten.
+native-compact_idle_before_expiry_detail = Zuse komprimiert einen ruhenden Chat kurz bevor der Cache abläuft. Das ist je nach Modell und Konto fünf Minuten bis eine Stunde nach dem letzten Zug.
 
 native-compact_offer = Komprimieren
 

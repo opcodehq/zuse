@@ -248,10 +248,9 @@ impl ManagedModels {
             .unwrap_or_default()
             .into_iter()
             .map(|m| HarnessModel {
-                description: Some(format!(
-                    "{} in · {} out / 1M",
-                    dollars(m.input_micros_per_million),
-                    dollars(m.output_micros_per_million)
+                description: Some(zuse_protocol::usage_format::model_price(
+                    m.input_micros_per_million,
+                    m.output_micros_per_million,
                 )),
                 reasoning_levels: Some(
                     m.reasoning
@@ -313,13 +312,12 @@ impl ManagedModels {
             },
         ))
     }
-    /// Runs one managed request. A transport failure before anything was
-    /// shown is retried (at most [`TRANSPORT_RETRIES`] times, the broker's
-    /// backoff): a computer's gateway socket can drop mid-request, and a
-    /// first turn must not fail for it (INF-13). A stall (no headers, or no
-    /// model event within the transport's bounds) is retried once
-    /// ([`STALL_RETRIES`]), then fails as "The model stopped responding"
-    /// (SILENT-5). Each retry is a new request;
+    /// Runs one managed request. One that fails before anything was shown is
+    /// asked again by the broker's one rule ([`Retries`]): quickly after a
+    /// transport failure (a computer's gateway socket can drop mid-request,
+    /// and a first turn must not fail for it, INF-13), once after a stall
+    /// (SILENT-5), and for minutes while the model is busy (INF-25). Each
+    /// retry is a new request;
     /// the server reconciles and releases the one whose consumer went away
     /// (INF-2), and plan requests are never charged. Refusals are never
     /// retried, and nothing is replayed after text or thinking was shown.
@@ -331,10 +329,7 @@ impl ManagedModels {
     ) -> Result<zuse_harness::ModelOutput, Error> {
         use crate::harness_models::AccountCredential;
         use std::sync::atomic::{AtomicBool, Ordering};
-        use zuse_harness::broker::{
-            STALL_RETRIES, TRANSPORT_RETRIES, observe_emission, reserve, retry_backoff, stall,
-            transport_failure,
-        };
+        use zuse_harness::broker::{Retries, observe_emission, reserve};
         let (model, credential) = self.credential(&input.model).await?;
         if credential.connection_id != connection_id {
             return Err(Error::AccountsUnavailable);
@@ -344,7 +339,7 @@ impl ManagedModels {
         observe_emission(&mut input, &emitted);
         let first_index = input.retry_index;
         let mut retry = 0;
-        let mut stalls = 0;
+        let mut retries = Retries::default();
         let result = loop {
             let mut attempt = input.clone();
             attempt.retry_index = first_index + retry;
@@ -359,32 +354,28 @@ impl ManagedModels {
                 },
             );
             let result = tokio::select! { biased; _=self.cancel.cancelled()=>Err(Error::Interrupted), result=request=>result };
-            match result {
-                Err(Error::Model { ref code, status })
-                    if retry < TRANSPORT_RETRIES
-                        && !emitted.load(Ordering::Acquire)
-                        && refusal(code).is_none()
-                        && transport_failure(code, status)
-                        && !(stall(code) && stalls >= STALL_RETRIES) =>
+            let wait = match &result {
+                Err(Error::Model { code, status })
+                    if !emitted.load(Ordering::Acquire) && refusal(code).is_none() =>
                 {
-                    stalls += u32::from(stall(code));
-                    tracing::info!(
-                        computer = %self.computer,
-                        code = %code,
-                        status = ?status,
-                        retry = retry + 1,
-                        "Managed inference request failed before any output; retrying"
-                    );
-                    tokio::select! {biased;
-                        _=self.cancel.cancelled()=>break Err(Error::Interrupted),
-                        _=input.cancel.cancelled()=>break Err(Error::Interrupted),
-                        _=tokio::time::sleep(retry_backoff(retry))=>{}
-                    }
-                    reserve(input.budget.as_ref()).await?;
-                    retry += 1;
+                    retries.next(code, *status)
                 }
-                result => break result,
+                _ => None,
+            };
+            let Some(wait) = wait else { break result };
+            retry += 1;
+            tracing::info!(
+                computer = %self.computer,
+                error = ?result.as_ref().err(),
+                retry,
+                wait = ?wait,
+                "Managed inference request failed before any output; retrying"
+            );
+            tokio::select! {biased;
+                _=self.cancel.cancelled()=>break Err(Error::Interrupted),
+                paused=wait.pause(&input)=>paused?,
             }
+            reserve(input.budget.as_ref()).await?;
         };
         // Do not persist broker health for managed credentials, and keep the
         // `managed_inference_` code so the subscription broker never retries
@@ -417,6 +408,9 @@ fn refusal(code: &str) -> Option<Error> {
         )),
         "cloud_usage_cap_reached" => Some(Error::paused(USAGE_CAP_REACHED)),
         "cloud_member_limit_reached" => Some(Error::paused(MEMBER_LIMIT_REACHED)),
+        "inference_computer_spend_limit" => Some(Error::paused(COMPUTER_DAY_LIMIT)),
+        "inference_owner_spend_limit" => Some(Error::paused(ACCOUNT_DAY_LIMIT)),
+        "inference_upstream_quota" => Some(Error::paused(MODEL_DAY_LIMIT)),
         _ => None,
     }
 }
@@ -438,16 +432,12 @@ impl ManagedInferenceCredentials for MemberSession {
 pub(crate) const MEMBER_LIMIT_REACHED: &str = "You've used your monthly limit in this workspace, which covers Cloud computers and credit models. Ask a workspace admin to raise it.";
 pub(crate) const USAGE_CAP_REACHED: &str = "Your Cloud plan's usage for this period is used up, including pay as you go up to your cap. Raise the cap in Settings → Billing to keep using credit models.";
 
-/// "$1.40", keeping sub-cent rates readable ("$0.075").
-fn dollars(micros: u64) -> String {
-    let cents = micros as f64 / 10_000.;
-    if cents.fract() == 0. {
-        format!("${:.2}", cents / 100.)
-    } else {
-        let text = format!("${:.4}", cents / 100.);
-        text.trim_end_matches('0').to_owned()
-    }
-}
+/// Our own daily limits on credits, and the provider's on one model. They
+/// open up again with time, so none of them is an overloaded model.
+pub(crate) const COMPUTER_DAY_LIMIT: &str = "This cloud computer has used as many Zuse credits as it can in 24 hours. Pick a model from an account you connected to go on now, or start a new chat.";
+pub(crate) const ACCOUNT_DAY_LIMIT: &str = "You've used as many Zuse credits as you can in 24 hours. Pick a model from an account you connected to go on now.";
+pub(crate) const MODEL_DAY_LIMIT: &str =
+    "This model is used up for today. Pick another model to go on now.";
 
 #[cfg(test)]
 pub(crate) struct FixtureGrant;
@@ -634,13 +624,5 @@ mod tests {
                 .is_err()
             );
         }
-    }
-
-    #[test]
-    fn prices_read_as_dollars_per_million_tokens() {
-        assert_eq!(dollars(1_400_000), "$1.40");
-        assert_eq!(dollars(400_000), "$0.40");
-        assert_eq!(dollars(75_000), "$0.075");
-        assert_eq!(dollars(15_000_000), "$15.00");
     }
 }

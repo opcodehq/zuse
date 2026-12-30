@@ -22,7 +22,10 @@ pub(super) struct Admission<'a> {
     pub plan: bool,
 }
 
-pub(super) struct VerifiedUsage {
+/// What one request used and is charged: as the model's provider reported it
+/// at the end of the reply, or, for a reply its reader stopped, in its bill.
+#[derive(Debug, Default)]
+pub(super) struct Usage {
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub charge_micros: i64,
@@ -32,7 +35,7 @@ pub(super) struct VerifiedUsage {
 pub(super) trait Ledger: Send + Sync {
     async fn admit(&self, admission: Admission<'_>) -> Result<(), ApiError>;
     async fn streaming(&self, owner: &str, id: &str) -> Result<(), ApiError>;
-    async fn complete(&self, owner: &str, id: &str, usage: VerifiedUsage) -> Result<(), ApiError>;
+    async fn complete(&self, owner: &str, id: &str, usage: Usage) -> Result<(), ApiError>;
     async fn release(&self, owner: &str, id: &str) -> Result<(), ApiError>;
     async fn reconcile(&self, owner: &str, id: &str) -> Result<(), ApiError>;
     async fn upstream_id(&self, _owner: &str, _id: &str, _upstream: &str) -> Result<(), ApiError> {
@@ -169,7 +172,7 @@ impl Ledger for Database {
         self.record(owner, id, State::Releasing).await?;
         self.settle(owner, id, None).await
     }
-    async fn complete(&self, owner: &str, id: &str, usage: VerifiedUsage) -> Result<(), ApiError> {
+    async fn complete(&self, owner: &str, id: &str, usage: Usage) -> Result<(), ApiError> {
         if usage.charge_micros < 0 {
             return Err(ApiError::bad_request("invalid_inference_usage"));
         }

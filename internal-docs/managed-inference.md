@@ -84,6 +84,10 @@ every process reads, and in no other file:
   `sk-…`, on prepaid credits). Missing or empty disables inference. Requests go
   to `BOUNDLESS_INFERENCE_URL`, for credits and for the Unlimited add-on alike.
 - `ZUSE_INFERENCE_MODELS` is the JSON array of approved model capabilities and prices.
+- `ZUSE_INFERENCE_CACHE_PRICES` says what kept text costs, by model id:
+  `{"claude-opus-5.6": {"readMicrosPerMillion": 200000, "writeMicrosPerMillion": 5000000}}`.
+  Without a model's entry its kept text is charged as new text, and the server
+  warns at start. See [What kept text costs](#what-kept-text-costs).
 - `ZUSE_INFERENCE_ACCOUNTS` is an optional operator restriction. Unset allows
   all otherwise eligible paid owners. A comma-separated value restricts access
   to those owner IDs, and an explicitly empty value disables new traffic.
@@ -116,11 +120,30 @@ shrinks pictures: with either one older, a photo fails every later message of
 its chat. A chat on a model that is no longer listed is refused
 with `inference_model_unavailable`; it never runs on another one. Declare reasoning efforts only after checking their support.
 Rates above are customer prices in USD micros per million tokens: `1000000`
-means $1 per million. Cached input is billed at the configured input rate.
+means $1 per million.
 The picker displays these prices and only the configured reasoning choices.
 Prices are not discovered or silently changed from upstream marketing pages.
 A new rate must use a new price version. Upstream invoice cost remains separate
 from these customer charges; invoice reconciliation is an operational task.
+
+### What kept text costs
+
+Every request of a chat repeats the whole chat. The provider keeps that text by
+itself and reads it again for a tenth to a fiftieth of the price; nothing needs
+to be asked for. A usage names three parts of `input_tokens`: `cached_tokens`
+were read, `cache_write_tokens` are kept from now on, and the rest is new.
+`Model::cost` prices each. Write the prices with
+`infra/cloud/credit_models.py rates.json models.json cache`. The price for
+text that is kept from now on is not in the provider's list and differs by key
+(2026-12-30: a quarter more than new text for GPT models on the production key,
+the same as new text on the staging key), so check it against the log below.
+
+The hold assumes that nothing was kept, as nobody can know before the reply. A
+stopped reply has no usage: what the chat's last request to the model sent
+within five minutes counts as kept.
+
+To check a day, compare `actual_micros` with the provider's own log
+(`GET /v1/requests`), which names `cached_tokens` and the cost of each request.
 
 ### Moving the model settings
 
@@ -137,7 +160,7 @@ stops between moving the lines and deploying:
 
 1. Keep a private copy of `runtime.env` and `api.env`.
 2. Move the lines with these names, unchanged, from `api.env` to the end of
-   `runtime.env`: `ZUSE_INFERENCE_MODELS`,
+   `runtime.env`: `ZUSE_INFERENCE_MODELS`, `ZUSE_INFERENCE_CACHE_PRICES`,
    `ZUSE_INFERENCE_ACCOUNTS`, `BOUNDLESS_PROVISIONING_KEY`,
    `BOUNDLESS_INFERENCE_KEY`, `BOUNDLESS_API_URL`, `BOUNDLESS_INFERENCE_URL`,
    `BOUNDLESS_UNLIMITED_MODELS`, `ZUSE_BOUNDLESS_PLAN_MAP`. Leave out a name
@@ -223,11 +246,16 @@ the whole reply. Nothing on the path drops a reply for being slow: the gateway
 waits on the runtime socket and the relay waits on its consumer for up to two
 minutes (`CONSUMER_IDLE`), and the computer buffers about 8 MiB of reply frames
 per request. A consumer that disconnects, or takes nothing for `CONSUMER_IDLE`,
-is gone: the gateway cancels upstream at once and the request has no terminal
-usage, so it enters reconciliation and its hold is released. A reply the
-consumer never received is never charged. Stop works the same way. There is no
-authoritative partial usage, so a cancelled request charges nothing rather than
-an estimate.
+is gone: the gateway cancels upstream at once, charges nothing and releases the
+hold. A reply the consumer never received is never charged.
+
+A Stop is different. The computer's one connection stays up, so it names the
+request that lost its reader (`inference.cancel`), and the gateway cuts that
+one. The provider bills us for what was written up to there, and so do we: the
+request settles at once for its input and the thinking, words and calls passed
+on so far. The provider reports usage only at a reply's end, so both are counted
+here, at four bytes a token, which is lower than what the provider counts, and
+never above the reservation. Nothing is charged when nothing was written yet.
 
 Known charges and releases are durable before settlement. A 60-second maintenance
 pass retries outcomes once a request can no longer be streaming (16 minutes)
@@ -248,8 +276,8 @@ accounting records are retained through account deletion.
 
 New hosted-model reservations use release-on-expiry with a one-hour billing
 window. The wallet releases unverified holds independently of gateway maintenance;
-estimates never become automatic charges. The gateway retries settlement only
-for persisted, upstream-reported usage at the request's original configured price.
+a reservation never becomes a charge. The gateway retries settlement only
+for persisted usage (upstream-reported, or a stopped reply's) at the request's original configured price.
 If a request's usage cannot be verified and settled before the window closes,
 Zuse absorbs that inference cost. Late usage cannot debit newly available credits.
 An already committed verified debit may be replayed idempotently after the deadline

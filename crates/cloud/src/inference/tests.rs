@@ -15,6 +15,14 @@ fn model() -> Model {
         reasoning: vec!["max".into()],
         plan_only: false,
         images: false,
+        cache: None,
+    }
+}
+fn tokens(input: u64, output: u64) -> Tokens {
+    Tokens {
+        input,
+        output,
+        ..Tokens::default()
     }
 }
 fn body() -> Value {
@@ -55,7 +63,7 @@ impl Ledger for FakeLedger {
         self.states.lock().unwrap().push("reconciliation".into());
         Ok(())
     }
-    async fn complete(&self, _: &str, id: &str, usage: VerifiedUsage) -> Result<(), ApiError> {
+    async fn complete(&self, _: &str, id: &str, usage: Usage) -> Result<(), ApiError> {
         if !self.complete_delay.is_zero() {
             tokio::time::sleep(self.complete_delay).await;
         }
@@ -304,7 +312,7 @@ fn fragmented_sse_and_crlf_preserve_usage() {
     for chunk in wire.as_bytes().chunks(3) {
         accounting.push(chunk).unwrap();
     }
-    assert_eq!(accounting.usage, Some((10, 5)));
+    assert_eq!(accounting.usage, Some(tokens(10, 5)));
     assert!(
         accounting
             .push(b"data: {\"type\":\"response.completed\"}\n\n")
@@ -328,7 +336,7 @@ fn validation_rejects_unpriced_and_server_executed_features() {
         request[key] = value;
         assert!(catalog::prepare(request, &[model()]).is_err(), "{key}");
     }
-    assert_eq!(model().cost(10, 5).unwrap(), 20);
+    assert_eq!(model().cost(tokens(10, 5)).unwrap(), 20);
     let mut free = model();
     free.input_micros_per_million = 0;
     free.output_micros_per_million = 0;
@@ -430,8 +438,8 @@ fn a_photo_is_held_at_the_price_of_a_picture_not_of_its_file() {
     for tool in [false, true] {
         assert_eq!(with(1, 3_000_000, tool), with(1, 30_000, tool));
         let picture = with(2, 3_000_000, tool) - with(1, 3_000_000, tool);
-        let price = vision.cost(6_000, 0).unwrap();
-        assert!((price..=price + vision.cost(200, 0).unwrap() + 1).contains(&picture));
+        let price = vision.cost(tokens(6_000, 0)).unwrap();
+        assert!((price..=price + vision.cost(tokens(200, 0)).unwrap() + 1).contains(&picture));
     }
 }
 #[test]
@@ -638,7 +646,7 @@ async fn postgres_execution_fence_limits_and_unadmitted_recovery() {
             .complete(
                 "account",
                 "one",
-                VerifiedUsage {
+                Usage {
                     input_tokens: 1,
                     output_tokens: 1,
                     charge_micros: 3
@@ -670,7 +678,7 @@ async fn postgres_execution_fence_limits_and_unadmitted_recovery() {
             .complete(
                 "account",
                 "one",
-                VerifiedUsage {
+                Usage {
                     input_tokens: 1,
                     output_tokens: 1,
                     charge_micros: 3
@@ -805,7 +813,7 @@ async fn postgres_execution_fence_limits_and_unadmitted_recovery() {
             .complete(
                 "account",
                 "receipt",
-                VerifiedUsage {
+                Usage {
                     input_tokens: 50,
                     output_tokens: 1,
                     charge_micros: 101
@@ -821,7 +829,7 @@ async fn postgres_execution_fence_limits_and_unadmitted_recovery() {
             .complete(
                 "account",
                 "receipt",
-                VerifiedUsage {
+                Usage {
                     input_tokens: 25,
                     output_tokens: 1,
                     charge_micros: 51
@@ -860,7 +868,7 @@ fn terminal_accounting_stops_at_the_same_frame_for_every_chunk_layout() {
                 accounting.push(chunk).unwrap();
             }
             assert!(accounting.terminal);
-            assert_eq!(accounting.usage, Some((10, 5)));
+            assert_eq!(accounting.usage, Some(tokens(10, 5)));
         }
     }
 }
@@ -911,7 +919,7 @@ async fn client_streams_close_before_slow_settlement_or_reconciliation() {
 
 /// An upstream that streams `events` text deltas, one every `pace`, then a
 /// completed frame with usage, counting the frames it produced. Dropping the
-/// relay's upstream request stops it.
+/// relay's upstream request stops it, and a moment later there is its bill.
 async fn paced_upstream(
     events: usize,
     pace: Duration,
@@ -922,7 +930,19 @@ async fn paced_upstream(
 ) {
     let produced = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let counter = produced.clone();
-    let router = Router::new().route(
+    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let bill = axum::routing::get(move |headers: HeaderMap| {
+        let first = asked.fetch_add(1, Ordering::SeqCst) == 0;
+        async move {
+            assert_eq!(headers["authorization"], "Bearer fixture-key");
+            if first {
+                return Err(StatusCode::NOT_FOUND);
+            }
+            let bill = json!({"currency": "usd", "cost": 0.0000125, "input_tokens": 7, "output_tokens": 3});
+            Ok(Json(bill))
+        }
+    });
+    let router = Router::new().route("/api/v1/requests/paced-1", bill).route(
         "/responses",
         post(move || {
             let counter = counter.clone();
@@ -946,7 +966,10 @@ async fn paced_upstream(
                         ))
                     }
                 });
-                ([("content-type", "text/event-stream")], Body::from_stream(stream))
+                (
+                    [("content-type", "text/event-stream"), ("x-request-id", "paced-1")],
+                    Body::from_stream(stream),
+                )
             }
         }),
     );
@@ -962,6 +985,8 @@ async fn paced_upstream(
     )
     .unwrap();
     inference.endpoint = format!("http://{address}/responses");
+    // Not under the models' address: staging's bills are on another host.
+    inference.bills = bill::address(&format!("http://{address}/api"));
     (inference, produced, server)
 }
 
@@ -979,6 +1004,22 @@ async fn settled(ledger: &FakeLedger) {
     })
     .await
     .unwrap();
+}
+
+/// What a request whose reader is gone was charged, once it is closed.
+async fn closed(ledger: &FakeLedger) -> Option<i64> {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let outcomes = ledger.outcomes.lock().unwrap().clone();
+            if let [outcome] = outcomes[..] {
+                return outcome;
+            }
+            assert!(outcomes.is_empty(), "closed more than once: {outcomes:?}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap()
 }
 
 /// INF-1: a consumer that reads slowly (here it takes nothing for two
@@ -1035,7 +1076,12 @@ async fn a_dropped_consumer_stops_upstream_and_is_not_charged() {
     let mut body = response.into_body().into_data_stream();
     assert!(body.next().await.unwrap().is_ok());
     drop(body);
-    settled(&ledger).await;
+    // Its hold is released at once, not when it runs out.
+    assert_eq!(
+        closed(&ledger).await,
+        None,
+        "charged for undelivered output"
+    );
     let stopped_at = produced.load(Ordering::SeqCst);
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(
@@ -1047,18 +1093,179 @@ async fn a_dropped_consumer_stops_upstream_and_is_not_charged() {
         stopped_at < 400,
         "upstream ran to the end ({stopped_at} frames)"
     );
-    assert!(
-        ledger.outcomes.lock().unwrap().is_empty(),
-        "charged for undelivered output"
-    );
-    assert!(
-        ledger
-            .states
-            .lock()
-            .unwrap()
-            .contains(&"reconciliation".into())
-    );
     server.abort();
+}
+
+/// INF-24: a consumer that goes away while the model is silent cancels
+/// upstream at once, not at the model's next word.
+#[tokio::test]
+async fn a_consumer_gone_while_the_model_is_silent_stops_upstream_at_once() {
+    let (inference, _, server) = paced_upstream(4, Duration::from_secs(30)).await;
+    let ledger = Arc::new(FakeLedger::default());
+    let response = Arc::new(inference)
+        .execute(
+            ledger.clone(),
+            "account".into(),
+            "silent".into(),
+            "chat".into(),
+            body(),
+            None,
+        )
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    drop(response);
+    assert_eq!(closed(&ledger).await, None);
+    server.abort();
+}
+
+/// INF-24: the computer says that nobody reads a reply any more, or its
+/// connection ends: that request is cut. A stopped reply is charged for what
+/// was written, one whose reader was lost for nothing. A cancel of another
+/// request changes nothing.
+#[tokio::test]
+async fn a_cancel_from_the_computer_or_its_connections_end_stops_upstream() {
+    for by_id in [true, false] {
+        let (inference, produced, server) = paced_upstream(400, Duration::from_millis(5)).await;
+        let inference = Arc::new(inference);
+        let ledger = Arc::new(FakeLedger::default());
+        let requests = relay::OpenRequests::default();
+        let answer = async |id: &str| {
+            inference
+                .clone()
+                .execute(
+                    ledger.clone(),
+                    "account".into(),
+                    id.into(),
+                    "chat".into(),
+                    body(),
+                    None,
+                )
+                .await
+                .unwrap()
+        };
+        let (seen, mut first_text) = mpsc::unbounded_channel();
+        let delivered = tokio::spawn(relay::deliver(
+            "stopped".into(),
+            answer("stopped").await,
+            requests.open("stopped"),
+            move |reply| {
+                let _ = seen.send(reply.data.len());
+                async { true }
+            },
+        ));
+        while first_text.recv().await.unwrap() == 0 {}
+        requests.cancel("another");
+        assert!(first_text.recv().await.is_some(), "cut by another's cancel");
+        if by_id {
+            requests.cancel("stopped");
+        } else {
+            drop(requests);
+        }
+        tokio::time::timeout(Duration::from_secs(1), delivered)
+            .await
+            .expect("the delivery ends at once")
+            .unwrap();
+        let charged = closed(&ledger).await;
+        let stopped_at = produced.load(Ordering::SeqCst);
+        assert!(stopped_at < 400, "upstream ran to the end");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(produced.load(Ordering::SeqCst), stopped_at);
+        assert_eq!(charged, by_id.then_some(13));
+        server.abort();
+    }
+}
+
+/// INF-24: a stopped reply is charged what the provider billed for it; without
+/// the bill, what was written. Never more than was held, and never on the plan.
+#[test]
+fn a_stopped_reply_costs_what_the_provider_billed() {
+    let request = |plan, estimate| AdmittedRequest {
+        owner: "account".into(),
+        id: "stopped".into(),
+        model: model(),
+        plan,
+        estimate,
+    };
+    // A real one: a chat of 15,700 tokens, stopped after 6,252 bytes.
+    let bill = json!({"id": "r", "currency": "usd", "cost": 0.0006789,
+        "input_tokens": 819, "output_tokens": 1194, "cached_tokens": null});
+    let used = |usage: Usage| (usage.input_tokens, usage.output_tokens, usage.charge_micros);
+    let billed = || bill::usage(&bill);
+    assert_eq!(
+        used(request(false, 10_000).cut(6_252, billed())),
+        (819, 1_194, 679)
+    );
+    assert_eq!(
+        used(request(false, 500).cut(6_252, billed())),
+        (819, 1_194, 500)
+    );
+    assert_eq!(used(request(false, 10_000).cut(41, None)), (0, 9, 18));
+    assert_eq!(used(request(true, 10_000).cut(41, None)), (0, 9, 0));
+    for (field, value) in [
+        ("cost", json!(null)),
+        ("cost", json!(-0.1)),
+        ("currency", json!("eur")),
+        ("output_tokens", json!(null)),
+    ] {
+        let mut other = bill.clone();
+        other[field] = value;
+        assert!(bill::usage(&other).is_none(), "{field}");
+    }
+}
+
+const CACHE: Option<catalog::CachePrice> = Some(catalog::CachePrice {
+    read_micros_per_million: 100_000,
+    write_micros_per_million: 1_250_000,
+});
+
+/// INF-27: text the provider kept from the request before is charged at its
+/// price for that. The numbers are a real request's: 72,813 tokens in, of
+/// which 71,759 were kept, and 100 out, billed to us at $0.0108.
+#[test]
+fn kept_text_is_charged_at_the_price_of_kept_text() {
+    let sonnet = Model {
+        context_window_tokens: 1_000_000,
+        input_micros_per_million: 2_000_000,
+        output_micros_per_million: 10_000_000,
+        cache: Some(catalog::CachePrice {
+            read_micros_per_million: 100_000,
+            write_micros_per_million: 2_500_000,
+        }),
+        ..model()
+    };
+    let ended = |details: Value| {
+        let mut accounting = stream::Accounting::default();
+        let event = json!({"type": "response.completed", "response": {"usage": {
+            "input_tokens": 72_813, "output_tokens": 100, "input_tokens_details": details,
+        }}});
+        accounting
+            .push(format!("data: {event}\n\n").as_bytes())
+            .unwrap();
+        accounting.usage.unwrap()
+    };
+    let kept = ended(json!({"cached_tokens": 71_759, "cache_write_tokens": 1_052}));
+    assert_eq!(sonnet.cost(kept).unwrap(), 10_810);
+    // Said nothing, or nonsense: never more than the whole input.
+    let new = ended(json!(null));
+    assert_eq!(new, tokens(72_813, 100));
+    assert_eq!(sonnet.cost(new).unwrap(), 146_626);
+    let too_much = ended(json!({"cached_tokens": 80_000, "cache_write_tokens": 80_000}));
+    assert_eq!((too_much.cached, too_much.written), (72_813, 0));
+    // Without a cache price nothing changes.
+    let unpriced = Model {
+        cache: None,
+        ..sonnet.clone()
+    };
+    assert_eq!(unpriced.cost(kept).unwrap(), 146_626);
+    // The hold covers a request of which nothing was kept and all is written.
+    let held = |cache| {
+        let model = Model { cache, ..model() };
+        catalog::prepare(body(), &[model]).unwrap().2
+    };
+    let output = 100 * 2;
+    let written = ((held(None) - output) * 5 + 3) / 4;
+    assert_eq!(held(CACHE) - output, written);
 }
 
 /// INF-3: a consumer that holds the reply open but never reads is gone after
@@ -1080,13 +1287,12 @@ async fn a_consumer_idle_past_the_limit_cancels_upstream() {
         )
         .await
         .unwrap();
-    settled(&ledger).await;
+    assert_eq!(closed(&ledger).await, None);
     let stopped_at = produced.load(Ordering::SeqCst);
     assert!(
         stopped_at < 400,
         "upstream ran to the end ({stopped_at} frames)"
     );
-    assert!(ledger.outcomes.lock().unwrap().is_empty());
     assert!(
         axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
@@ -1238,15 +1444,27 @@ async fn upstream_payment_refusal_releases_hold_with_its_own_code() {
 #[test]
 fn only_refusals_that_admitted_nothing_are_rejections() {
     assert_eq!(
-        super::rejection_code(402),
+        super::rejection_code(402, ""),
         Some(zuse_protocol::cloud_catalog::INFERENCE_PAYMENT_REQUIRED)
     );
+    // Room comes back within a minute or so; a day's quota does not.
+    for status in [429, 503, 529] {
+        assert_eq!(
+            super::rejection_code(status, "rate_limited"),
+            Some("inference_upstream_busy")
+        );
+    }
     assert_eq!(
-        super::rejection_code(429),
+        super::rejection_code(429, "service_quota_exceeded"),
+        Some("inference_upstream_quota")
+    );
+    assert_eq!(
+        super::rejection_code(404, "model_at_capacity"),
         Some("inference_upstream_rejected")
     );
-    assert_eq!(super::rejection_code(500), None);
-    assert_eq!(super::rejection_code(503), None);
+    for status in [500, 502, 504] {
+        assert_eq!(super::rejection_code(status, ""), None);
+    }
 }
 
 #[tokio::test]
@@ -1559,7 +1777,7 @@ fn plan_stream_reconciles_dropped_leading_delta_and_unstreamed_suffix() {
         }
     }
     assert!(accounting.terminal);
-    assert_eq!(accounting.usage, Some((10, 5)));
+    assert_eq!(accounting.usage, Some(tokens(10, 5)));
     let events = parse_sse_events(&wire);
     let deltas: String = events
         .iter()
@@ -1595,7 +1813,7 @@ fn plan_stream_reconciles_dropped_leading_delta_and_unstreamed_suffix() {
     let mut accounting = stream::Accounting::default();
     let out = accounting.push(missing_suffix.as_bytes()).unwrap();
     assert!(accounting.terminal);
-    assert_eq!(accounting.usage, Some((4, 2)));
+    assert_eq!(accounting.usage, Some(tokens(4, 2)));
     let events = parse_sse_events(&out);
     let deltas: String = events
         .iter()
@@ -2254,10 +2472,14 @@ fn a_chat_reply_ends_the_same_way_for_every_chunk_layout() {
             accounting.usage,
         )
     };
+    let used = Tokens {
+        cached: 4,
+        ..tokens(10, 5)
+    };
     for size in [1, 7, 4096] {
         let (events, terminal, usage) = read(CHAT, size);
         assert!(terminal);
-        assert_eq!(usage, Some((10, 5)));
+        assert_eq!(usage, Some(used));
         assert_eq!(
             events
                 .iter()
@@ -2269,7 +2491,7 @@ fn a_chat_reply_ends_the_same_way_for_every_chunk_layout() {
     // Stopped at the limit: incomplete, and still charged.
     let (events, terminal, usage) = read(&CHAT.replace("\"tool_calls\"}]", "\"length\"}]"), 64);
     assert!(terminal);
-    assert_eq!(usage, Some((10, 5)));
+    assert_eq!(usage, Some(used));
     let last = events.last().unwrap();
     assert_eq!(last["type"], "response.incomplete");
     assert_eq!(

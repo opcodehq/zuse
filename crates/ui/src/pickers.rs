@@ -31,6 +31,8 @@ mod import_chat;
 mod linked_run;
 mod model_detail;
 mod model_menu;
+mod own_copy;
+pub(crate) use own_copy::NewChatOnAccount;
 mod run_selection;
 use run_selection::ModelName;
 pub use run_selection::ResolvedRunConfig;
@@ -663,6 +665,7 @@ struct ModelRowsKey {
     account: Option<String>,
     maker: Option<ModelMaker>,
     effective: Option<HarnessId>,
+    listed_first: Option<HarnessId>,
     locked: bool,
     catalog_rev: u64,
     selected: Option<String>,
@@ -3032,6 +3035,7 @@ impl Pickers {
             account: self.model_account.clone(),
             maker: self.model_maker,
             effective: selection.harness,
+            listed_first: self.model_menu.listed_first,
             locked: self.harness_locked(cx),
             catalog_rev: self.catalog_rev,
             selected: selection.model_id.map(str::to_owned),
@@ -3205,10 +3209,18 @@ impl Pickers {
     /// search) switches the harness first, exactly like clicking its rail
     /// icon and then the model.
     /// All row and detail controls select through the same billing transition.
+    /// A model your account can only run in a new chat opens one.
     fn pick_model_row(&mut self, row: &ModelRowData, cx: &mut Context<Self>) -> bool {
+        if let Some(chat) = self.opens_new_chat(row, cx) {
+            self.open_new_chat(chat, cx);
+            return false;
+        }
+        self.take_model_row(row, cx)
+    }
+
+    fn take_model_row(&mut self, row: &ModelRowData, cx: &mut Context<Self>) -> bool {
         // An Unlimited row spends no credits, so it says nothing.
-        let starts_billing = is_billed_by_zuse(&row.model.id)
-            && !row.model.unlimited
+        let starts_billing = own_copy::spends_credits(&row.model)
             && !self.selection(cx).model_id.is_some_and(is_billed_by_zuse);
         if self.selection(cx).harness != Some(row.harness) {
             if self.harness_locked(cx) {
@@ -3250,7 +3262,7 @@ impl Pickers {
         let keyboard_row = (self.compact_model_picker(cx) && self.compact_keyboard)
             .then(|| self.model_rows(cx).get(self.active).cloned())
             .flatten();
-        self.defaults.toggle_favorite(harness, model);
+        self.toggle_star(harness, model);
         self.persist_defaults();
         self.catalog_rev += 1;
         // Pointer interactions retain the selected-row highlight after sorting.

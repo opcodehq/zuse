@@ -64,4 +64,30 @@ impl Shell {
         self.reset_new_session_canvas(local_space, cx);
         true
     }
+
+    /// A new chat beside the cloud chat it was asked from, on a model of the
+    /// member's own account that chat's computer cannot run.
+    pub(super) fn open_new_chat_on_account(
+        &mut self,
+        chat: crate::pickers::NewChatOnAccount,
+        cx: &mut Context<Self>,
+    ) {
+        let project = self
+            .state
+            .read(cx)
+            .cloud_sidebar_workspace_project(&chat.workspace, cx)
+            .filter(|project| project["canCreate"] != false)
+            .cloned();
+        let Some(project) = project else {
+            crate::toast::error(cx, "This chat's project can't start new chats.");
+            return;
+        };
+        if !self.start_cloud_canvas(project, None, cx) {
+            return;
+        }
+        let pickers = self.with_chat(cx, |surface, cx| {
+            surface.chat.composer().read(cx).pickers().clone()
+        });
+        pickers.update(cx, |pickers, cx| pickers.start_on_account(&chat, cx));
+    }
 }

@@ -21,6 +21,7 @@ struct Seen {
     model: String,
     reasoning: Option<String>,
     tools: Vec<String>,
+    purpose: RequestPurpose,
     messages: zuse_harness::Messages,
 }
 struct ModelFixture {
@@ -98,6 +99,7 @@ impl Models for ModelFixture {
             model: input.model.clone(),
             reasoning: input.reasoning.clone(),
             tools: input.tools.keys().cloned().collect(),
+            purpose: input.purpose,
             messages: input.messages.to_vec(),
         });
         if self.block_root.load(Ordering::Acquire) && !child
@@ -2425,6 +2427,45 @@ async fn a_long_intern_conversation_is_summarized_after_the_reply() {
     }
 }
 
+/// What compacts a long chat before its time in the cache runs out sends the
+/// command as a message, so the whole turn is the summary.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_compact_message_is_a_turn_that_only_summarizes() {
+    let root = tempfile::tempdir().unwrap();
+    let fixture = ModelFixture::new(vec![
+        output(&"word ".repeat(30_000), vec![]),
+        output("What was said so far.", vec![]),
+    ]);
+    let harness = harness(root.path(), fixture.clone());
+    let commands = harness.commands().await.unwrap();
+    assert!(commands.iter().any(|command| command.name == "compact"));
+    let (controls, steering, _) = run_controls();
+    let mut stream = harness.run(request(root.path()), controls).await.unwrap();
+    turn(&mut stream).await;
+    steering.send(SteerMessage::text("/compact")).await.unwrap();
+    let events = turn(&mut stream).await;
+    let smaller = |event: &AgentEvent| matches!(event, AgentEvent::ContextUsage { tokens: Some(tokens), .. } if *tokens < 20_000);
+    assert!(events.iter().any(smaller), "{events:?}");
+    assert!(
+        matches!(
+            events.last(),
+            Some(AgentEvent::Done {
+                status: DoneStatus::Completed,
+                ..
+            })
+        ),
+        "{events:?}"
+    );
+    {
+        let seen = lock(&fixture.seen);
+        assert_eq!(seen.len(), 2);
+        assert_eq!(seen[1].purpose, RequestPurpose::Summary);
+        assert_eq!(seen[1].tools.len(), seen[0].tools.len());
+    }
+    drop(stream);
+    retired(&fixture).await;
+}
+
 #[tokio::test]
 async fn an_isolated_request_has_no_tools_and_leaves_no_session() {
     let root = tempfile::tempdir().unwrap();
@@ -2584,27 +2625,55 @@ impl Models for FailedList {
     }
 }
 
-/// ROLL-13: a model missing because its provider's list failed to load says
-/// so, with the reason, instead of "model unavailable"; a provider with no
-/// sign-in on the computer says that.
+/// Every list failed, none for a reason only the person can fix.
+struct NoListLoads;
+#[async_trait]
+impl Models for NoListLoads {
+    async fn inventory(&self, _: bool, _: &CancellationToken) -> Result<Vec<HarnessModel>, Error> {
+        Err(Error::Model {
+            code: "model_inventory_unavailable".into(),
+            status: None,
+        })
+    }
+    async fn request(&self, _: ModelInput) -> Result<ModelOutput, Error> {
+        unreachable!("selection never calls the model")
+    }
+    fn remove_root(&self, _: &str) {}
+    fn catalog_failure(&self, _: &str) -> Option<String> {
+        Some("model_inventory_unavailable".into())
+    }
+}
+
+/// ROLL-14: a list that could not be read says nothing about the chosen
+/// model, so its turn runs, on the limits the model is known to have
+/// (2026-12-30: the network of a computer that had just woken was not back
+/// for a second, and the message that woke it failed).
+#[tokio::test]
+async fn an_unread_model_list_never_stops_the_turn() {
+    let root = tempfile::tempdir().unwrap();
+    let others: [Arc<dyn Models>; 2] = [Arc::new(FailedList), Arc::new(NoListLoads)];
+    for models in others {
+        let unread = NativeHarness {
+            models,
+            ..harness(root.path(), ModelFixture::new(vec![]))
+        };
+        let options = unread
+            .options(&request(root.path()), &CancellationToken::new())
+            .await
+            .expect("the turn runs");
+        assert_eq!(options.model, "chatgpt/fixture");
+        assert_eq!(
+            options.window_tokens,
+            Options::new("chatgpt/fixture").window_tokens
+        );
+    }
+}
+
+/// ROLL-13: a model whose provider has no sign-in on the computer says so,
+/// instead of "model unavailable".
 #[tokio::test]
 async fn a_missing_model_names_why_it_is_missing() {
     let root = tempfile::tempdir().unwrap();
-    let failed = NativeHarness {
-        models: Arc::new(FailedList),
-        ..harness(root.path(), ModelFixture::new(vec![]))
-    };
-    let error = failed
-        .options(&request(root.path()), &CancellationToken::new())
-        .await
-        .err()
-        .unwrap()
-        .to_string();
-    assert!(
-        error.contains("ChatGPT model list couldn't be loaded"),
-        "{error}"
-    );
-    assert!(error.contains("HTTP 503"), "{error}");
     let signed_out = NativeHarness {
         models: Arc::new(StaleUntilRefreshed {
             model: None,

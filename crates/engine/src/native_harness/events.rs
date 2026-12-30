@@ -34,6 +34,7 @@ impl Mapper {
             | Event::ToolResult { agent_id, .. }
             | Event::Usage { agent_id, .. }
             | Event::RequestAttempt { agent_id, .. }
+            | Event::ModelBusy { agent_id }
             | Event::Context { agent_id, .. }
             | Event::Compaction { agent_id, .. }
             | Event::Paused { agent_id, .. }
@@ -114,8 +115,21 @@ impl Mapper {
                     diff: None,
                 });
             }
-            Event::RequestAttempt { attempt, .. } => result.push(AgentEvent::RequestUsage {
-                details: serde_json::to_value(attempt).expect("request accounting serializes"),
+            Event::RequestAttempt { attempt, .. } => {
+                // A summary replaces what its own request had cached.
+                if agent == self.root
+                    && attempt.purpose == zuse_harness::RequestPurpose::Agent
+                    && let Some(expires_at) = attempt.cached_until
+                {
+                    result.push(AgentEvent::PromptCache { expires_at });
+                }
+                result.push(AgentEvent::RequestUsage {
+                    details: serde_json::to_value(attempt).expect("request accounting serializes"),
+                });
+            }
+            // On the working line until the agent does the next thing.
+            Event::ModelBusy { .. } => result.push(AgentEvent::Notice {
+                message: Some("The model is busy. Trying again…".into()),
             }),
             Event::Usage { usage, .. } => result.push(AgentEvent::Usage {
                 input_tokens: usage.input_tokens,

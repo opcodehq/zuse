@@ -1,5 +1,0 @@
-### Added
-
-- `zuse doctor` checks an installation and says how to fix what is wrong: the version, the engine, the data folder, disk space, each agent and its sign-in, Git and GitHub, remote access, the background service and WSL. It changes nothing, and its report is safe to post in a bug report.
-- Settings → Diagnostics shows what Zuse is running on this computer or a connected one: agents, their commands, MCP servers, terminals and dev servers, with the processor and memory each used in the last five minutes and the chat it belongs to. You can stop any of them there. The page also lists recent errors and runs the same checks as `zuse doctor`. A connected computer needs this version too.
-- Send Zuse's traces and metrics to your own OpenTelemetry collector: turns, tool calls, model time, queue time, tokens and cost, by agent and model. It is off until you set an address in Settings → Diagnostics or with the standard `OTEL_EXPORTER_OTLP_*` variables, and never sends prompts, replies, file contents or file names.

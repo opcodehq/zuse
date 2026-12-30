@@ -404,6 +404,7 @@ mod tests {
             reasoning: vec![],
             plan_only: false,
             images: false,
+            cache: None,
         };
         let store = crate::store::Store::from_pool(pool.clone()).with_inference(
             crate::inference::Inference::new(

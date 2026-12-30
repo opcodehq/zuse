@@ -33,6 +33,7 @@ pub(super) struct FrontConversation {
     cloud: Option<Entity<CloudConversation>>,
     events: Option<Subscription>,
     transcript: Option<Subscription>,
+    picker: Option<Subscription>,
     remote: Option<String>,
 }
 
@@ -394,6 +395,13 @@ impl ChatSurface {
                     | TranscriptEvent::DiagnoseMessage(_) => {}
                 }
             }));
+        let pickers = view.read(cx).composer.read(cx).pickers().clone();
+        self.chat.front.picker = Some(cx.subscribe(
+            &pickers,
+            |this, _, chat: &crate::pickers::NewChatOnAccount, cx| {
+                this.open_new_chat_on_account(chat.clone(), cx)
+            },
+        ));
         let conversation = view.clone();
         self.chat.front.events = Some(cx.subscribe(
             view,

@@ -241,6 +241,10 @@ pub struct Attempt {
     pub timing: Timing,
     #[serde(default)]
     pub cache: CacheDiagnostic,
+    /// Until when the provider keeps what this request sent, in Unix
+    /// milliseconds. `None` when it kept nothing, or never says how long.
+    #[serde(default)]
+    pub cached_until: Option<i64>,
 }
 impl NativeTransport {
     pub fn with_budget(mut self, budget: Arc<dyn RequestBudget>) -> Self {
@@ -456,6 +460,13 @@ impl NativeTransport {
         let stream_started = std::time::Instant::now();
         let status = response.status();
         if !status.is_success() {
+            // A limit that lasts longer than a busy model is waited for (a
+            // plan's hours) is not a busy model.
+            let later = response
+                .headers()
+                .get("retry-after")
+                .and_then(|value| value.to_str().ok()?.trim().parse::<u64>().ok())
+                .is_some_and(|seconds| seconds > crate::broker::BUSY_LIMIT.as_secs());
             let mut stream = response.bytes_stream();
             let mut body = Vec::new();
             while let Some(chunk) =
@@ -470,7 +481,10 @@ impl NativeTransport {
                 body.extend_from_slice(&chunk);
             }
             let value: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
-            let code = refusal_code(&value, status.as_u16());
+            let mut code = refusal_code(&value, status.as_u16());
+            if later && crate::broker::busy(&code) {
+                code = format!("http_{}", status.as_u16());
+            }
             return Err(Error::Model {
                 code,
                 status: Some(status.as_u16()),
@@ -574,6 +588,8 @@ struct AttemptGuard {
     probe: Option<diagnostics::Probe>,
     diagnostics: Arc<diagnostics::Monitor>,
     started: std::time::Instant,
+    /// How long the provider keeps what it reads.
+    keeps: Option<std::time::Duration>,
     dispatched: std::sync::atomic::AtomicBool,
     partial: std::sync::Mutex<Option<Usage>>,
     observer: Arc<dyn Fn(Attempt) + Send + Sync>,
@@ -626,7 +642,9 @@ impl AttemptGuard {
                 prefix_fingerprint: fingerprint,
                 timing: Timing::default(),
                 cache: CacheDiagnostic::default(),
+                cached_until: None,
             },
+            keeps: diagnostics::keeps(&credential.route, &input.model),
         }
     }
 }
@@ -656,6 +674,11 @@ impl Drop for AttemptGuard {
         if let Some(probe) = self.probe.take() {
             self.diagnostics.finish(probe, &mut self.attempt);
         }
+        self.attempt.cached_until = diagnostics::cached_until(
+            &self.attempt,
+            self.keeps,
+            std::time::SystemTime::now() - self.started.elapsed(),
+        );
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             (self.observer)(self.attempt.clone())
         }));
@@ -667,15 +690,23 @@ impl Drop for AttemptGuard {
 /// The code of a refused model request. Zuse's gateway answers
 /// `{"error":"<code>"}`; only codes listed here are kept, never provider text.
 fn refusal_code(body: &Value, status: u16) -> String {
-    match body["error"]["code"].as_str().or(body["error"].as_str()) {
-        Some(
-            code @ ("cloud_usage_cap_reached"
-            | "cloud_member_limit_reached"
-            | "subscription_sharing_usage_limit_exceeded"
-            | "subscription_sharing_unavailable"),
-        ) => code.into(),
-        _ => format!("http_{status}"),
-    }
+    let error = &body["error"];
+    [&error["code"], error, &error["type"]]
+        .into_iter()
+        .filter_map(Value::as_str)
+        .find(|code| {
+            crate::broker::busy(code)
+                || matches!(
+                    *code,
+                    "cloud_usage_cap_reached"
+                        | "cloud_member_limit_reached"
+                        | "inference_computer_spend_limit"
+                        | "inference_owner_spend_limit"
+                        | "subscription_sharing_usage_limit_exceeded"
+                        | "subscription_sharing_unavailable"
+                )
+        })
+        .map_or_else(|| format!("http_{status}"), str::to_owned)
 }
 #[cfg(test)]
 mod refusal_tests {
@@ -696,6 +727,18 @@ mod refusal_tests {
                 "http_403",
             ),
             (serde_json::Value::Null, "http_403"),
+            (
+                serde_json::json!({"error":{"type":"rate_limit_error","code":null}}),
+                "rate_limit_error",
+            ),
+            (
+                serde_json::json!({"error":{"type":"usage_limit_reached"}}),
+                "http_403",
+            ),
+            (
+                serde_json::json!({"error":"inference_computer_spend_limit"}),
+                "inference_computer_spend_limit",
+            ),
         ] {
             assert_eq!(refusal_code(&body, 403), code);
         }

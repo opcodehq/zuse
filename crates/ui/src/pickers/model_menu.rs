@@ -103,6 +103,10 @@ pub(super) struct MenuState {
     /// The side is chosen once, from the menu's measured frame, so the card
     /// never jumps sides while the pointer moves between rows.
     pub(super) card_side_decided: bool,
+    /// The agent whose models came first when "Pay with" changed the chat's
+    /// agent. They stay first until the menu opens again, so the switched
+    /// row keeps its place.
+    pub(super) listed_first: Option<HarnessId>,
     frame_bounds: Option<gpui::Bounds<gpui::Pixels>>,
     #[cfg(test)]
     rows_built: usize,
@@ -196,13 +200,14 @@ pub(super) fn card_opens_left(menu_right: f32, window_width: f32) -> bool {
 }
 
 impl MenuState {
-    /// A fresh opening of the menu measures its frame and picks the card's
-    /// side again.
+    /// A fresh opening of the menu measures its frame, picks the card's side
+    /// again and puts the chat's agent first.
     pub(super) fn reset_card_side(&mut self) {
         self.card_left = false;
         self.card_side_decided = false;
         self.frame_bounds = None;
         self.open_option = None;
+        self.listed_first = None;
     }
 }
 impl Default for MenuState {
@@ -216,6 +221,7 @@ impl Default for MenuState {
             card_bounds: None,
             card_left: false,
             card_side_decided: false,
+            listed_first: None,
             open_option: None,
             frame_bounds: None,
             #[cfg(test)]
@@ -328,9 +334,10 @@ impl Pickers {
     pub(super) fn reference_model_rows(&self, cx: &App) -> Vec<ModelRowData> {
         let query = self.search.read(cx).text().trim().to_lowercase();
         let current = self.selection(cx).harness;
+        let first = self.model_menu.listed_first.or(current);
         let mut providers = self.rail_descriptors(cx);
         if self.model_scope.is_none() && query.is_empty() {
-            providers.sort_by_key(|p| Some(p.id) != current);
+            providers.sort_by_key(|p| Some(p.id) != first);
         }
         let matches = |id: &str, label: &str| {
             query.is_empty()
@@ -366,7 +373,7 @@ impl Pickers {
                 continue;
             };
             let mut push = |row: ModelRowData| {
-                if self.defaults.is_favorite(row.harness, &row.model.id) {
+                if self.is_starred(&row) {
                     favorites.push(row);
                 } else {
                     rows.push(row);
@@ -423,7 +430,8 @@ impl Pickers {
                 }
             }
         }
-        favorites.append(&mut rows);
+        let mut favorites = self.list_once(favorites, cx);
+        favorites.append(&mut self.list_once(rows, cx));
         let mut rows = favorites;
         // Catalogs can contain repeated entries for the same model ID. Keep
         // separate IDs, but make same-named choices distinguishable below.
@@ -431,6 +439,19 @@ impl Pickers {
         rows.retain(|row| seen.insert((row.harness, row.model.id.clone())));
         mark_ambiguous(&mut rows);
         rows
+    }
+
+    /// The list's group headings and where each stands.
+    #[cfg(test)]
+    pub(super) fn headings(&self, cx: &App) -> Vec<(usize, SharedString)> {
+        let cache = self.reference_items(cx);
+        let headings = cache.items.iter().enumerate();
+        headings
+            .filter_map(|(index, item)| match item {
+                Item::Header { name, .. } => Some((index, name.clone())),
+                _ => None,
+            })
+            .collect()
     }
 
     fn reference_items(&self, cx: &App) -> Arc<Cache> {
@@ -444,10 +465,7 @@ impl Pickers {
         {
             return cache.clone();
         }
-        let starred = rows
-            .iter()
-            .take_while(|row| self.defaults.is_favorite(row.harness, &row.model.id))
-            .count();
+        let starred = rows.iter().take_while(|row| self.is_starred(row)).count();
         let mut items = Vec::with_capacity(rows.len() + 8);
         let mut offsets = Vec::with_capacity(rows.len());
         let mut previous = None;
@@ -455,14 +473,31 @@ impl Pickers {
             items.push(Item::Favorites(starred));
         }
         let mut heading = 0;
-        for (index, row) in rows.iter().enumerate() {
+        // A model running on credits stays under its account's heading.
+        let copies: Vec<_> = rows.iter().map(|row| self.own_copy(row, cx)).collect();
+        let placed: Vec<&ModelRowData> = rows
+            .iter()
+            .zip(&copies)
+            .map(|(row, copy)| match copy {
+                Some(own_copy::OwnCopy::Here(own)) => own,
+                _ => row,
+            })
+            .collect();
+        let only_credits: Vec<bool> = rows
+            .iter()
+            .zip(&copies)
+            .map(|(row, copy)| copy.is_none() && own_copy::spends_credits(&row.model))
+            .collect();
+        for (index, &row) in placed.iter().enumerate() {
             let group = super::ModelGroup::of(row.harness, &row.model);
+            let credits = only_credits[index];
             if index >= starred
                 && (index == starred
                     // The Zuse agent lists what credits pay beside a plan's.
                     || (row.harness != HarnessId::Zuse
-                        && rows[index - 1].account_id != row.account_id)
-                    || rows[index - 1].harness != row.harness
+                        && placed[index - 1].account_id != row.account_id)
+                    || placed[index - 1].harness != row.harness
+                    || only_credits[index - 1] != credits
                     || previous != Some(group))
             {
                 let family = accounts::family(self.row_agent(row, cx));
@@ -477,9 +512,14 @@ impl Pickers {
                     group,
                     provider,
                     // Claude Code and the Zuse agent both list Claude models.
-                    name: if row.harness == HarnessId::Zuse
+                    name: if credits
+                        && placed.iter().zip(&only_credits).any(|(r, credits)| {
+                            !credits && super::ModelGroup::of(r.harness, &r.model) == group
+                        }) {
+                        format!("{} · Credits", group.name(&row.harness_name)).into()
+                    } else if row.harness == HarnessId::Zuse
                         && group == super::ModelGroup::Maker(ModelMaker::Claude)
-                        && rows.iter().any(|r| r.harness == HarnessId::ClaudeCode)
+                        && placed.iter().any(|r| r.harness == HarnessId::ClaudeCode)
                     {
                         "Claude · Zuse agent".into()
                     } else {
@@ -715,8 +755,9 @@ impl Pickers {
             self.model_menu.rows_built += 1;
         }
         let theme = Theme::of(cx).for_popup();
-        let favorite = self.defaults.is_favorite(row.harness, &row.model.id);
+        let favorite = self.is_starred(row);
         let selected = self.row_is_selected(row, cx);
+        let new_chat = self.opens_new_chat(row, cx).is_some();
         let highlighted = self.active == index;
         let is_default = crate::settings::default_model(cx).is_some_and(|model| {
             super::entry(model.provider, &model.model_options) == row.harness
@@ -742,7 +783,9 @@ impl Pickers {
         let account = (self.model_account.is_none() && favorite)
             .then(|| self.account_tag(row, cx))
             .flatten();
-        let runs_on = if self.cloud_models_active(cx) {
+        let runs_on = if new_chat {
+            None
+        } else if self.cloud_models_active(cx) {
             self.cloud_model_runs_on(row.harness, row.account_id.as_deref(), &row.model.id, cx)
         } else {
             zuse_viewport::model_runs_on::harness(&String::from(row.harness), &row.model.id, None)
@@ -763,6 +806,14 @@ impl Pickers {
                     runs_on.tooltip,
                 )
             });
+        let badge = if new_chat {
+            Some((
+                "New chat",
+                "Your own account runs this model in a new chat.",
+            ))
+        } else {
+            super::payment_badge(&row.model)
+        };
         let item = div()
             .id(("model-row", index))
             .when(name.chars().count() > 25 || row.ambiguous, |el| {
@@ -848,7 +899,7 @@ impl Pickers {
                                 .child(SensitiveText::new(account)),
                         )
                     })
-                    .when_some(super::payment_badge(&row.model), |el, (badge, tip)| {
+                    .when_some(badge, |el, (badge, tip)| {
                         el.child(
                             div()
                                 .id(("model-payment", index))
@@ -1929,10 +1980,9 @@ mod tests {
             };
             picker.model_menu.list.scroll_to(offset);
             let mut refreshed = models;
-            refreshed.insert(
-                0,
-                super::super::tests::bare_model("managed/qwen-new", "Qwen new"),
-            );
+            let mut new = super::super::tests::bare_model("managed/qwen-new", "Qwen new");
+            new.unlimited = true;
+            refreshed.insert(0, new);
             picker.apply_model_catalog(HarnessId::Zuse, Loadable::Ready(refreshed), cx);
             assert_eq!(picker.detail_row(cx).unwrap().model.id, "managed/qwen-3");
             let _ = picker.reference_items(cx);

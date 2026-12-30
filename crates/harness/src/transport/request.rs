@@ -195,6 +195,14 @@ fn text_result(output: &Value) -> String {
         output.to_string()
     }
 }
+/// These models read `instructions` after the conversation, so they are new
+/// text in every request. As its first message they are read from the cache.
+fn reads_instructions_last(model: &str) -> bool {
+    let model = model.rsplit('/').next().unwrap_or(model);
+    ["gpt-6.2", "gpt-6.3"]
+        .iter()
+        .any(|it| model.starts_with(it))
+}
 fn role(role: Role) -> &'static str {
     match role {
         Role::System => "system",
@@ -402,6 +410,17 @@ pub(super) fn body(input: &ModelInput, credential: &Credential) -> Result<Value,
                 functions
             };
             let mut body = json!({"model":input.model,"input":history,"instructions":system,"tools":tools,"store":false,"stream":true});
+            if !route.subscription && reads_instructions_last(&input.model) {
+                let first =
+                    json!({"role":"developer","content":[{"type":"input_text","text":system}]});
+                body["input"]
+                    .as_array_mut()
+                    .expect("the history is a list")
+                    .insert(0, first);
+                body.as_object_mut()
+                    .expect("the request is an object")
+                    .remove("instructions");
+            }
             if route.capabilities.prompt_cache {
                 body["prompt_cache_key"] = json!(cache_key(input, credential));
             }
