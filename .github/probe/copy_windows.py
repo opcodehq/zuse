@@ -22,7 +22,7 @@ with zipfile.ZipFile(project / "The lighthouse.epub", "w") as z:
 (data / "ui-settings.json").write_text(json.dumps({"workspaceOnboardingCompleted": True, "tourCompleted": True, "setupChecklists": {"local": True}}))
 off = "http://127.0.0.1:9"
 env = {**os.environ, "ZUSE_DATA_DIR": str(data), "ZUSE_IPC_PORT": "27991", "ZUSE_HARNESS": "mock", "ZUSE_API_URL": off, "ZUSE_CLOUD_API_URL": off, "ZUSE_EDGE_URL": off, "ZUSE_ALLOW_LOOPBACK_ACCOUNT_HTTP": "1", "ZUSE_ANALYTICS_ENABLED": "0", "ZUSE_AUTO_UPDATE": "0"}
-app = subprocess.Popen([files["zuse.exe"]], env=env, stdout=open(pictures / "app.log", "w"), stderr=subprocess.STDOUT)
+app = subprocess.Popen([files["zuse.exe"], "app"], env=env, stdout=open(pictures / "app.log", "w"), stderr=subprocess.STDOUT)
 step = 0
 def shot(name):
     global step; step += 1; ImageGrab.grab().save(pictures / f"{step:02}-{name}.png"); print(f"{step:02} {name}: app {'runs' if app.poll() is None else 'ended'}", flush=True)

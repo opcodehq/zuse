@@ -11,7 +11,7 @@ env = {**os.environ, "ZUSE_DATA_DIR": str(data), "ZUSE_HARNESS": "mock", "ZUSE_A
        "ZUSE_ALLOW_LOOPBACK_ACCOUNT_HTTP": "1", "ZUSE_ANALYTICS_ENABLED": "0", "ZUSE_AUTO_UPDATE": "0"}
 print("version:", subprocess.run([files["zuse-cli.exe"], "--version"], capture_output=True, text=True, env=env, timeout=60).stdout.strip())
 log = open(pictures / "app.log", "w")
-app = subprocess.Popen([files["zuse.exe"]], env=env, stdout=log, stderr=subprocess.STDOUT)
+app = subprocess.Popen([files["zuse.exe"], "app"], env=env, stdout=log, stderr=subprocess.STDOUT)
 for n in range(1, 5):
     time.sleep(12)
     ImageGrab.grab().save(pictures / f"{n}.png")
