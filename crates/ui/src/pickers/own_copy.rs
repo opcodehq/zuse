@@ -147,6 +147,9 @@ impl Pickers {
             own,
         });
         if self.credit_check.is_some() {
+            // A click left the keyboard on its row, where Enter would only ask
+            // again. The menu takes it back, so the keys answer the question.
+            self.focus_on_mount = true;
             cx.notify();
         }
         self.credit_check.is_some()
@@ -477,6 +480,63 @@ mod tests {
                 (Some(HarnessId::Zuse), Some(CREDITS.into()))
             );
         });
+    }
+
+    /// The keyboard stayed on the clicked row, so Enter asked again and
+    /// Escape did nothing once the row had scrolled away.
+    #[gpui::test]
+    fn after_a_click_the_keys_answer_the_question(cx: &mut gpui::TestAppContext) {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let _entered = runtime.enter();
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            gpui_base::init(cx);
+            cx.set_reduce_motion(true);
+            let mut settings = crate::settings::UiSettings::default();
+            settings.compact_model_picker = true;
+            crate::settings::init(settings, dir.path(), cx);
+        });
+        let picker = chat(vec![chatgpt(), claude(), credits()], vec![], cx);
+        let shown = picker.clone();
+        let window = cx.add_window(|_, _| Shown(shown));
+        let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        cx.update(|window, cx| {
+            picker.update(cx, |picker, cx| {
+                picker.dismiss(cx);
+                picker.open_model_menu(window, cx);
+            })
+        });
+        let click = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            let row = picker.update(cx, |picker, cx| {
+                let rows = picker.model_rows(cx);
+                let row = rows.iter().find(|row| row.model.id == CREDITS).unwrap();
+                format!("model-row-{}-{}", row.harness_name, row.model.id)
+            });
+            let bounds = cx.debug_bounds(row.leak()).expect("the row is on screen");
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+            assert!(picker.read_with(cx, |picker, _| picker.credit_check.is_some()));
+        };
+        click(&mut cx);
+        cx.simulate_keystrokes("escape");
+        picker.read_with(&cx, |picker, _| {
+            assert!(picker.credit_check.is_none());
+            assert!(picker.is_open());
+        });
+        click(&mut cx);
+        cx.simulate_keystrokes("enter");
+        picker.read_with(&cx, |picker, cx| {
+            assert!(picker.credit_check.is_none());
+            assert_eq!(picker.selection(cx).model_id, Some("claude-sonnet-5-6"));
+        });
+    }
+
+    struct Shown(Entity<Pickers>);
+    impl Render for Shown {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.0.clone()
+        }
     }
 
     /// Only credits sell it: no question, as before.
