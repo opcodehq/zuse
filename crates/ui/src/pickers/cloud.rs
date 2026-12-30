@@ -260,38 +260,51 @@ impl Pickers {
         (selection.label(), selection.model_id.map(str::to_owned))
     }
 
-    /// The model picker's rows as it lists them: `(model id, selected)`.
+    /// What the model picker offers: its rows, and the credits copy a row's
+    /// card can switch to, as `(model id, selected)`.
     pub(crate) fn gate_model_rows(&self, cx: &App) -> Vec<(String, bool)> {
         let selected = self.selection(cx).model_id.map(str::to_owned);
         self.model_rows(cx)
             .iter()
             .filter(|row| !row.selected_only)
-            .map(|row| {
-                (
-                    row.model.id.clone(),
-                    selected.as_deref() == Some(row.model.id.as_str()),
-                )
+            .flat_map(|row| {
+                let credits = self.pay_with(row, cx).map(|pay| pay.credits.model.id);
+                [
+                    Some(row.model.id.clone()),
+                    credits.filter(|id| *id != row.model.id),
+                ]
+            })
+            .flatten()
+            .map(|id| {
+                let selected = selected.as_ref() == Some(&id);
+                (id, selected)
             })
             .collect()
     }
 
-    /// Click the model row `model_id`, as a person does in the picker.
+    /// Click the model row `model_id`, as a person does in the picker, or
+    /// switch its model to credits in the card.
     pub(crate) fn gate_pick_model(
         &mut self,
         model_id: &str,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let row = self
-            .model_rows(cx)
+        let rows = self.model_rows(cx);
+        let credits = rows
+            .iter()
+            .filter_map(|row| self.pay_with(row, cx))
+            .find(|pay| pay.credits.model.id == model_id);
+        if let Some(pay) = credits {
+            self.pay_with_credits(&pay.credits, cx);
+            self.close(cx);
+            return Ok(());
+        }
+        let row = rows
             .iter()
             .find(|row| row.model.id == model_id && !row.selected_only)
             .cloned()
             .ok_or_else(|| format!("the model picker does not list {model_id}"))?;
         if self.pick_model_row(&row, cx) {
-            Ok(())
-        } else if self.credit_check.is_some() {
-            // The check asked for the credits copy by its id.
-            self.answer_credit_check(super::own_copy::CreditAnswer::Credits, cx);
             Ok(())
         } else {
             Err(format!(
