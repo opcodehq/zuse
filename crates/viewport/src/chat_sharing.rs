@@ -1,4 +1,5 @@
-//! Share a cloud chat inside its organization workspace.
+//! Share a cloud chat inside its organization workspace, or a chat that runs
+//! on a computer with anyone who has its link ([`link`]).
 //!
 //! The entity renders the header's Share button and its popover. Hosts
 //! transport [`Request`]s to the engine and hand replies back through
@@ -9,7 +10,6 @@ use crate::input::TextInput;
 use crate::palette::rgb;
 use crate::settings_style as s;
 use crate::shell::{MUTED, TEXT};
-use crate::tooltip::TooltipExt;
 pub use crate::workspace_team::Request;
 use gpui::{prelude::*, *};
 use serde_json::{Value, json};
@@ -63,8 +63,8 @@ pub enum Subject {
     /// No chat, or not signed in to an organization workspace.
     #[default]
     Hidden,
-    /// A chat that lives on one device: the button shows, disabled.
-    Local,
+    /// A chat that runs on a computer: shared by link.
+    Local(link::LocalChat),
     Cloud(Target),
 }
 
@@ -107,6 +107,7 @@ pub fn row_sharing(row: &Value) -> Option<RowSharing> {
 enum Kind {
     Read,
     Update,
+    Link,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -114,11 +115,24 @@ enum Menu {
     Grant(String),
     Audience,
     Permission,
+    /// How long a link keeps working.
+    Time,
 }
 
 pub struct ChatSharing {
     subject: Subject,
     data: Value,
+    /// A local chat's link, once its computer has answered.
+    link: Option<zuse_protocol::shared_chats::ShareStatus>,
+    /// The link is being made, changed or stopped.
+    changing: Option<link::Change>,
+    /// The chat's computer didn't answer the last time it was asked.
+    unreachable: Option<String>,
+    /// Who the link is to open for, until it is saved.
+    draft: Option<link::Draft>,
+    address: Entity<TextInput>,
+    dialog_focus: FocusHandle,
+    dialog_focused: bool,
     pending: Option<(u64, Kind)>,
     sequence: u64,
     error: Option<String>,
@@ -128,9 +142,11 @@ pub struct ChatSharing {
     /// Position of the press that dismissed the popover, so the same press
     /// landing on the Share button does not reopen it.
     dismissed_at: Option<Point<Pixels>>,
+    /// The copy whose "Copied" shows, counted apart from the requests.
     copied: Option<u64>,
+    copies: u64,
     query: Entity<TextInput>,
-    _query_events: Subscription,
+    _input_events: Vec<Subscription>,
 }
 
 impl EventEmitter<Request> for ChatSharing {}
@@ -138,10 +154,18 @@ impl EventEmitter<Request> for ChatSharing {}
 impl ChatSharing {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let query = cx.new(|cx| TextInput::new("Add people", window, cx));
-        let _query_events = cx.observe(&query, |_, _, cx| cx.notify());
+        let (address, mut _input_events) = Self::address_input(window, cx);
+        _input_events.push(cx.observe(&query, |_, _, cx| cx.notify()));
         Self {
             subject: Subject::Hidden,
             data: Value::Null,
+            link: None,
+            changing: None,
+            unreachable: None,
+            draft: None,
+            address,
+            dialog_focus: cx.focus_handle(),
+            dialog_focused: false,
             pending: None,
             sequence: 0,
             error: None,
@@ -150,8 +174,9 @@ impl ChatSharing {
             menu: None,
             dismissed_at: None,
             copied: None,
+            copies: 0,
             query,
-            _query_events,
+            _input_events,
         }
     }
 
@@ -171,6 +196,9 @@ impl ChatSharing {
         }
         self.subject = subject;
         self.data = Value::Null;
+        self.link = None;
+        self.changing = None;
+        self.unreachable = None;
         self.pending = None;
         self.error = None;
         self.note = None;
@@ -180,6 +208,9 @@ impl ChatSharing {
         self.dismissed_at = None;
         self.query
             .update(cx, |input, cx| input.set_value(String::new(), cx));
+        self.forget_draft(cx);
+        // The button says whether the chat is shared.
+        self.ask_status(cx);
         cx.notify();
     }
 
@@ -199,6 +230,9 @@ impl ChatSharing {
     }
 
     pub fn open_popover(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.subject, Subject::Local(_)) {
+            return self.open_link(cx);
+        }
         if self.target().is_none() {
             return;
         }
@@ -215,6 +249,7 @@ impl ChatSharing {
     pub fn close(&mut self, cx: &mut Context<Self>) {
         self.open = false;
         self.menu = None;
+        self.forget_draft(cx);
         cx.notify();
     }
 
@@ -253,6 +288,9 @@ impl ChatSharing {
             return;
         }
         self.pending = None;
+        if kind == Kind::Link {
+            return self.receive_link(result, cx);
+        }
         let value = match result {
             Ok(value) => value,
             Err(error) => {
@@ -414,12 +452,14 @@ impl ChatSharing {
     }
 
     fn copy_link(&mut self, cx: &mut Context<Self>) {
-        let Some(link) = self.target().map(Target::link) else {
-            return;
+        let link = match &self.link {
+            Some(status) => status.share.as_ref().map(|share| share.url.clone()),
+            None => self.target().map(Target::link),
         };
+        let Some(link) = link else { return };
         cx.write_to_clipboard(ClipboardItem::new_string(link));
-        self.sequence = self.sequence.wrapping_add(1);
-        let generation = self.sequence;
+        self.copies += 1;
+        let generation = self.copies;
         self.copied = Some(generation);
         cx.spawn(async move |this, cx| {
             cx.background_executor()
@@ -458,6 +498,8 @@ fn fnv(bytes: &[u8]) -> u64 {
 pub(crate) const WRITE_WARNING: &str =
     "People with Write access can use your personal secrets and plugins on this computer.";
 
+pub mod link;
+mod link_dialog;
 mod render;
 
 #[cfg(test)]
@@ -490,12 +532,6 @@ mod tests {
         let window = cx.add_window(|window, cx| ChatSharing::new(window, cx));
         window
             .update(cx, |card, _, cx| {
-                // Local chats never request anything.
-                card.set_subject(Subject::Local, cx);
-                card.open_popover(cx);
-                assert!(card.pending.is_none());
-                assert!(!card.open);
-
                 card.set_subject(Subject::Cloud(target()), cx);
                 card.open_popover(cx);
                 let (read, kind) = card.pending.unwrap();

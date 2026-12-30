@@ -842,6 +842,7 @@ pub struct EngineRpc {
     pull_request_links: Option<crate::pull_request_links::PullRequestLinks>,
     phone_progress: Option<crate::phone_progress::PhoneProgress>,
     phone_widgets: Option<crate::phone_widgets::PhoneWidgets>,
+    shared_chats: Option<crate::shared_chats::SharedChats>,
     model_connections: Option<crate::model_connections::ModelConnections>,
     model_api_keys: Option<crate::harness_vendors::ApiKeys>,
     custom_endpoints: Option<crate::harness_endpoints::CustomEndpoints>,
@@ -943,6 +944,7 @@ impl EngineRpc {
             pull_request_links: None,
             phone_progress: None,
             phone_widgets: None,
+            shared_chats: None,
             model_connections: None,
             model_api_keys: None,
             custom_endpoints: None,
@@ -1296,6 +1298,11 @@ impl EngineRpc {
         links: crate::pull_request_links::PullRequestLinks,
     ) -> Self {
         self.pull_request_links = Some(links);
+        self
+    }
+
+    pub fn with_shared_chats(mut self, shared: crate::shared_chats::SharedChats) -> Self {
+        self.shared_chats = Some(shared);
         self
     }
 
@@ -3802,6 +3809,17 @@ impl EngineRpc {
                 .handle(method, params)
                 .await
                 .map_err(|error| RpcError::Failed(error.to_string()))?;
+            return RpcReply::value(&value);
+        }
+        if crate::shared_chats::handles(method) {
+            let shared = self
+                .shared_chats
+                .as_ref()
+                .ok_or_else(|| RpcError::Failed("Sharing a link isn't available here.".into()))?;
+            let value = shared
+                .handle(method, params)
+                .await
+                .map_err(|error| crate::cloud::failure_log::rpc_failure(method, error))?;
             return RpcReply::value(&value);
         }
         if crate::pull_request_links::handles(method) {

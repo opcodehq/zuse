@@ -285,7 +285,8 @@ impl Notes {
         self.save(&chats);
         (!notes.is_empty()).then(|| {
             format!(
-                "Activity since your last turn (no action was requested):\n\n{}",
+                "{}\n\n{}",
+                zuse_protocol::presentation::words::MISSED_ACTIVITY,
                 notes.join("\n\n")
             )
         })

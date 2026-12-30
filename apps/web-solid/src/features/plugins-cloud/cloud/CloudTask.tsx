@@ -4,7 +4,7 @@ import { hostedBrowser } from "@/core/auth";
 import { rpc } from "@/core/connection";
 import { M } from "@/core/methods";
 import { navigate, view } from "@/core/view";
-import { TrayPill } from "@/features/composer/Tray";
+import { TrayPill } from "@/features/composer/TrayPill";
 import { removeFailedUpload } from "@/features/composer/cloud";
 import { preparationIssue, preparationProgress, RECOVERY, rejectedStart } from "@/features/composer/cloudPreparation";
 import { launchUpload, retryUpload } from "@/features/composer/launchUploads";

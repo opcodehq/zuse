@@ -17,13 +17,7 @@ async fn actor(state: &AppState, headers: &HeaderMap) -> Result<Access, ApiError
 }
 
 async fn verified_email(api: &WorkosDirectory, user_id: &str) -> Result<Option<String>, ApiError> {
-    let user = api.user(user_id).await?;
-    Ok(user["email"]
-        .as_str()
-        .filter(|email| {
-            !email.is_empty() && user["id"] == user_id && user["email_verified"] == true
-        })
-        .map(str::to_owned))
+    Ok(api.verified_user(user_id).await?.map(|user| user.email))
 }
 
 fn addressed_to(invitation: &Value, email: &str) -> bool {

@@ -2,11 +2,12 @@
 //! each is sent as its own invitation in turn, and the outcome of every
 //! address is shown once they have all landed. The settings dialog and
 //! onboarding's "Invite your team" step share this.
-use super::style::{person, small_primary, text_button};
+use super::addresses::{absorb, address_field, email_avatar, separator, valid_email};
+use super::style::{small_primary, text_button};
 use super::*;
 use crate::assets::icon;
 use crate::onboarding::look;
-use std::collections::VecDeque;
+use std::{collections::VecDeque, rc::Rc};
 
 /// What became of one address.
 #[derive(Clone, Debug, PartialEq)]
@@ -60,50 +61,11 @@ impl InviteStatus {
     }
 }
 
-/// A person circle for an address, lettered from its name part.
-pub(super) fn email_avatar(email: &str, size: f32) -> Div {
-    let letter: String = email.chars().take(1).collect();
-    person(email, &letter, size)
-}
-
-/// Characters that end an address while typing or pasting.
-fn separator(c: char) -> bool {
-    matches!(c, ',' | ';' | ' ' | '\n' | '\t' | '<' | '>')
-}
-
-/// A plausible email address: one `@`, something before it and a dotted domain.
-pub(super) fn valid_email(email: &str) -> bool {
-    let Some((local, domain)) = email.split_once('@') else {
-        return false;
-    };
-    email.len() <= 254
-        && !local.is_empty()
-        && !domain.contains('@')
-        && domain.contains('.')
-        && !domain.starts_with('.')
-        && !domain.ends_with('.')
-        && !email.chars().any(|c| c.is_whitespace() || c.is_control())
-}
-
 impl Draft {
     /// Moves every finished address in `text` into chips and returns what is
     /// still being typed. With `all`, the last address counts as finished.
     pub(super) fn absorb(&mut self, text: &str, all: bool) -> String {
-        let mut parts: Vec<&str> = text.split(separator).collect();
-        let rest = if all { "" } else { parts.pop().unwrap_or("") };
-        for part in parts {
-            let email = part.trim().trim_matches(|c| c == '"' || c == '\'');
-            if email.is_empty()
-                || self
-                    .chips
-                    .iter()
-                    .any(|chip| chip.eq_ignore_ascii_case(email))
-            {
-                continue;
-            }
-            self.chips.push(email.to_owned());
-        }
-        rest.to_owned()
+        absorb(&mut self.chips, text, all)
     }
     pub(super) fn sending(&self) -> bool {
         self.current.is_some() || !self.queue.is_empty()
@@ -335,92 +297,18 @@ impl TeamCard {
     }
 
     fn composer(&self, view: &Entity<Self>) -> AnyElement {
-        let state = self;
-        let mut field = div()
-            .id("workspace-invite-field")
-            .w_full()
-            .min_h(px(look::CONTROL_HEIGHT))
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(px(6.))
-            .px(px(10.))
-            .py(px(7.))
-            .rounded(px(look::RADIUS))
-            .border_1()
-            .border_color(look::hairline())
-            .bg(look::surface())
-            .cursor_text();
-        for (index, chip) in state.invite.chips.iter().enumerate() {
-            let valid = valid_email(chip);
-            let remove = view.clone();
-            let color = if valid {
-                look::text()
-            } else {
-                s::destructive_text()
-            };
-            field = field.child(
-                div()
-                    .flex_none()
-                    .h(px(26.))
-                    .pl(px(3.))
-                    .pr(px(3.))
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .rounded(px(13.))
-                    .border_1()
-                    .border_color(if valid {
-                        look::hairline()
-                    } else {
-                        s::destructive_text().opacity(0.4)
-                    })
-                    .bg(if valid {
-                        s::frame_bg()
-                    } else {
-                        s::destructive_text().opacity(0.08)
-                    })
-                    .child(email_avatar(chip, 20.))
-                    .child(
-                        div()
-                            .text_size(px(13.))
-                            .text_color(color)
-                            .child(SensitiveText::new(chip.clone())),
-                    )
-                    .child(
-                        div()
-                            .id(("workspace-invite-chip-remove", index))
-                            .role(Role::Button)
-                            .aria_label(SharedString::from(format!("Remove {chip}")))
-                            .size(px(18.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded_full()
-                            .cursor_pointer()
-                            .hover(|v| v.bg(look::hairline()))
-                            .child(icon("close").size(px(10.)).text_color(look::muted()))
-                            .on_click(move |_, _, cx| {
-                                remove.update(cx, |card, cx| card.remove_chip(index, cx))
-                            }),
-                    ),
-            );
-        }
-        let focus = view.clone();
-        field
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(160.))
-                    .px(px(4.))
-                    .child(state.email.clone()),
-            )
-            .on_click(move |_, _, cx| {
+        let (remove, focus) = (view.clone(), view.clone());
+        address_field(
+            "workspace-invite-field",
+            &self.invite.chips,
+            self.email.clone(),
+            Rc::new(move |index, cx| remove.update(cx, |card, cx| card.remove_chip(index, cx))),
+            move |cx| {
                 focus.update(cx, |card, cx| {
                     card.email.update(cx, |input, cx| input.focus(cx))
                 })
-            })
-            .into_any_element()
+            },
+        )
     }
 
     /// One line under the field: what is wrong, or how people join.

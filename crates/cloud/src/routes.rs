@@ -281,6 +281,7 @@ pub fn router(state: AppState, origins: Vec<HeaderValue>) -> Router {
         .merge(automations::routes())
         .merge(drive::routes())
         .merge(interns::routes())
+        .merge(crate::shared_chats::routes())
         .route("/healthz", get(health))
         .route("/readyz", get(ready))
         .route(
@@ -4960,6 +4961,7 @@ mod http_compression_and_etag_tests {
             inference: None,
             boundless: None,
             phones: None,
+            shared_chats: None,
             images: None,
             github: None,
             github_joining: None,

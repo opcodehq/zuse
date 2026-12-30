@@ -40,6 +40,8 @@ _Avoid_: Secret link, vault path
 
 **Publication**: A versioned site or file copied from a cloud computer into private storage. Its link keeps working while the computer sleeps; account permissions control private and public access.
 
+**Shared chat link**: A link that lets others watch a chat that runs on someone's own computer, without writing in it. It is for anyone who has it, who then gives a name, or for certain people, who sign in. It runs out after 24 hours unless its owner extends it. Not the same as sharing a cloud chat with members of a workspace.
+
 **Agent orchestration**: Discovering agents, assigning work, exchanging messages, and collecting results across conversations and cloud threads.
 
 **Intern**: A persistent AI coordinator with its own purpose, repository scope, instructions, versioned documents, backlog of issues, and automations. It works by delegating to ordinary worker threads and escalating decisions that need the user.

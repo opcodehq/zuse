@@ -15,7 +15,7 @@ mod startup;
 pub use setup::{SetupCallback, legacy_setup_forward, setup_notice};
 #[cfg(test)]
 mod tests;
-pub use directory::WorkosDirectory;
+pub use directory::{VerifiedUser, WorkosDirectory};
 pub use roster::GithubRoster;
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]

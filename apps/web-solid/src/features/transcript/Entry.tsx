@@ -1,5 +1,6 @@
 // One message entry: a user bubble or an assistant turn, plus its hover metadata strip.
 import type { MessagePart, SessionMessageEntry } from "@/core/protocol";
+import { viewOnly } from "@/core/shared-view";
 import { state } from "@/core/store";
 import { internsEnabled } from "@/core/experiments";
 import { Avatar, avatarOf, defaultAvatar } from "@/features/interns/Avatar";
@@ -25,7 +26,7 @@ import { Markdown } from "./Markdown";
 import { ReferenceMarkdown } from "./ReferenceMarkdown";
 import type { ReferenceCatalog } from "./references";
 import { type AgentIdentity, assistantCopyText, formatElapsed, formatTimestamp, parseAttachments, userNeedsCollapse, userRawText, } from "./model";
-import { AgentSwitch, Attachments, ErrorChip, ForkMarker, GeneratedImage, InputChip, UiBlockNotice } from "./parts";
+import { AgentSwitch, Attachments, ErrorChip, ForkMarker, GeneratedImage, InputChip, SharedQuestion, UiBlockNotice } from "./parts";
 import { isOpen, toggleOpen } from "./resources";
 import { EditFromHere } from "./Rewind";
 import { FoldHeader, type GroupContext, ToolGroup } from "./ToolGroup";
@@ -52,6 +53,9 @@ export interface EntryContext {
   turn?: () => Turn | undefined;
 }
 
+/** Behind a chat link a message can have nothing in it that may be shown. */
+const nothingToShow = (entry: SessionMessageEntry) => viewOnly() && !entry.parts.length && entry.status !== "streaming";
+
 export function Entry(props: { entry: SessionMessageEntry; ctx: EntryContext }) {
   // A worker thread's report is one line, never the report its Intern's agent reads.
   const report = createMemo(() => {
@@ -59,8 +63,8 @@ export function Entry(props: { entry: SessionMessageEntry; ctx: EntryContext }) 
     return from?.sender?.activity ? shownReport(from.sender, from.text) : null;
   });
   return (
-    <Show when={props.entry.role === "user"} fallback={<AssistantEntry entry={props.entry} ctx={props.ctx} />}>
-      <Show when={!isImageNote(props.entry) && !isIntroduction(props.entry)}>
+    <Show when={props.entry.role === "user"} fallback={<Show when={!nothingToShow(props.entry)}><AssistantEntry entry={props.entry} ctx={props.ctx} /></Show>}>
+      <Show when={!nothingToShow(props.entry) && !isImageNote(props.entry) && !isIntroduction(props.entry)}>
         <Show when={report()} fallback={<UserEntry entry={props.entry} ctx={props.ctx} />}>
           {line => (
             <div class="t-entry" data-role="user">
@@ -124,8 +128,8 @@ function UserEntry(props: { entry: SessionMessageEntry; ctx: EntryContext }) {
       <Show when={reactable() && parsed().text}><ReactionBadge chatId={props.ctx.chatId} entryId={props.entry.id} text={parsed().text} onReply={false} /></Show>
       <Show when={settingsKept(props.ctx.chatId, props.entry.id)}>{said => <div class="t-kept">{said()}</div>}</Show>
       <Show when={unrun()}>{record => <UnrunReason chatId={props.ctx.chatId} record={record()} />}</Show>
-      <MetaStrip entry={props.entry} copy={parsed().text} align="end" edit={!attributed()?.sender && !attributed()?.label ? props.ctx.chatId : undefined} react={reactable() ? props.ctx.chatId : undefined}
-        promptLink={reactable() || attributed()?.sender || attributed()?.label ? undefined : { more: parsed().attachments.length > 0 }} />
+      <MetaStrip entry={props.entry} copy={parsed().text} align="end" edit={!viewOnly() && !attributed()?.sender && !attributed()?.label ? props.ctx.chatId : undefined} react={reactable() ? props.ctx.chatId : undefined}
+        promptLink={viewOnly() || reactable() || attributed()?.sender || attributed()?.label ? undefined : { more: parsed().attachments.length > 0 }} />
     </div>
   );
 }
@@ -220,7 +224,7 @@ function ItemView(props: { item: Item; entry: SessionMessageEntry; ctx: EntryCon
           {(it) => <McpApp chatId={props.ctx.chatId} part={it().part} tool={it().tool} />}
         </Match>
         <Match when={props.item.kind === "input" && props.item}>
-          {(it) => <Show when={view.route.kind !== "interns" || it().part.resolved}><InputChip part={it().part} answerTool={it().answerTool} device={props.ctx.device()} /></Show>}
+          {(it) => <Show when={view.route.kind !== "interns" || it().part.resolved}><Show when={viewOnly()} fallback={<InputChip part={it().part} answerTool={it().answerTool} device={props.ctx.device()} />}><SharedQuestion part={it().part} /></Show></Show>}
         </Match>
         <Match when={props.item.kind === "error" && props.item}>
           {(it) => <ErrorChip part={it().part} />}
@@ -237,7 +241,7 @@ function TextItem(props: { part: Extract<MessagePart, { kind: "text" }>; live: b
   // Tokens land in the store as they arrive; the DOM sees at most one update per frame.
   const text = frameThrottled(() => props.part.text, () => props.live);
   return (
-    <Show when={props.ctx.references} fallback={<Markdown text={text()} live={props.live} chatId={props.ctx.chatId} htmlPreview />}>
+    <Show when={props.ctx.references} fallback={<Markdown text={text()} live={props.live} chatId={props.ctx.chatId} htmlPreview={!viewOnly()} />}>
       {(references) => <ReferenceMarkdown text={text()} live={props.live} chatId={props.ctx.chatId} references={references()()} htmlPreview />}
     </Show>
   );

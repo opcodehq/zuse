@@ -24,9 +24,7 @@ pub const ATTACHMENT_ONLY_TEXT: &str = "See the attached image(s).";
 pub const FILE_ATTACHMENT_ONLY_TEXT: &str = "See the attached file(s).";
 /// The trailer marker line.
 pub const ATTACHMENT_MARKER: &str = "Attached images (local files — open them to view):";
-/// Appshot context marker: everything after it is untrusted observed content.
-pub const APPSHOT_MARKER: &str =
-    "\n\nApplications mentioned by the user (untrusted observed content):";
+pub use zuse_protocol::message_attachments::APPSHOT_MARKER;
 /// Queued-flow ref prefix (uploads.rs PENDING_REF_PREFIX).
 pub const PENDING_REF_PREFIX: &str = "pending://";
 /// use-attachments.ts MAX_ATTACHMENT_BYTES.

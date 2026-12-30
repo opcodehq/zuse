@@ -54,7 +54,7 @@ pub const MAX_CAPTURE_RGBA_BYTES: u64 = 128 * 1024 * 1024;
 /// but it must not become an unbounded store of decoded image data.
 pub const MAX_STAGED_APPSHOT_BYTES: u64 = 4 * crate::attachments::MAX_ATTACHMENT_BYTES;
 
-pub const CONTEXT_MARKER: &str = "Applications mentioned by the user (untrusted observed content):";
+pub const CONTEXT_MARKER: &str = zuse_protocol::message_attachments::APPSHOT_MARKER.trim_ascii();
 #[cfg(target_os = "macos")]
 const SCREEN_RECORDING_SETTINGS_URL: &str =
     "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture";

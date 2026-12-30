@@ -3,6 +3,7 @@
 import { registerShortcut } from "@/core/keys";
 import { messageTarget } from "@/core/messageTarget";
 import type { SessionMessageEntry } from "@/core/protocol";
+import { viewOnly } from "@/core/shared-view";
 import { state } from "@/core/store";
 import { openChat, view } from "@/core/view";
 import { chatProvider } from "@/ui/harness";
@@ -58,6 +59,7 @@ for (let n = 1; n <= 9; n++)
     keys: `mod+${n}`,
     label: n === 9 ? "Go to last tab" : `Go to tab ${n}`,
     inInputs: true,
+    when: () => !viewOnly(),
     run: () => {
       const open = (view.route.kind === "chat" || view.route.kind === "interns") ? conversationTabs()?.open : undefined;
       const chat = open && (n === 9 ? open[open.length - 1] : open[n - 1]);
@@ -129,10 +131,14 @@ function ChatTranscript(props: { chatId: string }) {
         setSelectionSnapshot(null);
       }
     };
+    // Without annotations nothing else notices a selection the keyboard cleared.
+    const cleared = () => { if (viewOnly() && !dragging) release(); };
+    document.addEventListener("selectionchange", cleared);
     window.addEventListener("pointerup", release);
     window.addEventListener("pointercancel", release);
     window.addEventListener("blur", release);
     return () => {
+      document.removeEventListener("selectionchange", cleared);
       window.removeEventListener("pointerup", release);
       window.removeEventListener("pointercancel", release);
       window.removeEventListener("blur", release);
@@ -341,7 +347,8 @@ function ChatTranscript(props: { chatId: string }) {
     harness: () => chatProvider(chat()?.config) ?? undefined,
     model: () => chat()?.config?.model ?? undefined,
     last: () => index() === messages().length - 1,
-    references,
+    // Files, threads and branches named in a shared chat have nothing to open.
+    references: viewOnly() ? undefined : references,
     previous: () => messages()[index() - 1],
     turn: () => turns().get(messages()[index()]?.id ?? ""),
   });
@@ -408,7 +415,7 @@ function ChatTranscript(props: { chatId: string }) {
                         <Show when={entry() && activity().get(entry()!.id)}>{(events) => <ActivityGroup events={events()} chatId={props.chatId} references={references()} />}</Show>
                         <Show when={index() === messages().length - 1}>
                           <WorkingTrailer chatId={props.chatId} />
-                          <Show when={!intern() && entry()?.role === "assistant" && entry()?.status !== "streaming" && state.sessions[props.chatId]?.status !== "working"}>
+                          <Show when={!viewOnly() && !intern() && entry()?.role === "assistant" && entry()?.status !== "streaming" && state.sessions[props.chatId]?.status !== "working"}>
                             <WaitingBar chatId={props.chatId} references={references()} />
                           </Show>
                         </Show>
@@ -458,10 +465,10 @@ function ChatTranscript(props: { chatId: string }) {
           </div>
         </Show>
       </div>
-      <RewindQuestion />
-      <Annotations mounted={keys} chatId={props.chatId} scroller={() => scroller} onSelection={holdSelection} onEditing={setAnnotating} />
+      <Show when={!viewOnly()}><RewindQuestion /></Show>
+      <Show when={!viewOnly()}><Annotations mounted={keys} chatId={props.chatId} scroller={() => scroller} onSelection={holdSelection} onEditing={setAnnotating} /></Show>
       {/* What an Intern asks sits right above the message box, so it never scrolls away. */}
-      <Show when={intern()} fallback={<InputDock chatId={props.chatId} />}>
+      <Show when={intern()} fallback={<Show when={!viewOnly()}><InputDock chatId={props.chatId} /></Show>}>
         <div class="zp-requests">
           <InputDock chatId={props.chatId} />
           <Show when={!awaiting() && state.transcript?.ready}><WaitingBar chatId={props.chatId} references={references()} /></Show>

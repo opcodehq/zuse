@@ -56,6 +56,7 @@ pub mod providers;
 pub mod routes;
 pub mod runtime;
 pub mod runtime_releases;
+pub mod shared_chats;
 pub mod store;
 pub mod tickets;
 pub mod tunnels;

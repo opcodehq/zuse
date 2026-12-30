@@ -2227,7 +2227,11 @@ impl SessionsEngine {
             // A new turn takes the chat from a kept question. Forgetting it
             // silently left its card open and its turn waiting on the server.
             self.end_carried_question(chat_id, |_| true)?;
-            let user_id = message_id.get_or_insert_with(new_id);
+            // Whoever sends a message for a person names it.
+            let user_id = message_id.get_or_insert_with(|| {
+                let app = zuse_protocol::presentation::words::APP_MESSAGE;
+                format!("{app}{}", new_id())
+            });
             // The built-in agent gives the answer to the call that asked and
             // goes on with the same turn: no message of its own to prepare.
             goes_on = request.harness.unwrap_or(harness_id) == HarnessId::Zuse
@@ -2257,6 +2261,8 @@ impl SessionsEngine {
                 })
             });
         let mut turn_source = None;
+        // The conversation keeps this. What is added below is for the agent.
+        let written = request.prompt.clone();
         if !goes_on
             && let Some(context) = self.inner.prompt_context.get()
             && let Some(text) = context(chat_id)
@@ -2264,7 +2270,6 @@ impl SessionsEngine {
             request.prompt = format!("{text}\n\n{}", request.prompt);
         }
         if !goes_on && let Some(interns) = self.inner.interns.get() {
-            let original = request.prompt.clone();
             // Preparing takes the Interns locks and may read the Drive, so
             // it never runs on a runtime worker.
             let (store, chat) = (interns.clone(), chat_id.to_owned());
@@ -2297,7 +2302,7 @@ impl SessionsEngine {
             // A coordinator turn shows its user text or update summary, not
             // the assembled brief. Never fail a send over the label.
             turn_source = interns
-                .turn_source(chat_id, &original, message_id.as_deref())
+                .turn_source(chat_id, &written, message_id.as_deref())
                 .unwrap_or_else(|error| {
                     tracing::warn!(chat = %chat_id, %error, "Intern turn summary unavailable");
                     None
@@ -2317,9 +2322,7 @@ impl SessionsEngine {
                 }
             }
         }
-        // Last, so an Intern's brief is still built from what was written. The
-        // conversation keeps that too: only the agent reads that it was cut off.
-        let written = cut_off.then(|| request.prompt.clone());
+        // Last, so an Intern's brief is still built from what was written.
         if cut_off {
             request.prompt = continuation_prompt(&request.prompt);
         }
@@ -2489,7 +2492,7 @@ impl SessionsEngine {
                     lock(&self.inner.last_requests).insert(chat_id.to_string(), request.clone());
                 }
                 let handle = self.doc_handle(chat_id)?;
-                let text = written.as_deref().unwrap_or(&request.prompt);
+                let text = written.as_str();
                 let presentation = self
                     .inner
                     .secret_filter
@@ -2572,7 +2575,7 @@ impl SessionsEngine {
         let handle = self.doc_handle(chat_id)?;
         let user_id = message_id.unwrap_or_else(new_id);
         if !idle {
-            let text = written.as_deref().unwrap_or(&request.prompt);
+            let text = written.as_str();
             let presentation = self
                 .inner
                 .secret_filter
@@ -9873,6 +9876,50 @@ pub(crate) mod tests {
         .await
         .unwrap();
         received
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_turn_the_app_starts_is_marked_and_kept_without_what_was_added_for_the_agent() {
+        let root = tempfile::tempdir().unwrap();
+        let profile = crate::EngineProfile::local(root.path()).unwrap();
+        std::fs::create_dir_all(profile.store_root()).unwrap();
+        std::fs::write(
+            profile.store_root().join("chat-context.json"),
+            r#"{"continuity":["a review came in"]}"#,
+        )
+        .unwrap();
+        let registry = Arc::new(HarnessRegistry::new());
+        let core = crate::EngineCore::assemble_with_profile(
+            profile,
+            registry.clone(),
+            HarnessId::Codex,
+            None,
+        )
+        .unwrap();
+        let (calls, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        registry.register(Arc::new(ContinuityFixture {
+            id: HarnessId::Codex,
+            calls,
+            next: Default::default(),
+        }));
+        core.workspace
+            .create_chat("continuity", None, Some(&core.device_id), None, None)
+            .unwrap();
+        let sent = continuity_turn(&core, &mut rx, HarnessId::Codex, "late answer").await;
+        assert!(sent.prompt.contains("a review came in"));
+        let handle = core.sessions.doc_handle("continuity").unwrap();
+        let entries = handle.doc().read_entries().unwrap();
+        let stored = entries
+            .iter()
+            .find(|e| e.role == MessageRole::User)
+            .unwrap();
+        assert!(
+            stored
+                .id
+                .starts_with(zuse_protocol::presentation::words::APP_MESSAGE)
+        );
+        assert!(
+            matches!(&stored.parts[0], MessagePart::Text { text, .. } if text == "late answer")
+        );
     }
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn provider_switches_preserve_root_history_and_resume_only_the_owning_provider() {

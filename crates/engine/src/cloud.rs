@@ -3830,6 +3830,34 @@ pub(crate) async fn account_request(
         .await
 }
 
+/// Making and stopping links to this account's chats. A link belongs to the
+/// person, so no organization is named.
+pub(crate) async fn chat_link_request(
+    auth: &Auth,
+    account: &str,
+    verb: reqwest::Method,
+    path: &[&str],
+    body: Option<Value>,
+) -> Result<Value> {
+    let api = CloudApi::shared()?;
+    ensure!(api.signed_in(auth), crate::account::AccountError::SignedOut);
+    let token = auth.access_token().await?;
+    // The token is for whoever is signed in; the request is for one account.
+    ensure!(
+        auth.user_id().as_deref() == Some(account),
+        crate::account::AccountError::Changed
+    );
+    api.request_unmapped(&token, path, body, None, verb).await
+}
+/// Where this computer connects to send shared chats.
+pub(crate) fn socket_url(path: &str) -> Result<reqwest::Url> {
+    let api = CloudApi::shared()?;
+    let mut url = api.origin.join(path)?;
+    url.set_scheme(if api.loopback { "ws" } else { "wss" })
+        .map_err(|_| anyhow::anyhow!("Cloud service configuration is invalid."))?;
+    Ok(url)
+}
+
 /// The shared account event socket: invalidation frames, and whether it is
 /// connected (readers poll only while it is not).
 pub(crate) struct AccountFeed {

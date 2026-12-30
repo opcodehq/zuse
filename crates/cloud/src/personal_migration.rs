@@ -121,6 +121,11 @@ pub const OWNER_COLUMNS: &[OwnerColumn] = &[
         "owner_id",
         Stays("phone stop and billing stay under the original owner"),
     ),
+    col(
+        "zuse_rust_shared_chats",
+        "account_id",
+        Stays("a link belongs to the person who shared, in any workspace"),
+    ),
     // Plain owner keys.
     col("cloud_environment_versions", "owner_id", Rekey),
     col("cloud_machine_versions", "owner_id", Rekey),

@@ -453,6 +453,9 @@ impl EngineRpc {
         moved.moved_at = crate::now_ms();
         moved.moving = false;
         self.sessions.set_chat_move(&chat.id, Some(&moved))?;
+        if let Some(shared) = &self.shared_chats {
+            shared.chat_moved();
+        }
         *held = None;
         for command in continuation(&conversation, &session, &id) {
             if let Err(error) = server.command(&workspace, command).await {

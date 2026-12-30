@@ -60,7 +60,7 @@ pub(crate) fn avatar(seed: &str, label: &str, size: f32) -> Div {
 }
 
 /// Round monogram for a person.
-pub(super) fn person(seed: &str, label: &str, size: f32) -> Div {
+pub(crate) fn person(seed: &str, label: &str, size: f32) -> Div {
     monogram(seed, label, size).rounded_full()
 }
 

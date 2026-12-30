@@ -32,7 +32,7 @@ mod hosted_session_tests {
                 retire: Arc::new(move || {
                     retired.fetch_add(1, Ordering::SeqCst);
                 }),
-                authenticated: Arc::new(|| false),
+                account: Arc::new(|| None),
                 closed: CancellationToken::new(),
             })
         }
@@ -381,10 +381,28 @@ mod hosted_session_tests {
             Ok(SessionService {
                 rpc: Arc::new(StreamService),
                 retire: Arc::new(|| {}),
-                authenticated: Arc::new(|| true),
+                account: Arc::new(|| Some("ada".into())),
                 closed: CancellationToken::new(),
             })
         }
+    }
+
+    #[tokio::test]
+    async fn only_the_web_apps_own_requests_say_who_is_signed_in() {
+        let server = HostedBrowser::new(
+            "https://cloud.example",
+            Arc::new(StreamSessions),
+            4,
+            Duration::from_secs(60),
+        )
+        .unwrap();
+        let checked = call(&server, "POST", "/api/session/check", headers(None)).await;
+        let mut request = headers(Some(&cookie(&checked)));
+        assert_eq!(server.account(&request).as_deref(), Some("ada"));
+        assert_eq!(server.account(&headers(None)), None);
+        let elsewhere = HeaderValue::from_static("https://evil.example");
+        request.insert(header::ORIGIN, elsewhere);
+        assert_eq!(server.account(&request), None);
     }
 
     #[tokio::test]

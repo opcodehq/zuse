@@ -27,7 +27,8 @@ import { CloudAccess, cloudProject, setupChat, cloudProjectName, cloudSendBlocke
 import { Microphone } from "@/features/dictation/Microphone";
 import { coordinatorOf } from "@/features/interns/state";
 import { ChatMachineSetup } from "@/features/plugins-cloud/cloud/MachineSetupPanel";
-import { activateFirstQueued, TrayPill, TrayRows } from "./Tray";
+import { activateFirstQueued, TrayRows } from "./Tray";
+import { TrayPill } from "./TrayPill";
 
 const ATTACHMENT_TRAILER = /\n\nAttached images \(local files[^\n]*\):\n[\s\S]*$/;
 

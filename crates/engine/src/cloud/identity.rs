@@ -103,7 +103,7 @@ impl CloudIdentity {
                 let credential = account.credential().await?;
                 anyhow::ensure!(
                     owner.as_deref() == Some(&credential.subject) && self.user_id() == owner,
-                    "Your account changed. Reopen this view."
+                    crate::account::AccountError::Changed
                 );
                 Ok(credential.access_token)
             }

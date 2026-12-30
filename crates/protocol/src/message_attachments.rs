@@ -1,4 +1,7 @@
 //! Split persisted attachment references from the user-visible message body.
+/// Everything after it was read from other apps' windows for the agent.
+pub const APPSHOT_MARKER: &str =
+    "\n\nApplications mentioned by the user (untrusted observed content):";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MessageAttachment {
     pub path: String,

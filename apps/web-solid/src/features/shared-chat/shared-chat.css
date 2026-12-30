@@ -1,0 +1,31 @@
+.shared-chat { display: flex; flex-direction: column; height: 100dvh; background: var(--bg); color: var(--text); }
+/* The app's titlebar, with this one chat in it. */
+.shared-chat-bar { display: flex; align-items: center; gap: 8px; flex: none; height: 48px; padding: 0 12px 0 16px; }
+.shared-chat-title { min-width: 0; margin: 0; overflow: hidden; font-size: var(--text-sm); font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+.shared-chat-state { display: inline-flex; align-items: center; gap: 6px; flex: none; height: 22px; padding: 0 8px; border-radius: 999px; background: var(--wash); color: var(--text-muted); font-size: var(--text-xs); }
+.shared-chat-state:empty { display: none; }
+.shared-chat-state[data-live]::before { width: 6px; height: 6px; border-radius: 50%; background: var(--success); content: ""; }
+.shared-chat-actions { display: flex; align-items: center; gap: 4px; flex: none; margin-left: auto; }
+.shared-chat-actions a { text-decoration: none; }
+.shared-chat-body { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+.shared-chat-body > .t-root { flex: 1; min-height: 0; }
+.shared-chat-cut { margin: 0; padding: 8px 16px; color: var(--text-muted); font-size: var(--text-xs); text-align: center; }
+
+.shared-chat-notice { display: flex; flex: 1; flex-direction: column; align-items: center; justify-content: center; gap: 8px; min-height: 0; padding: 24px; overflow: auto; text-align: center; }
+.shared-chat-notice h2 { margin: 16px 0 0; color: var(--text-strong); font-size: 24px; font-weight: 500; letter-spacing: -0.01em; line-height: 32px; text-wrap: balance; }
+.shared-chat-notice p { max-width: 380px; margin: 0; color: var(--text-muted); font-size: 14px; line-height: 1.5; text-wrap: pretty; overflow-wrap: anywhere; }
+.shared-chat-mark { color: var(--text-strong); }
+.shared-chat-notice form, .shared-chat-choices { display: flex; flex-direction: column; gap: 8px; width: min(100%, 320px); margin-top: 20px; text-align: left; }
+.shared-chat-notice label { font-size: var(--text-sm); font-weight: 500; }
+/* Larger than the app's own controls: these are the only ones on the page, and often used on a phone. */
+.shared-chat-notice .field { height: 44px; padding: 0 14px; border-radius: 11px; font-size: 16px; }
+.shared-chat-notice .btn { height: 44px; border-radius: 11px; font-size: 14px; }
+
+/* As wide as the transcript above it, like the app's own composer. */
+.shared-chat-own { flex: none; max-width: calc(736px + 24px); margin: 0 auto; padding-top: 8px; padding-bottom: 16px; }
+.shared-chat-own-note { overflow: hidden; padding-left: 4px; color: var(--text-muted); font-size: var(--text-xs); text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 620px) {
+  .shared-chat-own { padding-bottom: 8px; }
+  /* iOS zooms in on a smaller one. */
+  .shared-chat-own .cmp-input { font-size: 16px; }
+}

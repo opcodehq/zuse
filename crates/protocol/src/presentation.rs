@@ -14,6 +14,7 @@ pub mod intern_templates;
 pub mod intern_threads;
 mod model_config;
 pub mod motion;
+pub mod words;
 pub use model_config::RememberedModelConfig;
 mod queue;
 pub use effort::{EffortSetting, EffortStop, ModelEffort, model_effort, model_effort_option};
