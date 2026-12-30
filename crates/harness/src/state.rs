@@ -336,6 +336,16 @@ pub struct Checkpoint {
     pub reviews: Vec<RecoveryReview>,
 }
 impl Checkpoint {
+    /// The model every next request goes to. Another one has read none of the
+    /// conversation, so nothing of it is cached there.
+    pub(crate) fn set_model(&mut self, model: &str) {
+        if self.model != model {
+            self.model = model.into();
+            for agent in &mut self.agents {
+                agent.cached_until = None;
+            }
+        }
+    }
     /// A Stop ends one attempt, never the message: let every id an earlier
     /// version refused be sent again. `false` if there was none.
     pub fn lift_refusals(&mut self) -> bool {
