@@ -3,8 +3,8 @@
 //! Loops sleep until the earliest of:
 //! - a PostgreSQL `NOTIFY` saying matching work was created or rescheduled
 //!   (triggers from migrations `0043_work_wakeups.sql`,
-//!   `0045_auth_wakeups.sql`, `0124_delivery_wakeups.sql` and
-//!   `0125_phone_progress.sql`),
+//!   `0045_auth_wakeups.sql`, `0124_delivery_wakeups.sql`,
+//!   `0125_phone_progress.sql` and `0126_tell_operator_alerts.sql`),
 //! - the next known due time of their work (`due_at`, `next_attempt_at`,
 //!   lease expiry), or
 //! - an idle fallback timer.

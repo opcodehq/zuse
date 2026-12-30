@@ -459,6 +459,7 @@ impl RuntimeControl {
                     .await?;
             }
         }
+        self.check_customers_without_a_chat(now).await?;
         tracing::info!(
             day_start = report.day_start,
             machines = report.machines,
@@ -466,6 +467,36 @@ impl RuntimeControl {
             "Compute cost check finished"
         );
         Ok(report)
+    }
+
+    /// Flags accounts that have had a plan for a day and never started a chat:
+    /// something stopped them, and nothing else would say so.
+    async fn check_customers_without_a_chat(&self, now: i64) -> Result<(), ApiError> {
+        const KIND: &str = "customer:no-chat";
+        let waiting: Vec<(String, i64)> = sqlx::query_as("SELECT p.account_id,min(p.period_start) FROM api_cloud_billing_periods p WHERE p.account_id IN (SELECT account_id FROM api_cloud_billing_periods WHERE status='active' AND period_end>$1) AND NOT EXISTS(SELECT 1 FROM api_cloud_workspaces w WHERE w.account_id=p.account_id) GROUP BY p.account_id HAVING min(p.period_start)<=$1-$2")
+            .bind(now).bind(DAY).fetch_all(&self.pool).await?;
+        for (account, since) in &waiting {
+            // Enough to find it, not the whole id.
+            let ending = account
+                .get(account.len().saturating_sub(8)..)
+                .unwrap_or(account);
+            let days = (now - since) / DAY;
+            self.record_alert(
+                KIND,
+                account,
+                &format!("account ending {ending} has had a plan for {days} days and never started a cloud chat"),
+                json!({"since":since}),
+                now,
+            )
+            .await?;
+        }
+        let accounts: Vec<&str> = waiting
+            .iter()
+            .map(|(account, _)| account.as_str())
+            .collect();
+        sqlx::query("UPDATE zuse_rust_operator_alerts SET resolved_at=$3 WHERE kind=$1 AND resolved_at IS NULL AND NOT (subject = ANY($2))")
+            .bind(KIND).bind(&accounts).bind(now).execute(&self.pool).await?;
+        Ok(())
     }
 
     /// Our meter for one provider and window, per machine (see [`METER`]).

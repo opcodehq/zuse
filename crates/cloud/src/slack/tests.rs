@@ -90,7 +90,7 @@ async fn request(app: &Router, path: &str, body: Option<Value>) -> (StatusCode, 
         serde_json::from_slice(&bytes).unwrap_or(Value::Null),
     )
 }
-async fn fixture() -> (
+pub(super) async fn fixture() -> (
     PgPool,
     PgPool,
     String,
@@ -191,6 +191,7 @@ async fn fixture() -> (
         http: reqwest::Client::new(),
         api_origin: origin,
         retry_after: Arc::new(std::sync::atomic::AtomicI64::new(0)),
+        operator: None,
     };
     (admin, pool, schema, slack, calls)
 }
@@ -246,7 +247,7 @@ async fn mock_get(
         _ => json!({"ok":true}),
     })
 }
-async fn finish(admin: PgPool, pool: PgPool, schema: String) {
+pub(super) async fn finish(admin: PgPool, pool: PgPool, schema: String) {
     pool.close().await;
     sqlx::raw_sql(&format!("DROP SCHEMA {schema} CASCADE"))
         .execute(&admin)
@@ -254,7 +255,7 @@ async fn finish(admin: PgPool, pool: PgPool, schema: String) {
         .unwrap();
     admin.close().await;
 }
-async fn link(slack: &Slack) {
+pub(super) async fn link(slack: &Slack) {
     sqlx::query("INSERT INTO zuse_rust_slack_installs(team_id,team_name,bot_user_id,credentials,generation) VALUES('T_WORKSPACE','Engineering','U_ZUSE',$1,'generation')").bind(slack.seal("slack-install:T_WORKSPACE",&json!({"token":"xoxb-test-only"})).unwrap()).execute(&slack.pool).await.unwrap();
     sqlx::query("UPDATE zuse_rust_slack_installs SET scope_owner='user-bob'")
         .execute(&slack.pool)
@@ -2296,7 +2297,7 @@ async fn job_event(slack: &Slack, id: &str) -> (String, Event) {
             .unwrap(),
     )
 }
-fn slack_posts(calls: &std::sync::Mutex<Vec<(String, Value)>>) -> Vec<String> {
+pub(super) fn slack_posts(calls: &std::sync::Mutex<Vec<(String, Value)>>) -> Vec<String> {
     calls
         .lock()
         .unwrap()

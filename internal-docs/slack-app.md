@@ -171,6 +171,12 @@ refuses to enable Slack without it.
    against the live `POST /slack/events` endpoint before saving) and the OAuth
    callback URL, then authorize the requested scopes.
 
+Optional: `ZUSE_OPERATOR_ALERTS_SLACK=<team id>/<user id>` in `api.env` sends
+every new operator alert (`zuse_rust_operator_alerts`) to that person as a
+direct message from the installed app. Zuse must be installed in that Slack
+workspace. Only a person is accepted, never a channel: alerts name customers'
+computers. Unset, alerts stay in the table and the log.
+
 Public ingress is `POST /slack/events`. Settings uses authenticated
 `GET /v1/cloud/slack`, `POST /v1/cloud/slack/connect`, and
 `POST /v1/cloud/slack/disconnect` and `POST /v1/cloud/slack/confirm`. Browser OAuth uses `/slack/oauth/{start,authorize,callback}`.
