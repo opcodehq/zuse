@@ -76,10 +76,9 @@ impl Model {
         zuse_protocol::Model {
             id: format!("managed/{}", self.id),
             label: self.label.clone(),
-            description: Some(format!(
-                "${:.4} in · ${:.4} out / 1M",
-                self.input_micros_per_million as f64 / 1_000_000.,
-                self.output_micros_per_million as f64 / 1_000_000.,
+            description: Some(zuse_protocol::usage_format::model_price(
+                self.input_micros_per_million,
+                self.output_micros_per_million,
             )),
             reasoning_levels: self
                 .reasoning
