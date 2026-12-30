@@ -444,27 +444,19 @@ function ThreadNaming() {
   const enabled = () => state.connection.kind === "connected" && !!general.naming && !general.namingSaving;
   return (
     <Group
-      title={t("native-thread_naming", "Thread naming")}
-      description={t(
-        "native-choose_which_agent_and_model_automatically_name_new_threads_on_this_computer",
-        "Choose which agent and model automatically name new threads on this computer.",
-      )}
+      title={t("native-writing", "Writing")}
     >
       <Card>
         <Row
           top
-          title={t("native-title_model", "Title model")}
-          description={
-            general.naming?.harness
-              ? "A small model keeps titles fast and cheap."
-              : t(
-                  "native-follow_the_thread_s_agent_or_choose_a_specific_model_this_does_not_change_your_chat_model",
-                  "Follow the thread’s agent, or choose a specific model. This does not change your chat model.",
-                )
-          }
+          title={t("native-writing_model", "Writing model")}
+          description={t(
+            "native-writing_model_description",
+            "Names threads and writes commit messages and pull requests. By default, each thread’s own agent does it with a small model.",
+          )}
         >
           <ModelPicker
-            label="Thread naming model"
+            label={t("native-writing_model", "Writing model")}
             harness={general.naming?.harness ?? null}
             model={general.naming?.model ?? null}
             noneLabel={t("native-follow_thread_agent", "Follow thread agent")}
@@ -486,9 +478,42 @@ function ThreadNaming() {
             </Show>
           </div>
         </Show>
+        <Show when={general.naming?.gitInstructions !== undefined}>
+          <GitInstructions disabled={!enabled()} />
+        </Show>
       </Card>
       <Show when={general.namingError}>{(text) => <ErrorStrip>{text()}</ErrorStrip>}</Show>
     </Group>
+  );
+}
+
+/** The person's own rules for commit messages and pull requests, saved on leaving the field. */
+function GitInstructions(props: { disabled: boolean }) {
+  const saved = () => general.naming?.gitInstructions ?? "";
+  // What is typed stays until it is saved, also when saving fails.
+  const [draft, setDraft] = createSignal<string | null>(null);
+  const save = async (text: string) => {
+    if (text.trim() !== saved()) await saveNaming(general.naming?.harness ?? null, general.naming?.model ?? null, text);
+    if (text.trim() === saved() && draft() === text) setDraft(null);
+  };
+  return (
+    <div class="st-row st-instructions">
+      <div class="st-row-text">
+        <div class="st-row-title">{t("native-git_instructions", "Commit and pull request instructions")}</div>
+        <div class="st-desc">{t("native-git_instructions_description", "Followed whenever Zuse writes a commit message or pull request on this computer.")}</div>
+      </div>
+      <textarea
+        class="st-field"
+        rows={3}
+        maxlength={4000}
+        aria-label={t("native-git_instructions", "Commit and pull request instructions")}
+        placeholder={t("native-git_instructions_placeholder", "For example: use Conventional Commits and keep descriptions short.")}
+        value={draft() ?? saved()}
+        disabled={props.disabled}
+        onInput={(e) => setDraft(e.currentTarget.value)}
+        onChange={(e) => void save(e.currentTarget.value)}
+      />
+    </div>
   );
 }
 

@@ -12,6 +12,7 @@ class ZuseApplication : Application() {
         registerInternPanes()
         sh.zuse.core.PairedNetwork.routesDirectory = filesDir.resolve("paired-routes").path
         TailnetController.init(this)
+        progress.start()
     }
 
     val uiParser by lazy { NativeUiParser(this) }
@@ -19,6 +20,9 @@ class ZuseApplication : Application() {
     val account by lazy { Account(vault) }
     val tunnels by lazy { SshTunnels(vault) }
     val network = PhoneNetwork()
+    val progress by lazy { LiveProgress(this) }
+    val homeWidgets by lazy { HomeWidgets(this) }
+    val shares by lazy { sh.zuse.core.ShareInbox(filesDir.resolve("shares")) }
 
     /** Cloud messages on their way: theirs to send for as long as the app lives, whatever is on screen. */
     val outbox by lazy {

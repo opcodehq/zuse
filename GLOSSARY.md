@@ -55,9 +55,16 @@ _Avoid_: Zapper, Zot
 
 **Chat window**: The newest stretch of a conversation that a viewer has loaded. It grows backwards as the reader scrolls up; the computer keeps the whole conversation.
 
+**Edit from here**: Going back to just before a message you sent. The message returns to the message box, and what followed leaves the chat, the agent's memory and, if you choose, the files. It can be undone until something new is sent.
+_Avoid_: Rewind (in the product), revert, checkpoint
+
 **Step summary**: A finished tool call reduced to what names it (its kind, its subject, its line counts). A phone loads these with a chat window and reads a step in full when it is opened.
 
 **Resume hint**: A fingerprint of the chat window a viewer already has, so the computer sends only what is missing.
+
+**Live progress**: What a person's running chats are doing, shown on their phones while Zuse is closed there. A computer reports its chats to the account's server, which adds cloud chats and pushes the result, the **picture**, to each phone.
+
+**Phone widget**: A small layout an agent describes for a phone's Home Screen: text, numbers, gauges, lists and buttons, never code. The computer whose agent saved it keeps it, the chat shows it as a card, and phones copy it.
 
 **Connection owner**: The one module that decides when a phone opens, checks and replaces its connection to a computer. Everything else only reports what happened.
 

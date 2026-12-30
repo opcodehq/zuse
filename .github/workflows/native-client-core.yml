@@ -36,6 +36,10 @@ on:
         description: Also run the full Apple SDK and RPC integration build
         type: boolean
         default: false
+      pictures:
+        description: UI tests to run in the iPhone simulator, keeping their pictures (like ShareTests NativeChatTests)
+        type: string
+        default: ''
       suite_repeats:
         description: How many times the Mac model job runs the whole sender suite
         type: string
@@ -73,6 +77,7 @@ jobs:
         run: |
           swiftc -frontend -parse -target arm64-apple-macosx15.0 apps/ios/App/*.swift
           swiftc -frontend -parse -target arm64-apple-ios18.0 apps/ios/App/*.swift
+          swiftc -frontend -parse -target arm64-apple-ios18.0 apps/ios/ShareExtension/*.swift
 
   android:
     # The cloud API of the staging profile is this machine: the tests answer for it, the sender
@@ -98,23 +103,22 @@ jobs:
           shared-key: fake-messages
       - name: Build fake-messages
         run: cargo build --locked -p zuse-protocol --bin fake-messages
-      # The test runtime (200 MB) is otherwise downloaded from Maven Central on every run, which
+      # The test runtimes (200 MB each) are otherwise downloaded from Maven Central on every run, which
       # answers 429 at times.
       - uses: actions/cache@v4
         with:
           path: ~/.m2/repository/org/robolectric
-          key: robolectric-android-all-15-12650502-i7
+          key: robolectric-android-all-15-12650502-i7-9-4913185-2-i7
       # Asked for here, so that a refusal is a failed download and not twenty failed tests (run
       # 51432406607: "Failed to fetch maven artifact" in every view model test). A 429 can name a
       # wait longer than the job (run 51529060843 sat in it until its 40 minutes were over), so a
       # wait is bounded, and the mirror of the same files is next. Their sums are fixed.
-      - name: The test runtime, unless the cache had it
+      - name: The test runtimes, unless the cache had them
         run: |
-          version=15-robolectric-12650502-i7
-          path="org/robolectric/android-all-instrumented/$version"
-          dir="$HOME/.m2/repository/$path"
-          mkdir -p "$dir"
-          while read -r sum kind; do
+          while read -r sum version kind; do
+            path="org/robolectric/android-all-instrumented/$version"
+            dir="$HOME/.m2/repository/$path"
+            mkdir -p "$dir"
             file="android-all-instrumented-$version.$kind"
             good() { echo "$sum  $dir/$file" | sha1sum --check --status 2>/dev/null; }
             for source in https://repo.maven.apache.org/maven2 \
@@ -126,8 +130,10 @@ jobs:
             done
             good || { echo "::error::$file could not be downloaded"; exit 1; }
           done <<'SUMS'
-          a57b8fbf0b0cb7e1981632ab19657ec11d1baa0e pom
-          4a72756411af462a4ca89b355b0834799dc8258e jar
+          a57b8fbf0b0cb7e1981632ab19657ec11d1baa0e 15-robolectric-12650502-i7 pom
+          4a72756411af462a4ca89b355b0834799dc8258e 15-robolectric-12650502-i7 jar
+          805a68f425f92d0147bebb9555736d4ebe2c6080 9-robolectric-4913185-2-i7 pom
+          62774277200aae1785bba84232aec389dc7a0953 9-robolectric-4913185-2-i7 jar
           SUMS
       - name: Android core, view model and sender suite tests, and the app itself
         working-directory: apps/android
@@ -231,3 +237,39 @@ jobs:
           xcodebuild -project apps/ios/Zuse.xcodeproj -scheme Zuse
           -sdk iphonesimulator -destination 'generic/platform=iOS Simulator'
           -derivedDataPath apps/ios/DerivedData CODE_SIGNING_ALLOWED=NO build
+
+  apple-pictures:
+    # What the iPhone app looks like, for a pull request's description.
+    if: github.event_name == 'workflow_dispatch' && inputs.pictures != ''
+    # On the Intel runners the simulator took 11 minutes to start and the tests gave up on it.
+    runs-on: macos-26
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: native-client-apple
+      - uses: oven-sh/setup-bun@v2
+      - name: Build the encrypted pairing bridge
+        run: python3 apps/ios/scripts/build-pairing-apple.py
+      - name: Start the simulator
+        run: xcrun simctl bootstatus 'iPhone 17 Pro' -b
+      - name: Run the UI tests
+        env:
+          TESTS: ${{ inputs.pictures }}
+        run: |
+          only=()
+          for test in $TESTS; do only+=("-only-testing:ZuseUITests/$test"); done
+          bash apps/ios/scripts/test-simulator.sh 'platform=iOS Simulator,name=iPhone 17 Pro' \
+            "$RUNNER_TEMP/pictures.xcresult" "${only[@]}"
+      - name: Take the pictures out of the result
+        if: always()
+        run: |
+          xcrun xcresulttool export attachments --path "$RUNNER_TEMP/pictures.xcresult" \
+            --output-path "$RUNNER_TEMP/pictures"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: iphone-pictures
+          path: ${{ runner.temp }}/pictures

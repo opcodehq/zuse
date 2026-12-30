@@ -26,7 +26,7 @@ const READ_NAME = /^(Watch|Get|List|Search)[A-Z]/;
 const EXTRA_READS = new Set([
   "CheckHarnessUpdates", "DrawVisual", "EngineInfo", "EngineReady", "LocalImportStatus", "ObservePrWatch", "OpenVisual",
   "PollAgentLogin", "ReadWorkspaceImage", "ResolveGitAvatars", "SimulatorFrames", "SimulatorScreenshot", "SimulatorState",
-  "SyncStatus", "UpdateStatus", "WarmWorkspaceSearch",
+  "SyncStatus", "UpdateStatus", "WarmWorkspaceSearch", "WriteGitText",
 ]);
 export const isRead = (method: string, params: unknown) => retryableRead(method, params) || READ_NAME.test(method) || EXTRA_READS.has(method);
 
@@ -40,6 +40,8 @@ const SHARED_MS = 2_500;
 
 export interface CallOptions {
   timeoutMs?: number;
+  /** Aborting stops the work on the engine and rejects the call. */
+  signal?: AbortSignal;
 }
 
 type Pending =
@@ -128,6 +130,7 @@ export class RpcClient {
   }
 
   call<T = unknown>(method: string, params: unknown = {}, options?: CallOptions): Promise<T> {
+    if (options?.signal?.aborted) return Promise.reject(new RpcError("Stopped."));
     if (this.held && !this.transport) return new Promise<T>((resolve, reject) => this.held!.push(() => this.call<T>(method, params, options).then(resolve, reject)));
     if (this.transport && SHARED_READS.has(method) && isRead(method, params)) return this.share<T>(method, params, options);
     return this.ask<T>(method, params, options);
@@ -172,6 +175,12 @@ export class RpcClient {
         }, timeoutMs);
       }
       this.pending.set(id, entry);
+      options?.signal?.addEventListener("abort", () => {
+        if (!this.pending.has(id)) return;
+        if (entry.timer !== undefined) clearTimeout(entry.timer);
+        this.cancellation(id).cancel();
+        reject(new RpcError("Stopped."));
+      }, { once: true });
     });
   }
 

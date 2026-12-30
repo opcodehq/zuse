@@ -165,9 +165,9 @@ class RpcClient(
         }
     }
 
-    suspend fun call(method: String, payload: JsonObject = obj()): JsonElement =
+    suspend fun call(method: String, payload: JsonObject = obj(), timeoutMillis: Long = 30_000): JsonElement =
         try {
-            withTimeout(30_000) {
+            withTimeout(timeoutMillis) {
                 var result: JsonElement = JsonNull
                 stream(method, payload).collect { result = it }
                 result

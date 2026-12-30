@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_progress">Running chats</string>
+    <string name="widget_progress_about">What your agents are doing, and which need you.</string>
+    <string name="widget_agent">Made by your agents</string>
+    <string name="widget_agent_about">A widget an agent made for you.</string>
+    <!-- Dark in light and dark, like WidgetSheet. -->
+    <color name="widget_background">#0D0D0C</color>
+    <color name="widget_tile">#1C1C1A</color>
+    <color name="widget_text">#FBFBF4</color>
+    <color name="widget_quiet">#9B9B90</color>
+    <color name="widget_accent">#5C8F0A</color>
+</resources>

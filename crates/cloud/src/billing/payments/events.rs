@@ -46,7 +46,13 @@ pub struct Subscription {
     pub card_fingerprint: Option<String>,
     /// Cancelled at the end of the paid period; it keeps working until then.
     pub canceling: bool,
+    /// The plan's first month was charged and the payment didn't go through.
+    pub unpaid_start: bool,
+    /// The payment for its current period was refunded in full.
+    pub refunded: bool,
 }
+/// The first month starts within this many seconds of the first week's end.
+const START_SLACK: u64 = 60;
 pub(super) struct EventConfig {
     secret: Zeroizing<String>,
     offers: HashMap<String, String>,
@@ -313,6 +319,14 @@ impl EventConfig {
             trialing: v["status"] == "trialing",
             card_fingerprint: self.payer_fingerprint(&v["default_payment_method"]),
             canceling: v["cancel_at_period_end"] == true || v["cancel_at"].is_i64(),
+            unpaid_start: match v["status"].as_str() {
+                Some("trialing") => v["pending_update"].is_object(),
+                Some("past_due") => v["trial_end"]
+                    .as_i64()
+                    .is_some_and(|end| end.abs_diff(start / 1000) <= START_SLACK),
+                _ => false,
+            },
+            refunded: false,
         };
         sub.validate()?;
         Ok(sub)
@@ -368,12 +382,60 @@ impl EventConfig {
             trialing: v["status"] == "trialing",
             card_fingerprint: None,
             canceling: v["cancel_at_period_end"] == true,
+            unpaid_start: false,
+            refunded: false,
         };
         sub.validate()?;
         Ok(sub)
     }
 }
+impl EventConfig {
+    /// The plan's price in the subscription's own currency.
+    pub(super) fn stripe_plan_price(&self, v: &Value) -> Result<(i64, String), ApiError> {
+        let currency = text(v, "currency")?;
+        let price = v["items"]["data"]
+            .as_array()
+            .and_then(|items| {
+                items.iter().map(|item| &item["price"]).find(|price| {
+                    price["id"]
+                        .as_str()
+                        .is_some_and(|id| self.offers.contains_key(id))
+                })
+            })
+            .ok_or_else(unavailable)?;
+        let cents = if price["currency"] == currency {
+            &price["unit_amount"]
+        } else {
+            &price["currency_options"][currency]["unit_amount"]
+        };
+        Ok((cents.as_i64().ok_or_else(unavailable)?, currency.into()))
+    }
+}
 impl Subscription {
+    /// The subscription with only the time that was paid for. One that ends
+    /// while its period was unpaid, or whose payment was refunded, ends now,
+    /// not at the period's end, and stays ended then; `known` is the
+    /// entitlement's status, period start and end as stored.
+    pub(super) fn settled(
+        &self,
+        known: Option<(&str, Option<i64>, Option<i64>)>,
+        now: i64,
+    ) -> Self {
+        let mut sub = self.clone();
+        if self.status != "ended" {
+            return sub;
+        }
+        let mut end = match known {
+            Some(("grace", Some(start), _)) if start == self.period_start => now,
+            Some(("ended", Some(start), Some(end))) if start == self.period_start => end,
+            _ => self.paid_through,
+        };
+        if self.refunded {
+            end = end.min(now);
+        }
+        sub.paid_through = end.min(self.paid_through).max(self.period_start + 1);
+        sub
+    }
     /// When the entitlement ends: now for a subscription that has ended, the
     /// end of the paid period for an add-on cancelled at period end (Billing
     /// shows it as canceling until then), else none. Cloud plans keep their
@@ -429,14 +491,18 @@ impl BillingControl {
         let Some(event) = provider.verify_event(headers, body, now)? else {
             return Ok(json!({"ok":true,"ignored":true}));
         };
-        let (event_id, subscription_id) = match event {
+        let (event_id, subscription_id, refunded) = match event {
             PaymentEvent::Prepaid(event) => {
-                return self.process_credit(provider.as_ref(), &event, now).await;
+                let plan = provider.refunded_plan(&event).await?;
+                let Some(plan) = plan else {
+                    return self.process_credit(provider.as_ref(), &event, now).await;
+                };
+                (event.event_id, plan.subscription_id, plan.periods)
             }
             PaymentEvent::Subscription {
                 event_id,
                 subscription_id,
-            } => (event_id, subscription_id),
+            } => (event_id, subscription_id, Vec::new()),
         };
         if event_id.is_empty()
             || event_id.len() > 1024
@@ -454,7 +520,7 @@ impl BillingControl {
                 "billing_event_busy",
             )
             .await?;
-        let sub = match provider.subscription(&subscription_id).await {
+        let mut sub = match provider.subscription(&subscription_id).await {
             Err(e) if e.code == "subscription_unlinked" => {
                 return Ok(json!({"ok":true,"deferred":"subscription-unlinked"}));
             }
@@ -466,6 +532,22 @@ impl BillingControl {
         }
         if !self.accounts.contains(&sub.owner) {
             return Err(ApiError::forbidden("cloud_billing_writes_disabled"));
+        }
+        if sub.canceling && sub.unpaid_start {
+            // Cancelled before the plan was ever paid for: nothing may be
+            // collected later. A delivery that fails here is sent again.
+            provider.drop_unpaid_start(&sub).await?;
+            sub = provider.subscription(&subscription_id).await?;
+        }
+        if refunded.contains(&sub.period_start) {
+            // The money for the time that runs now went back, so that time is
+            // over and nothing renews. An earlier period's refund changes
+            // nothing. A delivery that fails here is sent again.
+            if sub.status != "ended" {
+                provider.end_subscription(&sub.id).await?;
+                sub = provider.subscription(&subscription_id).await?;
+            }
+            sub.refunded = true;
         }
         let mut tx = self.pool.begin().await?;
         crate::access_policy::claim_rust_owner(
@@ -524,7 +606,7 @@ impl BillingControl {
         if consumed.is_none() && deduplicate {
             return Ok(json!({"ok":true,"duplicate":true,"provisioningQueued":false}));
         }
-        let existing=sqlx::query("SELECT entitlement_id,account_id FROM api_entitlements WHERE provider=$1 AND provider_subscription_id=$2 FOR UPDATE").bind(id).bind(&sub.id).fetch_all(&mut **tx).await?;
+        let existing=sqlx::query("SELECT entitlement_id,account_id,status,period_start,paid_through FROM api_entitlements WHERE provider=$1 AND provider_subscription_id=$2 FOR UPDATE").bind(id).bind(&sub.id).fetch_all(&mut **tx).await?;
         if existing.len() > 1
             || existing
                 .first()
@@ -532,6 +614,17 @@ impl BillingControl {
         {
             return Err(ApiError::conflict("billing_subscription_owner_conflict"));
         }
+        let known: Option<(String, Option<i64>, Option<i64>)> = existing
+            .first()
+            .map(|r| {
+                Ok::<_, sqlx::Error>((
+                    r.try_get("status")?,
+                    r.try_get("period_start")?,
+                    r.try_get("paid_through")?,
+                ))
+            })
+            .transpose()?;
+        let sub = &sub.settled(known.as_ref().map(|(s, a, b)| (s.as_str(), *a, *b)), now);
         let entitlement = existing
             .first()
             .map(|r| r.get::<String, _>("entitlement_id"))

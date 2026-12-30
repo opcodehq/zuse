@@ -6027,6 +6027,7 @@ impl ChatSurface {
             | TranscriptEvent::FindClosed
             | TranscriptEvent::SendUiBlockReply { .. }
             | TranscriptEvent::FocusRefusedDraft
+            | TranscriptEvent::EditFromHere(_)
             | TranscriptEvent::RetryMessage(_)
             | TranscriptEvent::DismissMessage(_)
             | TranscriptEvent::DiagnoseMessage(_) => {
@@ -6384,6 +6385,7 @@ impl ChatSurface {
                         },
                         context_usage: None,
                         thread_goal: None,
+                        rewind: None,
                         rejected_sends: Vec::new(),
                     };
                     let prepared = crate::transcript::TranscriptPreparation::default()
@@ -19808,6 +19810,24 @@ impl Shell {
                     .update(cx, |transcript, cx| transcript.fixture_show_jump_button(cx));
             }
         }
+        // `dictation-<state>` is what this computer can dictate with, with the
+        // setup card open above the microphone outside Settings.
+        if let Some(state) = variant.strip_prefix("dictation-") {
+            crate::dictation::sources::fixture(state, cx);
+            if state == "off" {
+                crate::dictation::sources::turn_off(cx);
+            } else {
+                let local = zuse_protocol::dictation::DictationSource::Local;
+                crate::dictation::sources::choose(local, cx);
+            }
+            if route != "settings/voice" {
+                self.fixture_seed_transcript(false, cx);
+                self.chat(cx)
+                    .composer()
+                    .clone()
+                    .update(cx, |composer, cx| composer.fixture_dictation_setup(cx));
+            }
+        }
         // `prcard-flow-<stage>` keeps one turn across routes, so its card
         // moves from stage to stage instead of a new card each time.
         if let Some(stage) = variant.strip_prefix("prcard-flow-") {
@@ -20538,6 +20558,10 @@ impl Shell {
     pub fn fixture_toggle_pull_request_pane_expand(&mut self, cx: &mut Context<Self>) {
         self.toggle_pull_request_pane_expand(cx);
         self.pull_request_pane.tween = None;
+    }
+
+    pub fn fixture_open_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_review_tab(window, cx);
     }
 
     pub fn fixture_pull_request_settings(&mut self, open: bool, cx: &mut Context<Self>) {

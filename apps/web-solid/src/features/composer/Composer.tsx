@@ -24,6 +24,7 @@ import { compactChat, draftKey, hasContent, interrupt, runLive, runWorkspaceComm
 import { ContextRow } from "./Targets";
 import { installTypeToFocus } from "./typeToFocus";
 import { CloudAccess, cloudProject, setupChat, cloudProjectName, cloudSendBlocked, cloudTarget, CloudTray, sendCloud } from "./cloud";
+import { Microphone } from "@/features/dictation/Microphone";
 import { coordinatorOf } from "@/features/interns/state";
 import { ChatMachineSetup } from "@/features/plugins-cloud/cloud/MachineSetupPanel";
 import { activateFirstQueued, TrayPill, TrayRows } from "./Tray";
@@ -349,6 +350,7 @@ function Live() {
                 <Show when={!cloudTarget() && !slim()}>
                   <ContextRing compact={compactOffered() && mode() === "send" ? { blocked: blocked(), run: () => void compactChat() } : undefined} />
                 </Show>
+                <Microphone draftKey={key()} />
                 <SendKey
                   mode={mode()}
                   blocked={cloudTarget() ? cloudSendBlocked() : blocked()}

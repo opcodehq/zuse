@@ -72,6 +72,75 @@ native-start_fresh = 새로 시작
 # Context: application-owned interface text; do not translate paths or product names.
 native-fork_chat = 채팅 분기
 
+# Context: transcript, tooltip of the pencil under a message you sent: the chat goes back to before it, and its text returns to the message box.
+native-edit_from_here = 여기서부터 편집
+
+# Context: dialog title before going back to an earlier message.
+native-rewind_title = 여기서부터 편집할까요?
+
+# Context: same dialog.
+native-rewind_body = 채팅과 에이전트가 이 메시지 바로 전으로 돌아갑니다. 새로 보내기 전까지 실행 취소할 수 있습니다.
+
+# Context: same dialog, when the agent is working.
+native-rewind_stops_work = 에이전트가 아직 작업 중입니다. 작업이 중지됩니다.
+
+# Context: same dialog, heading of a list of files. $count (number).
+native-rewind_files_changed_plural =
+    { $count ->
+        [one] 그 이후 파일 1개가 변경됨
+       *[other] 그 이후 파일 { $count }개가 변경됨
+    }
+
+# Context: same dialog, last line of that list. $count (number): files not named.
+native-rewind_more_files_plural =
+    { $count ->
+        [one] 외 1개
+       *[other] 외 { $count }개
+    }
+
+# Context: same dialog, under the list of files.
+native-rewind_files_note = 파일을 되돌리면 직접 편집한 내용도 취소됩니다. 커밋, 푸시, 이 폴더 밖의 내용은 유지됩니다.
+
+# Context: same dialog, button: go back and leave the files as they are now.
+native-rewind_keep_files = 파일 유지
+
+# Context: same dialog, button: go back and return the files to how they were before the message.
+native-rewind_put_back = 파일 되돌리기
+
+# Context: same dialog, button when files stay as they are.
+native-rewind_go_back = 돌아가기
+
+# Context: same dialog, why files can't be put back.
+native-rewind_files_no_worktree = 파일은 지금 상태로 유지됩니다. Zuse는 워크트리에서만 파일을 되돌릴 수 있습니다.
+
+# Context: same dialog, why files can't be put back.
+native-rewind_files_shared = 다른 채팅이 이 워크트리를 사용 중이라 파일은 지금 상태로 유지됩니다.
+
+# Context: same dialog, why files can't be put back. A Git merge or rebase stopped at conflicts.
+native-rewind_files_conflicts = 병합 또는 리베이스가 끝나지 않아 파일은 지금 상태로 유지됩니다.
+
+# Context: same dialog, why files can't be put back.
+native-rewind_files_no_copy = 파일은 지금 상태로 유지됩니다. 이 메시지 이전의 사본이 없습니다.
+
+# Context: composer tray, next to Undo. $count (number): sent messages removed from the chat.
+native-rewind_went_back_plural =
+    { $count ->
+        [one] 메시지 1개 이전으로 돌아감
+       *[other] 메시지 { $count }개 이전으로 돌아감
+    }
+
+# Context: composer tray, after "Went back 1 message": the files were put back as well.
+native-rewind_files_too = 파일도 되돌렸습니다
+
+# Context: notice after going back or undoing it. $names (string): file paths.
+native-rewind_files_left = 그대로 둔 파일: { $names }
+
+# Context: notice when an agent chat could not go back to an earlier message. $error (string): why.
+native-rewind_failed = 돌아가지 못했습니다: { $error }
+
+# Context: notice when going back could not be undone. $error (string): why.
+native-rewind_undo_failed = 실행 취소하지 못했습니다: { $error }
+
 # Context: application-owned interface text; do not translate paths or product names.
 native-preview_generated_image = 생성된 이미지 미리 보기
 
@@ -289,10 +358,90 @@ native-relay_url = 릴레이 URL
 native-host_credential = 호스트 자격 증명
 
 # Context: application-owned interface text; do not translate paths or product names.
-native-thread_names = 스레드 이름
-
-# Context: application-owned interface text; do not translate paths or product names.
 native-thread_naming = 스레드 이름 지정
+
+# Context: Git panel: button beside a wand; a model writes the commit message, or the pull request's title and description.
+native-git_write = 작성
+
+# Context: Git panel: tooltip of the button that writes a commit message from the staged changes.
+native-git_write_commit = 스테이징된 변경 사항으로 메시지 작성
+
+# Context: Git panel: the same button when nothing is staged.
+native-git_write_stage_first = 메시지를 작성하려면 변경 사항을 스테이징하세요
+
+# Context: Git panel, Create pull request: tooltip of the button that writes both fields.
+native-git_write_pull_request = 제목과 설명 작성
+
+# Context: Git panel: written text took the place of what the person had typed. Followed by an Undo button.
+native-git_write_replaced = 입력한 내용을 바꿨습니다.
+
+# Context: Git panel: the reply could not be used.
+native-git_write_failed = 텍스트를 읽을 수 없습니다. 다시 시도하세요.
+
+# Context: Git panel: no text came in time.
+native-git_write_timed_out = 작성하는 데 너무 오래 걸렸습니다. 다시 시도하세요.
+
+# Context: Git panel, number of changed files. $count (number).
+native-git_changes_plural =
+    { $count ->
+        [one] 변경 사항 1개
+       *[other] 변경 사항 { $count }개
+    }
+
+# Context: Git panel, how many of the changed files are staged. $count (string).
+native-git_staged = { $count }개 스테이징됨
+
+# Context: Git panel, button that commits the staged files. $count (number).
+native-git_commit_files_plural =
+    { $count ->
+        [one] 파일 1개 커밋
+       *[other] 파일 { $count }개 커밋
+    }
+
+# Context: Create pull request, the base branch field while it is empty.
+native-git_default_branch = 기본 브랜치
+
+# Context: Create pull request, the button that opens it.
+native-git_create = 만들기
+
+# Context: Create pull request, link that shows a field for another base repository.
+native-git_other_repository = 다른 저장소…
+
+# Context: Diff tab, title when a branch has no changes. $base (string): branch it is compared with.
+native-diff_nothing_new = { $base }와(과) 비교해 새로운 변경 사항이 없습니다
+
+# Context: Diff tab, title when the branch itself is the base and has no changes. $base (string).
+native-diff_nothing_new_on = { $base }에 새로운 변경 사항이 없습니다
+
+# Context: Diff tab, line under the title when there are no changes.
+native-diff_nothing_new_hint = 수정 사항과 커밋이 여기에 표시됩니다.
+
+# Context: Diff tab, title when the working tree is clean.
+native-diff_all_committed = 모두 커밋되었습니다
+
+# Context: Diff tab, title when the latest turn changed no files.
+native-diff_nothing_this_turn = 이번 턴에는 변경 사항이 없습니다
+
+# Context: Diff tab, button under an empty view.
+native-diff_show_branch = 브랜치 변경 사항 보기
+
+# Context: Settings, General: heading for the short text Zuse writes itself.
+native-writing = 글쓰기
+
+# Context: Settings, General: the model that writes short text.
+native-writing_model = 글쓰기 모델
+
+# Context: Settings, General: under "Writing model".
+native-writing_model_description = 스레드 이름을 정하고 커밋 메시지와 풀 리퀘스트를 작성합니다. 기본적으로 각 스레드의 에이전트가 작은 모델로 처리합니다.
+
+# Context: Settings, General: the person's own instructions for written commit messages and pull requests.
+native-git_instructions = 커밋 및 풀 리퀘스트 지침
+
+# Context: Settings, General: under "Commit and pull request instructions".
+native-git_instructions_description = 이 컴퓨터에서 Zuse가 커밋 메시지나 풀 리퀘스트를 작성할 때 따릅니다.
+
+# Context: Settings, General: example instructions in the empty field.
+native-git_instructions_placeholder = 예: Conventional Commits를 사용하고 설명은 짧게 쓰기.
 
 # Context: application-owned interface text; do not translate paths or product names.
 native-refresh_saved_naming_choice = 저장된 이름 지정 선택 새로 고침
@@ -802,12 +951,6 @@ native-no_saved_permissions_yet_choose_always_allow_on_an_approval_prompt_to_sav
 
 # Context: application-owned interface text; do not translate paths or product names.
 native-only_allow_once_is_available_for_this_request = 이 요청에서는 한 번만 허용을 선택할 수 있습니다.
-
-# Context: application-owned interface text; do not translate paths or product names.
-native-dictate_prompts_using_your_codex_account = Codex 계정으로 프롬프트를 받아씁니다.
-
-# Context: application-owned interface text; do not translate paths or product names.
-native-hold_the_microphone_beside_the_model_to_record_release_to_transcribe_into_your_d_b5fd35ed = 모델 옆 마이크를 길게 눌러 녹음하고 놓으면 초안에 텍스트로 변환됩니다. 음성은 Codex 로그인으로 ChatGPT에 전송되며 API 키나 모델 다운로드는 필요하지 않습니다.
 
 # Context: application-owned interface text; do not translate paths or product names.
 native-large_file_preview_is_truncated_and_read_only = 큰 파일의 미리 보기는 잘려 표시되며 읽기 전용입니다.
@@ -1646,3 +1789,201 @@ native-prompt_link_use = 프롬프트 사용
 
 # Context: Prompt links. Notice. $name (text): the agent or model a prompt link asked for.
 native-prompt_link_unavailable = { $name } 사용 불가, 기본값 사용
+
+# Context: Settings, Voice: page subtitle.
+native-dictation_about = 입력하는 대신 말하세요.
+
+# Context: Settings, Voice: label of the choice of who turns speech into text.
+native-dictation_listener = 텍스트 변환 방식
+
+# Context: A choice under "Transcribe with": the speech recognition built into macOS.
+native-dictation_system = Apple 음성 인식
+
+# Context: Under "Apple speech recognition".
+native-dictation_system_note = 오디오는 이 Mac을 벗어나지 않습니다.
+
+# Context: A choice under "Transcribe with": Zuse’s own speech model.
+native-dictation_local = 이 컴퓨터
+
+# Context: Under "This computer".
+native-dictation_local_note = 빠름, 14개 언어. 오디오는 이 컴퓨터를 벗어나지 않습니다.
+
+# Context: A choice under "Transcribe with": a slower speech model that knows about 100 languages.
+native-dictation_multilingual = 이 컴퓨터, 더 많은 언어
+
+# Context: Under "This computer, more languages".
+native-dictation_multilingual_note = 느림, 약 100개 언어. 오디오는 이 컴퓨터를 벗어나지 않습니다.
+
+# Context: Under the choice "Codex".
+native-dictation_codex_note = Codex 로그인으로 오디오를 OpenAI에 보냅니다.
+
+# Context: Settings, Voice: Codex was chosen but nobody is signed in to it on this computer.
+native-dictation_codex_missing = 사용하려면 에이전트에서 Codex에 로그인하세요.
+
+# Context: Settings, Voice: row about the downloaded speech model.
+native-dictation_model = 음성 모델
+
+# Context: Settings, Voice: how large the downloaded speech model is.
+native-dictation_model_size = 이 컴퓨터에서 { $size } 사용
+
+# Context: Settings, Voice: the speech model has to be downloaded before dictating.
+native-dictation_model_missing = 한 번만 필요합니다. 이후에는 오프라인으로 작동합니다.
+
+# Context: Card above the microphone before the first dictation.
+native-dictation_setup_title = 이 컴퓨터에서 받아쓰기
+
+# Context: Card above the microphone before the first dictation.
+native-dictation_setup_body = 한 번 내려받으면 오프라인으로 작동합니다. 말한 내용은 이 컴퓨터를 벗어나지 않습니다.
+
+# Context: Button that downloads the speech model.
+native-dictation_download = { $size } 다운로드
+
+# Context: Button that lets macOS download its own speech model.
+native-dictation_download_system = 다운로드
+
+# Context: Button that opens the other ways to dictate in Settings.
+native-dictation_other = 다른 옵션
+
+# Context: While the speech model downloads.
+native-dictation_downloading = 음성 모델 다운로드 중
+
+# Context: While macOS downloads its own speech model and gives no size.
+native-dictation_downloading_note = 몇 분 걸릴 수 있습니다.
+
+# Context: How much of the speech model has arrived, such as "120 MB of 335 MB".
+native-dictation_progress = { $received } / { $total }
+
+# Context: The download arrived and its checksum is compared.
+native-dictation_checking = 다운로드 확인 중…
+
+# Context: Heading of the card above the microphone once the speech model is there.
+native-dictation_ready_title = 받아쓰기 준비 완료
+
+# Context: The speech model is ready and the card above the microphone is still open.
+native-dictation_ready = 마이크를 누르고 말하세요.
+
+# Context: The card above the microphone when the person had turned dictation off.
+native-dictation_off = 받아쓰기가 꺼져 있습니다
+
+# Context: Under "Dictation is off".
+native-dictation_off_body = 켜면 입력하는 대신 말할 수 있습니다.
+
+# Context: Button that turns dictation on again.
+native-dictation_turn_on = 켜기
+
+# Context: Heading of the card above the microphone when the speech model could not be downloaded.
+native-dictation_failed_title = 다운로드가 완료되지 않았습니다
+
+# Context: The speech model download failed.
+native-dictation_problem_connection = 연결을 확인하고 다시 시도하세요.
+
+# Context: The speech model download failed.
+native-dictation_problem_disk = 디스크 공간이 부족합니다.
+
+# Context: The speech model download failed its checksum.
+native-dictation_problem_checksum = 파일이 손상되었습니다. 다시 다운로드하세요.
+
+# Context: The speech model download failed.
+native-dictation_problem_other = 음성 모델을 저장할 수 없습니다. 다시 시도하세요.
+
+# Context: Heading of the card above the microphone on a computer that can't run the speech model.
+native-dictation_none_title = Codex로 받아쓰기
+
+# Context: Nothing on this computer can turn speech into text.
+native-dictation_none = 이 컴퓨터에서는 음성 모델을 실행할 수 없습니다. 대신 에이전트에서 Codex에 로그인하세요.
+
+# Context: Heading of the card above the microphone when this computer's Zuse is too old.
+native-dictation_outdated_title = Zuse 업데이트가 필요합니다
+
+# Context: The app is newer than the Zuse running on this computer.
+native-dictation_outdated = 계정 없이 받아쓰려면 이 컴퓨터의 Zuse를 업데이트하세요.
+
+# Context: Settings, Voice: how the microphone in the message box works.
+native-dictation_how = 메시지 입력란의 마이크를 누르고 말하세요. 다시 누르면 텍스트가 추가됩니다. 말하는 동안 누르고 있어도 됩니다.
+
+# Context: Settings, Voice: below the name of the dictation shortcut.
+native-dictation_shortcut = 눌러서 시작하고 멈추거나, 말하는 동안 누르고 있으세요.
+
+# Context: Settings, Voice: title above the person's own list of words.
+native-dictation_words = 내 단어
+
+# Context: Settings, Voice: what the list of words is for.
+native-dictation_words_about = 받아쓰기에서 정확히 적어야 할 이름과 용어입니다. 발음이 같은 단어도 고칩니다.
+
+# Context: Settings, Voice: placeholder for a new word. Tokio is a programming library; keep it.
+native-dictation_word_write = 단어 추가(예: Tokio)
+
+# Context: Settings, Voice: placeholder for what dictation writes instead of the word.
+native-dictation_word_heard = 들리는 말(선택 사항)
+
+# Context: Settings, Voice: label of the button that removes a word from the list.
+native-dictation_word_remove = { $word } 제거
+
+# Context: Stands in for the computer’s name, in the middle of a sentence.
+native-dictation_your_computer = 내 컴퓨터
+
+# Context: Web, Settings, Voice: where dictated audio goes.
+native-dictation_web_note = 오디오는 { $computer }(으)로만 전송됩니다.
+
+# Context: Web, Settings, Voice: under the choice named after the computer.
+native-dictation_web_local_note = 빠름, 14개 언어. 오디오는 { $computer }(으)로만 전송됩니다.
+
+# Context: Web: a slower speech model on the named computer.
+native-dictation_web_multilingual = { $computer }, 더 많은 언어
+
+# Context: Web, Settings, Voice: under the slower model.
+native-dictation_web_multilingual_note = 느림, 약 100개 언어. 오디오는 { $computer }(으)로만 전송됩니다.
+
+# Context: Web, Settings, Voice: under the choice "Codex".
+native-dictation_web_codex_note = { $computer }에서 Codex 로그인으로 오디오를 OpenAI에 보냅니다.
+
+# Context: Web: title of the card above the microphone before the first dictation.
+native-dictation_web_setup_title = { $computer }(으)로 받아쓰기
+
+# Context: Web: card above the microphone before the first dictation.
+native-dictation_web_setup = 한 번 내려받으면 오프라인으로 작동합니다. 오디오는 { $computer }(으)로만 전송됩니다.
+
+# Context: Web: the speech model is ready and the card above the microphone is still open.
+native-dictation_web_ready = 마이크를 선택하고 말하세요.
+
+# Context: Web: the browser app is newer than the Zuse on the computer.
+native-dictation_web_outdated = 여기서 받아쓰려면 { $computer }의 Zuse를 업데이트하세요.
+
+# Context: Web: nothing on the computer can turn speech into text.
+native-dictation_web_none = { $computer }에서는 음성 모델을 실행할 수 없습니다. 그곳에서 Codex에 로그인하면 받아쓰기를 할 수 있습니다.
+
+# Context: Web, Settings, Voice: how large the downloaded speech model is.
+native-dictation_web_model_size = { $computer }에서 { $size } 사용
+
+# Context: Web, Settings, Voice: how the microphone works.
+native-dictation_web_how = 메시지 입력란의 마이크를 선택하고 말하세요. 다시 선택하면 텍스트가 메시지에 추가됩니다.
+
+# Context: The microphone button at rest.
+native-dictation_start = 받아쓰기
+
+# Context: Web: the browser opens the microphone.
+native-dictation_web_opening = 마이크 여는 중…
+
+# Context: The microphone button while listening.
+native-dictation_stop = 중지하고 텍스트 추가
+
+# Context: Web: the microphone button while the computer transcribes.
+native-dictation_web_cancel = 텍스트로 변환 중입니다. 취소하려면 선택하세요.
+
+# Context: Web: the recording had no words.
+native-dictation_web_no_speech = 들린 말이 없습니다.
+
+# Context: Web: the person or browser refused the microphone.
+native-dictation_web_denied = 브라우저에서 이 사이트의 마이크를 허용한 다음 다시 시도하세요.
+
+# Context: Web: the device has no microphone.
+native-dictation_web_no_microphone = 마이크를 찾을 수 없습니다.
+
+# Context: Web: the microphone could not be opened.
+native-dictation_web_microphone_failed = 마이크를 열지 못했습니다. 다시 시도하세요.
+
+# Context: Web: the page was opened over plain HTTP.
+native-dictation_web_insecure = 브라우저는 HTTPS 또는 해당 컴퓨터에서 직접 열었을 때만 마이크를 공유합니다.
+
+# Context: Web: the transcription failed without a reason.
+native-dictation_web_failed = 받아쓰기가 되지 않았습니다. 메시지는 그대로입니다.

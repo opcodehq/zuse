@@ -385,7 +385,14 @@ impl PullRequestLinks {
         let auth = self.auth()?;
         let mut full = vec!["v1", "cloud", "github", "pull-requests"];
         full.extend_from_slice(path);
-        crate::cloud::pull_request_link_request(&auth, verb, &full, body).await
+        crate::cloud::account_request(
+            &auth,
+            verb,
+            &full,
+            body,
+            "Sign in to Zuse Cloud to link pull requests.",
+        )
+        .await
     }
 
     fn remember(&self, owned: OwnedPullRequest) {

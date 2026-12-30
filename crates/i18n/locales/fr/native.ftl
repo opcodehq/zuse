@@ -72,6 +72,75 @@ native-start_fresh = Repartir de zéro
 # Context: application-owned interface text; do not translate paths or product names.
 native-fork_chat = Créer une branche de la discussion
 
+# Context: transcript, tooltip of the pencil under a message you sent: the chat goes back to before it, and its text returns to the message box.
+native-edit_from_here = Modifier à partir d’ici
+
+# Context: dialog title before going back to an earlier message.
+native-rewind_title = Modifier à partir d’ici ?
+
+# Context: same dialog.
+native-rewind_body = La discussion et son agent reviennent juste avant ce message. Vous pouvez annuler tant que vous n’envoyez rien de nouveau.
+
+# Context: same dialog, when the agent is working.
+native-rewind_stops_work = L’agent travaille encore. Il va s’arrêter.
+
+# Context: same dialog, heading of a list of files. $count (number).
+native-rewind_files_changed_plural =
+    { $count ->
+        [one] 1 fichier modifié depuis
+       *[other] { $count } fichiers modifiés depuis
+    }
+
+# Context: same dialog, last line of that list. $count (number): files not named.
+native-rewind_more_files_plural =
+    { $count ->
+        [one] et 1 autre
+       *[other] et { $count } autres
+    }
+
+# Context: same dialog, under the list of files.
+native-rewind_files_note = Les rétablir annule aussi vos propres modifications. Les commits, les pushs et tout ce qui est hors de ce dossier restent.
+
+# Context: same dialog, button: go back and leave the files as they are now.
+native-rewind_keep_files = Garder les fichiers
+
+# Context: same dialog, button: go back and return the files to how they were before the message.
+native-rewind_put_back = Rétablir les fichiers
+
+# Context: same dialog, button when files stay as they are.
+native-rewind_go_back = Revenir en arrière
+
+# Context: same dialog, why files can't be put back.
+native-rewind_files_no_worktree = Vos fichiers restent tels quels. Zuse ne peut les rétablir que dans un worktree.
+
+# Context: same dialog, why files can't be put back.
+native-rewind_files_shared = Vos fichiers restent tels quels, car une autre discussion utilise ce worktree.
+
+# Context: same dialog, why files can't be put back. A Git merge or rebase stopped at conflicts.
+native-rewind_files_conflicts = Vos fichiers restent tels quels, car un merge ou un rebase n’est pas terminé.
+
+# Context: same dialog, why files can't be put back.
+native-rewind_files_no_copy = Vos fichiers restent tels quels. Zuse n’en a pas de copie d’avant ce message.
+
+# Context: composer tray, next to Undo. $count (number): sent messages removed from the chat.
+native-rewind_went_back_plural =
+    { $count ->
+        [one] Retour de 1 message en arrière
+       *[other] Retour de { $count } messages en arrière
+    }
+
+# Context: composer tray, after "Went back 1 message": the files were put back as well.
+native-rewind_files_too = Les fichiers ont aussi été rétablis
+
+# Context: notice after going back or undoing it. $names (string): file paths.
+native-rewind_files_left = Laissés tels quels : { $names }
+
+# Context: notice when an agent chat could not go back to an earlier message. $error (string): why.
+native-rewind_failed = Impossible de revenir en arrière : { $error }
+
+# Context: notice when going back could not be undone. $error (string): why.
+native-rewind_undo_failed = Impossible d’annuler : { $error }
+
 # Context: application-owned interface text; do not translate paths or product names.
 native-preview_generated_image = Aperçu de l’image générée
 
@@ -289,10 +358,90 @@ native-relay_url = URL du relais
 native-host_credential = Identifiant de l’hôte
 
 # Context: application-owned interface text; do not translate paths or product names.
-native-thread_names = Noms des fils
-
-# Context: application-owned interface text; do not translate paths or product names.
 native-thread_naming = Nommage des fils
+
+# Context: Git panel: button beside a wand; a model writes the commit message, or the pull request's title and description.
+native-git_write = Écrire
+
+# Context: Git panel: tooltip of the button that writes a commit message from the staged changes.
+native-git_write_commit = Écrire un message à partir des modifications indexées
+
+# Context: Git panel: the same button when nothing is staged.
+native-git_write_stage_first = Indexez des modifications pour écrire un message
+
+# Context: Git panel, Create pull request: tooltip of the button that writes both fields.
+native-git_write_pull_request = Écrire le titre et la description
+
+# Context: Git panel: written text took the place of what the person had typed. Followed by an Undo button.
+native-git_write_replaced = Votre texte a été remplacé.
+
+# Context: Git panel: the reply could not be used.
+native-git_write_failed = Le texte n’a pas pu être lu. Réessayez.
+
+# Context: Git panel: no text came in time.
+native-git_write_timed_out = L’écriture a pris trop de temps. Réessayez.
+
+# Context: Git panel, number of changed files. $count (number).
+native-git_changes_plural =
+    { $count ->
+        [one] 1 modification
+       *[other] { $count } modifications
+    }
+
+# Context: Git panel, how many of the changed files are staged. $count (string).
+native-git_staged = { $count } dans l’index
+
+# Context: Git panel, button that commits the staged files. $count (number).
+native-git_commit_files_plural =
+    { $count ->
+        [one] Commiter 1 fichier
+       *[other] Commiter { $count } fichiers
+    }
+
+# Context: Create pull request, the base branch field while it is empty.
+native-git_default_branch = Branche par défaut
+
+# Context: Create pull request, the button that opens it.
+native-git_create = Créer
+
+# Context: Create pull request, link that shows a field for another base repository.
+native-git_other_repository = Autre dépôt…
+
+# Context: Diff tab, title when a branch has no changes. $base (string): branch it is compared with.
+native-diff_nothing_new = Rien de nouveau par rapport à { $base }
+
+# Context: Diff tab, title when the branch itself is the base and has no changes. $base (string).
+native-diff_nothing_new_on = Rien de nouveau sur { $base }
+
+# Context: Diff tab, line under the title when there are no changes.
+native-diff_nothing_new_hint = Les modifications et les commits s’affichent ici.
+
+# Context: Diff tab, title when the working tree is clean.
+native-diff_all_committed = Tout est commité
+
+# Context: Diff tab, title when the latest turn changed no files.
+native-diff_nothing_this_turn = Aucune modification pendant ce tour
+
+# Context: Diff tab, button under an empty view.
+native-diff_show_branch = Afficher les modifications de la branche
+
+# Context: Settings, General: heading for the short text Zuse writes itself.
+native-writing = Écriture
+
+# Context: Settings, General: the model that writes short text.
+native-writing_model = Modèle d’écriture
+
+# Context: Settings, General: under "Writing model".
+native-writing_model_description = Nomme les fils et écrit les messages de commit et les pull requests. Par défaut, l’agent de chaque fil s’en charge avec un petit modèle.
+
+# Context: Settings, General: the person's own instructions for written commit messages and pull requests.
+native-git_instructions = Instructions pour les commits et pull requests
+
+# Context: Settings, General: under "Commit and pull request instructions".
+native-git_instructions_description = Suivies chaque fois que Zuse écrit un message de commit ou une pull request sur cet ordinateur.
+
+# Context: Settings, General: example instructions in the empty field.
+native-git_instructions_placeholder = Par exemple : utiliser Conventional Commits et garder des descriptions courtes.
 
 # Context: application-owned interface text; do not translate paths or product names.
 native-refresh_saved_naming_choice = Actualiser le choix de nommage
@@ -802,12 +951,6 @@ native-no_saved_permissions_yet_choose_always_allow_on_an_approval_prompt_to_sav
 
 # Context: application-owned interface text; do not translate paths or product names.
 native-only_allow_once_is_available_for_this_request = Seule l’option Autoriser une fois est disponible pour cette demande.
-
-# Context: application-owned interface text; do not translate paths or product names.
-native-dictate_prompts_using_your_codex_account = Dictez vos instructions avec votre compte Codex.
-
-# Context: application-owned interface text; do not translate paths or product names.
-native-hold_the_microphone_beside_the_model_to_record_release_to_transcribe_into_your_d_b5fd35ed = Maintenez le microphone près du modèle pour enregistrer. Relâchez pour transcrire dans le brouillon. L’audio est envoyé à ChatGPT avec votre connexion Codex, sans clé API ni téléchargement de modèle.
 
 # Context: application-owned interface text; do not translate paths or product names.
 native-large_file_preview_is_truncated_and_read_only = L’aperçu du fichier volumineux est tronqué et en lecture seule.
@@ -1648,3 +1791,201 @@ native-prompt_link_use = Utiliser le prompt
 
 # Context: Prompt links. Notice. $name (text): the agent or model a prompt link asked for.
 native-prompt_link_unavailable = { $name } indisponible, choix par défaut
+
+# Context: Settings, Voice: page subtitle.
+native-dictation_about = Parlez au lieu de taper.
+
+# Context: Settings, Voice: label of the choice of who turns speech into text.
+native-dictation_listener = Transcrire avec
+
+# Context: A choice under "Transcribe with": the speech recognition built into macOS.
+native-dictation_system = Reconnaissance vocale d’Apple
+
+# Context: Under "Apple speech recognition".
+native-dictation_system_note = L’audio reste sur ce Mac.
+
+# Context: A choice under "Transcribe with": Zuse’s own speech model.
+native-dictation_local = Cet ordinateur
+
+# Context: Under "This computer".
+native-dictation_local_note = Rapide, 14 langues. L’audio reste sur cet ordinateur.
+
+# Context: A choice under "Transcribe with": a slower speech model that knows about 100 languages.
+native-dictation_multilingual = Cet ordinateur, plus de langues
+
+# Context: Under "This computer, more languages".
+native-dictation_multilingual_note = Plus lent, environ 100 langues. L’audio reste sur cet ordinateur.
+
+# Context: Under the choice "Codex".
+native-dictation_codex_note = Envoie l’audio à OpenAI avec votre connexion Codex.
+
+# Context: Settings, Voice: Codex was chosen but nobody is signed in to it on this computer.
+native-dictation_codex_missing = Connectez-vous à Codex dans Agents pour l’utiliser.
+
+# Context: Settings, Voice: row about the downloaded speech model.
+native-dictation_model = Modèle vocal
+
+# Context: Settings, Voice: how large the downloaded speech model is.
+native-dictation_model_size = { $size } sur cet ordinateur
+
+# Context: Settings, Voice: the speech model has to be downloaded before dictating.
+native-dictation_model_missing = Nécessaire une seule fois. Fonctionne ensuite hors ligne.
+
+# Context: Card above the microphone before the first dictation.
+native-dictation_setup_title = Dicter sur cet ordinateur
+
+# Context: Card above the microphone before the first dictation.
+native-dictation_setup_body = Fonctionne hors ligne après un téléchargement. Ce que vous dites reste sur cet ordinateur.
+
+# Context: Button that downloads the speech model.
+native-dictation_download = Télécharger { $size }
+
+# Context: Button that lets macOS download its own speech model.
+native-dictation_download_system = Télécharger
+
+# Context: Button that opens the other ways to dictate in Settings.
+native-dictation_other = Autres options
+
+# Context: While the speech model downloads.
+native-dictation_downloading = Téléchargement du modèle vocal
+
+# Context: While macOS downloads its own speech model and gives no size.
+native-dictation_downloading_note = Cela peut prendre quelques minutes.
+
+# Context: How much of the speech model has arrived, such as "120 MB of 335 MB".
+native-dictation_progress = { $received } sur { $total }
+
+# Context: The download arrived and its checksum is compared.
+native-dictation_checking = Vérification du téléchargement…
+
+# Context: Heading of the card above the microphone once the speech model is there.
+native-dictation_ready_title = Prêt pour la dictée
+
+# Context: The speech model is ready and the card above the microphone is still open.
+native-dictation_ready = Appuyez sur le micro et parlez.
+
+# Context: The card above the microphone when the person had turned dictation off.
+native-dictation_off = La dictée est désactivée
+
+# Context: Under "Dictation is off".
+native-dictation_off_body = Activez-la pour parler au lieu de taper.
+
+# Context: Button that turns dictation on again.
+native-dictation_turn_on = Activer
+
+# Context: Heading of the card above the microphone when the speech model could not be downloaded.
+native-dictation_failed_title = Le téléchargement n’a pas abouti
+
+# Context: The speech model download failed.
+native-dictation_problem_connection = Vérifiez votre connexion et réessayez.
+
+# Context: The speech model download failed.
+native-dictation_problem_disk = Il n’y a pas assez d’espace sur ce disque.
+
+# Context: The speech model download failed its checksum.
+native-dictation_problem_checksum = Le fichier est arrivé endommagé. Téléchargez-le à nouveau.
+
+# Context: The speech model download failed.
+native-dictation_problem_other = Impossible d’enregistrer le modèle vocal. Réessayez.
+
+# Context: Heading of the card above the microphone on a computer that can't run the speech model.
+native-dictation_none_title = Dictez avec Codex
+
+# Context: Nothing on this computer can turn speech into text.
+native-dictation_none = Cet ordinateur ne peut pas exécuter le modèle vocal. Connectez-vous plutôt à Codex dans Agents.
+
+# Context: Heading of the card above the microphone when this computer's Zuse is too old.
+native-dictation_outdated_title = Zuse a besoin d’une mise à jour
+
+# Context: The app is newer than the Zuse running on this computer.
+native-dictation_outdated = Mettez à jour Zuse sur cet ordinateur pour dicter sans compte.
+
+# Context: Settings, Voice: how the microphone in the message box works.
+native-dictation_how = Appuyez sur le micro dans la zone de message et parlez. Appuyez à nouveau pour ajouter le texte, ou maintenez-le pendant que vous parlez.
+
+# Context: Settings, Voice: below the name of the dictation shortcut.
+native-dictation_shortcut = Appuyez pour commencer et arrêter, ou maintenez pendant que vous parlez.
+
+# Context: Settings, Voice: title above the person's own list of words.
+native-dictation_words = Vos mots
+
+# Context: Settings, Voice: what the list of words is for.
+native-dictation_words_about = Les noms et termes que la dictée doit bien écrire. Les mots qui se prononcent pareil sont aussi corrigés.
+
+# Context: Settings, Voice: placeholder for a new word. Tokio is a programming library; keep it.
+native-dictation_word_write = Ajouter un mot, par exemple Tokio
+
+# Context: Settings, Voice: placeholder for what dictation writes instead of the word.
+native-dictation_word_heard = Entendu comme (facultatif)
+
+# Context: Settings, Voice: label of the button that removes a word from the list.
+native-dictation_word_remove = Supprimer { $word }
+
+# Context: Stands in for the computer’s name, in the middle of a sentence.
+native-dictation_your_computer = votre ordinateur
+
+# Context: Web, Settings, Voice: where dictated audio goes.
+native-dictation_web_note = L’audio va uniquement à { $computer }.
+
+# Context: Web, Settings, Voice: under the choice named after the computer.
+native-dictation_web_local_note = Rapide, 14 langues. L’audio va uniquement à { $computer }.
+
+# Context: Web: a slower speech model on the named computer.
+native-dictation_web_multilingual = { $computer }, plus de langues
+
+# Context: Web, Settings, Voice: under the slower model.
+native-dictation_web_multilingual_note = Plus lent, environ 100 langues. L’audio va uniquement à { $computer }.
+
+# Context: Web, Settings, Voice: under the choice "Codex".
+native-dictation_web_codex_note = { $computer } envoie l’audio à OpenAI avec sa connexion Codex.
+
+# Context: Web: title of the card above the microphone before the first dictation.
+native-dictation_web_setup_title = Dicter avec { $computer }
+
+# Context: Web: card above the microphone before the first dictation.
+native-dictation_web_setup = Fonctionne hors ligne après un téléchargement. L’audio va uniquement à { $computer }.
+
+# Context: Web: the speech model is ready and the card above the microphone is still open.
+native-dictation_web_ready = Sélectionnez le micro et parlez.
+
+# Context: Web: the browser app is newer than the Zuse on the computer.
+native-dictation_web_outdated = Mettez à jour Zuse sur { $computer } pour dicter ici.
+
+# Context: Web: nothing on the computer can turn speech into text.
+native-dictation_web_none = { $computer } ne peut pas exécuter le modèle vocal. Vous pourrez dicter avec Codex dès qu’il y sera connecté.
+
+# Context: Web, Settings, Voice: how large the downloaded speech model is.
+native-dictation_web_model_size = { $size } sur { $computer }
+
+# Context: Web, Settings, Voice: how the microphone works.
+native-dictation_web_how = Sélectionnez le micro dans la zone de message et parlez. Sélectionnez-le à nouveau pour ajouter le texte à votre message.
+
+# Context: The microphone button at rest.
+native-dictation_start = Dicter
+
+# Context: Web: the browser opens the microphone.
+native-dictation_web_opening = Ouverture du micro…
+
+# Context: The microphone button while listening.
+native-dictation_stop = Arrêter et ajouter le texte
+
+# Context: Web: the microphone button while the computer transcribes.
+native-dictation_web_cancel = Transcription en cours. Sélectionnez pour annuler.
+
+# Context: Web: the recording had no words.
+native-dictation_web_no_speech = Aucune parole entendue.
+
+# Context: Web: the person or browser refused the microphone.
+native-dictation_web_denied = Autorisez le micro pour ce site dans votre navigateur, puis réessayez.
+
+# Context: Web: the device has no microphone.
+native-dictation_web_no_microphone = Aucun micro trouvé.
+
+# Context: Web: the microphone could not be opened.
+native-dictation_web_microphone_failed = Le micro ne s’est pas ouvert. Réessayez.
+
+# Context: Web: the page was opened over plain HTTP.
+native-dictation_web_insecure = Votre navigateur ne partage le micro qu’en HTTPS ou sur l’ordinateur lui-même.
+
+# Context: Web: the transcription failed without a reason.
+native-dictation_web_failed = La dictée n’a pas fonctionné. Votre message est inchangé.

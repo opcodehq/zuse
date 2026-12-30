@@ -15,6 +15,7 @@ members = [
     "crates/cloud",
     "crates/icons",
     "crates/voice",
+    "crates/speech",
     "crates/voice-media",
     "crates/voice-session",
     "crates/orb",
@@ -90,6 +91,7 @@ zuse-tailnet = { path = "crates/tailnet" }
 zuse-tray = { path = "crates/tray" }
 zuse-harness = { path = "crates/harness" }
 zuse-model-accounts = { path = "crates/model-accounts" }
+zuse-speech = { path = "crates/speech" }
 zuse-voice-session = { path = "crates/voice-session" }
 zuse-orb = { path = "crates/orb" }
 zuse-veil = { path = "crates/veil" }

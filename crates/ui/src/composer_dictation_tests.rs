@@ -80,6 +80,53 @@ fn dictation_failure_cancels_send_and_retry_preserves_draft(cx: &mut TestAppCont
     }
 }
 
+/// Tapped it listens until the next press; held, until the release.
+#[gpui::test]
+fn dictation_goes_on_after_a_tap_and_ends_with_a_hold(cx: &mut TestAppContext) {
+    let state = cx.new(|_| AppState::new());
+    let composer = cx.new(|cx| Composer::new(state, cx));
+    composer.update(cx, |composer, cx| {
+        for source in [HoldSource::Pointer, HoldSource::Button, HoldSource::Key] {
+            let mut begin = |composer: &mut Composer, held: Duration| {
+                let fake = composer.input.update(cx, |input, cx| {
+                    let fake = start(input, cx);
+                    deliver(input, &fake, [Event::Listening], cx);
+                    fake
+                });
+                composer.dictation_hold = Some(DictationHold {
+                    source,
+                    started: Instant::now().checked_sub(held),
+                });
+                composer.release_dictation(source, cx);
+                fake
+            };
+            let tapped = begin(composer, Duration::ZERO);
+            assert_eq!(tapped.borrow().finishes, 0);
+            let held = begin(composer, DICTATION_TAP);
+            assert_eq!(held.borrow().finishes, 1);
+
+            let tapped = begin(composer, Duration::ZERO);
+            composer.press_dictation(source, cx);
+            assert_eq!(tapped.borrow().finishes, 0);
+            composer.release_dictation(source, cx);
+            assert_eq!(tapped.borrow().finishes, 1);
+        }
+    });
+}
+
+#[gpui::test]
+fn dictated_words_stay_apart_from_the_draft(cx: &mut TestAppContext) {
+    let input = cx.new(|cx| ComposerInput::new("Draft", cx));
+    input.update(cx, |input, cx| {
+        input.set_text("Fix it.Thanks", cx);
+        input.dictation.begin("Fix it.Thanks", 7..7);
+        for text in ["Then", "Then test it."] {
+            input.dictation.replace(&mut input.content, text);
+        }
+        assert_eq!(input.content, "Fix it. Then test it. Thanks");
+    });
+}
+
 #[gpui::test]
 fn dictation_releasing_input_releases_microphone(cx: &mut TestAppContext) {
     let input = cx.new(|cx| ComposerInput::new("Draft", cx));

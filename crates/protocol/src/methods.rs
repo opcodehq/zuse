@@ -353,6 +353,14 @@ pub const CANCEL_HARNESS_UPDATE: &str = "CancelHarnessUpdate";
 pub const DISMISS_HARNESS_UPDATE: &str = "DismissHarnessUpdate";
 pub const SET_HARNESS_UPDATE_POLICY: &str = "SetHarnessUpdatePolicy";
 
+/// Speech to text for the message box. Streams what this computer can listen
+/// with, then every change to it. See [`crate::dictation`].
+pub const WATCH_DICTATION: &str = "WatchDictation";
+pub const CHANGE_DICTATION_MODEL: &str = "ChangeDictationModel";
+pub const CHANGE_DICTATION_WORDS: &str = "ChangeDictationWords";
+pub const WARM_DICTATION: &str = "WarmDictation";
+pub const DICTATE: &str = "Dictate";
+
 /// Engine-owned Zuse account and managed Executor gateway.
 pub const LIST_ACCOUNT_ROUTES: &str = "ListAccountRoutes";
 pub const REMEMBER_ACCOUNT_ROUTE: &str = "RememberAccountRoute";
@@ -513,6 +521,9 @@ pub const GET_GIT_WORKSPACE: &str = "GetGitWorkspace";
 pub const WATCH_GIT_WORKSPACE: &str = "WatchGitWorkspace";
 pub const WATCH_CHANGE_REQUEST: &str = "WatchChangeRequest";
 pub const GIT_WORKSPACE_ACTION: &str = "GitWorkspaceAction";
+/// Write a commit message or pull request text (`git_text::WriteGitText` →
+/// `git_text::GitText`). Changes nothing; cancelling the call stops the model.
+pub const WRITE_GIT_TEXT: &str = "WriteGitText";
 
 /// Account-scoped cloud administration; handled by the host authority.
 pub const CLOUD_WORKSPACE_TEAM: &str = "CloudWorkspaceTeam";
@@ -614,6 +625,15 @@ pub const CLAIM_PULL_REQUEST: &str = "ClaimPullRequest";
 pub const RELEASE_PULL_REQUEST: &str = "ReleasePullRequest";
 /// Change which pull request events wake an owning chat (`{chatId, url, policy}`).
 pub const SET_PULL_REQUEST_POLICY: &str = "SetPullRequestPolicy";
+/// A phone asks this computer to report its chats' progress for the lock
+/// screen, or to stop (`phone_progress::FollowPhone`).
+pub const FOLLOW_PHONE_PROGRESS: &str = "FollowPhoneProgress";
+/// Widgets agents made on this computer for a phone's Home Screen
+/// (`phone_widgets`). An agent saves one from its running turn; phones read
+/// and delete them.
+pub const SAVE_PHONE_WIDGET: &str = "SavePhoneWidget";
+pub const DELETE_PHONE_WIDGET: &str = "DeletePhoneWidget";
+pub const LIST_PHONE_WIDGETS: &str = "ListPhoneWidgets";
 /// A pull request's stack and whether it needs restacking (`PullRequestRequest`).
 pub const GET_PULL_REQUEST_STACK: &str = "GetPullRequestStack";
 /// Open a pull request on top of another, with its own branch, worktree and chat.

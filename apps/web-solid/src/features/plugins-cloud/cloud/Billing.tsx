@@ -25,7 +25,7 @@ import {
   SETUP_CALL_URL,
   tierOf,
   trialCopy,
-  trialLine,
+  trialLine, trialNote,
   unlimitedCard,
   unlimitedState,
   usageHint,
@@ -82,9 +82,11 @@ function PlanAction(props: { offer: string; primary?: boolean; disabled?: boolea
     </Action>
   );
 }
-const StartCloud = (props: { primary?: boolean }) => (
-  <PlanAction offer={CLOUD_OFFER} primary={props.primary ?? true}>
-    Start Cloud now
+const cloudPrice = () => dollars(catalog().plans.find((offer) => offer.planId === "cloud")?.priceMicros ?? 20_000_000);
+/** Pays for Cloud before the first week ends. It opens a page that asks first. */
+const PayNow = (props: { primary?: boolean }) => (
+  <PlanAction offer={CLOUD_OFFER} primary={props.primary}>
+    Pay {cloudPrice()} now
   </PlanAction>
 );
 const UpgradeMax = (props: { primary?: boolean }) => (
@@ -221,7 +223,7 @@ function Plans() {
   const current = (offer: PlanOffer) => tier() === offer.planId && !trialing();
   const action = (offer: PlanOffer) => {
     if (current(offer)) return null;
-    if (trialing() && offer.planId === "cloud") return <StartCloud />;
+    if (trialing() && offer.planId === "cloud") return <PayNow />;
     const verb = !subscribed() ? "Choose" : offer.priceMicros > (plan()?.priceMicros ?? 0) ? "Upgrade to" : "Switch to";
     return (
       <PlanAction offer={offer.offerId} primary={!subscribed() && !showTrial() && offer.planId === "cloud"} disabled={!offer.available}>
@@ -347,7 +349,7 @@ function PlanOverview(props: { summary: BillingSummary; plan: PlanUsage }) {
   const tone = () => (paused() ? "var(--danger)" : fraction() >= 0.9 ? "var(--warning)" : "var(--accent)");
   const holdAction = (action: HoldAction) =>
     action === "start-cloud" ? (
-      <StartCloud />
+      <PayNow primary />
     ) : action === "upgrade-cloud-max" ? (
       <UpgradeMax />
     ) : (
@@ -380,16 +382,14 @@ function PlanOverview(props: { summary: BillingSummary; plan: PlanUsage }) {
             <span class="pc-plan-hero-title">{planTitle(p())}</span>
             <span class="pc-row-description">{allowanceLine(p())}</span>
           </div>
-          <Show when={p().trial} fallback={<span class="pc-chip pc-plan-renew">{renewLine(p())}</span>}>
-            <Show when={!hold()}>
-              <StartCloud />
-            </Show>
+          <Show when={!p().trial}>
+            <span class="pc-chip pc-plan-renew">{renewLine(p())}</span>
           </Show>
         </div>
         <Show when={p().trial}>
           <div class="pc-plan-trial">
             <span class="pc-row-title">{trialLine(p())}</span>
-            <span class="pc-row-description">Then Cloud at {dollars(catalog().plans.find((o) => o.planId === "cloud")?.priceMicros ?? 20_000_000)}/month. No pay as you go during the trial.</span>
+            <span class="pc-row-description">{trialNote(p(), cloudPrice())}</span>
           </div>
         </Show>
         <div class="pc-plan-meter">

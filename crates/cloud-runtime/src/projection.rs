@@ -174,6 +174,7 @@ impl Publisher {
                     },
                     context_usage: doc.context_usage(),
                     thread_goal: doc.thread_goal(),
+                    rewind: None,
                     replay_baseline: None,
                     rejected_sends: Vec::new(),
                 },

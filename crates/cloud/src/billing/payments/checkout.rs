@@ -4,14 +4,6 @@ use crate::tickets::TicketSigner;
 use serde::{Deserialize, Serialize};
 use sqlx::{PgPool, Row};
 use zuse_protocol::cloud_billing::plans;
-/// Result of a checkout request.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum CheckoutOutcome {
-    /// Open this URL: a checkout, or the billing portal to change plans.
-    Url(String),
-    /// The trial ended now and the plan started; nothing to open.
-    TrialConverted,
-}
 pub(super) struct CheckoutSettings {
     pub(super) signer: TicketSigner,
 }
@@ -259,7 +251,7 @@ async fn current_plans(
     owner: &str,
     offers: &[&str],
 ) -> Result<Vec<sqlx::postgres::PgRow>, ApiError> {
-    Ok(sqlx::query("SELECT entitlement_id,provider,provider_subscription_id,status,paid_through,offer_id,xmin::text AS version FROM api_entitlements WHERE account_id=$1 AND offer_id=ANY($2) AND status<>'ended' ORDER BY entitlement_id FOR UPDATE").bind(owner).bind(offers).fetch_all(&mut **tx).await?)
+    Ok(sqlx::query("SELECT entitlement_id,provider,provider_subscription_id,status,period_start,paid_through,offer_id,xmin::text AS version FROM api_entitlements WHERE account_id=$1 AND offer_id=ANY($2) AND status<>'ended' ORDER BY entitlement_id FOR UPDATE").bind(owner).bind(offers).fetch_all(&mut **tx).await?)
 }
 fn same_plans(
     before: &[sqlx::postgres::PgRow],
@@ -285,13 +277,16 @@ async fn link_customer(pool: &PgPool, owner: &str, id: &str) -> Result<(), ApiEr
     Ok(())
 }
 impl BillingControl {
+    /// The page to open: a checkout, the page that confirms starting the plan
+    /// during the first week, or the billing portal to change plans. Asking
+    /// for it never charges anyone.
     async fn checkout(
         &self,
         owner: &str,
         offer: &str,
         now: i64,
         key: Option<&str>,
-    ) -> Result<CheckoutOutcome, ApiError> {
+    ) -> Result<String, ApiError> {
         let cloud = plans::CLOUD_OFFERS.contains(&offer) || offer == plans::CLOUD_TRIAL_OFFER;
         let boundless = plans::BOUNDLESS_OFFERS.contains(&offer);
         if !cloud && !boundless && offer != "persistent-standard-v1" {
@@ -301,7 +296,7 @@ impl BillingControl {
             return Err(ApiError::forbidden("workspace_scope_not_supported"));
         }
         if let Some(url) = self.native_checkout(owner, offer, now, key).await? {
-            return Ok(CheckoutOutcome::Url(url));
+            return Ok(url);
         }
         self.require_workspace_capability(owner, "checkout", now)
             .await?;
@@ -371,7 +366,7 @@ impl BillingControl {
             if sub.owner != owner || sub.id != id || Some(&sub.offer) != current.as_ref() {
                 return Err(ApiError::unavailable("billing_subscription_mismatch"));
             }
-            fetched.push(Some((original_provider, id, sub)));
+            fetched.push(Some((original_provider, sub)));
         }
         let mut subscribed = None;
         let mut apply = None;
@@ -387,7 +382,7 @@ impl BillingControl {
             apply = Some(tx);
         }
         for (row, remote) in read.iter().zip(fetched) {
-            let (status, through, current) = if let Some((original_provider, id, sub)) = remote {
+            let (status, through, current) = if let Some((original_provider, sub)) = remote {
                 let tx = apply.as_mut().ok_or_else(unavailable)?;
                 if original_provider == "stripe" {
                     let customer: Option<String> = sqlx::query_scalar(
@@ -402,17 +397,23 @@ impl BillingControl {
                     }
                 }
                 let entitlement: String = row.try_get("entitlement_id")?;
+                // A month that was refunded or never paid for stays over.
+                let known: String = row.try_get("status")?;
+                let sub = sub.settled(
+                    Some((
+                        known.as_str(),
+                        row.try_get("period_start")?,
+                        row.try_get("paid_through")?,
+                    )),
+                    now,
+                );
                 let kind = if boundless {
                     plans::BOUNDLESS_ADDON_KIND
                 } else {
                     "cloud-workspace"
                 };
                 sqlx::query("UPDATE api_entitlements SET status=$2,period_start=$3,paid_through=$4,ended_at=CASE WHEN $2='ended' AND $4<=$5 THEN COALESCE(ended_at,$5) ELSE $6 END,updated_at=$5 WHERE entitlement_id=$1").bind(entitlement).bind(&sub.status).bind(sub.period_start).bind(sub.paid_through).bind(now).bind(sub.ended_at(kind, now).filter(|end| *end > now)).execute(&mut **tx).await?;
-                let current = (
-                    sub.offer.clone(),
-                    sub.trialing,
-                    Some((original_provider, id)),
-                );
+                let current = (sub.offer.clone(), sub.trialing && !sub.canceling);
                 (sub.status, Some(sub.paid_through), current)
             } else {
                 (
@@ -422,7 +423,6 @@ impl BillingControl {
                         row.try_get::<Option<String>, _>("offer_id")?
                             .unwrap_or_default(),
                         false,
-                        None,
                     ),
                 )
             };
@@ -435,25 +435,24 @@ impl BillingControl {
         if let Some(tx) = apply {
             tx.commit().await?;
         }
-        if let Some((current, trialing, remote)) = subscribed {
+        if let Some((current, week_running)) = subscribed {
             if offer == plans::CLOUD_TRIAL_OFFER {
                 return Err(ApiError::conflict("cloud_trial_unavailable"));
             }
-            if trialing && offer == plans::CLOUD_OFFER && current == plans::CLOUD_OFFER {
-                // "Start Cloud now": end the trial; the plan starts and is charged now.
-                let (provider_id, id) =
-                    remote.ok_or_else(|| ApiError::conflict("machine_subscription_exists"))?;
-                providers
-                    .providers
-                    .get(&provider_id)
-                    .ok_or_else(unavailable)?
-                    .end_trial(&id)
-                    .await?;
-                return Ok(CheckoutOutcome::TrialConverted);
+            if week_running && offer == plans::CLOUD_OFFER && current == plans::CLOUD_OFFER {
+                // Every app opens this page, so none can charge by itself.
+                let mut page = Url::parse(&format!(
+                    "{}/v1/billing/start-plan",
+                    settings.signer.issuer()
+                ))
+                .map_err(|_| unavailable())?;
+                page.query_pairs_mut()
+                    .append_pair("t", &settings.signer.plan_start(owner, now)?);
+                return Ok(page.into());
             }
             if current != offer {
                 // Changing plans happens in the billing portal.
-                return self.portal(owner).await.map(CheckoutOutcome::Url);
+                return self.portal(owner).await;
             }
             return Err(ApiError::conflict("machine_subscription_exists"));
         }
@@ -477,10 +476,27 @@ impl BillingControl {
             .checkout(owner, customer.as_deref(), offer, &success)
             .await?;
         secure_url(&url)?;
-        Ok(CheckoutOutcome::Url(url))
+        Ok(url)
+    }
+}
+impl BillingControl {
+    fn receipt_claims(&self, ticket: &str, now: i64) -> Option<Value> {
+        let native = self.native.as_ref().and_then(|n| n.signer.as_ref());
+        let signer = match native {
+            Some(signer) => signer,
+            None => &self.payments.as_ref()?.checkout.as_ref()?.signer,
+        };
+        signer.verify_checkout(ticket, now).ok()
     }
 }
 impl Store {
+    /// Whether the checkout a receipt ticket belongs to was for the $1 week.
+    pub fn checkout_was_first_week(&self, ticket: &str, now: i64) -> bool {
+        self.billing
+            .as_ref()
+            .and_then(|billing| billing.receipt_claims(ticket, now))
+            .is_some_and(|claims| claims["offerId"] == plans::CLOUD_TRIAL_OFFER)
+    }
     pub async fn billing_checkout(
         &self,
         owner: &str,
@@ -497,23 +513,6 @@ impl Store {
         now: i64,
         key: Option<&str>,
     ) -> Result<String, ApiError> {
-        match self
-            .billing_checkout_outcome(owner, offer, now, key)
-            .await?
-        {
-            CheckoutOutcome::Url(url) => Ok(url),
-            CheckoutOutcome::TrialConverted => {
-                Err(ApiError::conflict("machine_subscription_exists"))
-            }
-        }
-    }
-    pub async fn billing_checkout_outcome(
-        &self,
-        owner: &str,
-        offer: &str,
-        now: i64,
-        key: Option<&str>,
-    ) -> Result<CheckoutOutcome, ApiError> {
         self.billing
             .as_ref()
             .ok_or_else(|| ApiError::unavailable("cloud_billing_writes_disabled"))?
@@ -623,19 +622,7 @@ impl Store {
         now: i64,
     ) -> Option<CheckoutSummary> {
         let billing = self.billing.as_ref()?;
-        let signer = billing
-            .native
-            .as_ref()
-            .and_then(|n| n.signer.as_ref())
-            .or_else(|| {
-                billing
-                    .payments
-                    .as_ref()?
-                    .checkout
-                    .as_ref()
-                    .map(|s| &s.signer)
-            })?;
-        let claims = signer.verify_checkout(ticket?, now).ok()?;
+        let claims = billing.receipt_claims(ticket?, now)?;
         let owner = claims["sub"].as_str()?;
         let id = checkout?.trim();
         if id.is_empty() || id.len() > 1024 || id.contains('{') {
@@ -763,6 +750,8 @@ mod unlimited_tests {
             trialing: false,
             card_fingerprint: None,
             canceling,
+            unpaid_start: false,
+            refunded: false,
         };
         let addon = plans::BOUNDLESS_ADDON_KIND;
         assert_eq!(sub("active", true).ended_at(addon, NOW), Some(2_000));

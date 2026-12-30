@@ -113,6 +113,22 @@ class SingleHostTests(unittest.TestCase):
         production,_=deploy.compose(self.root,"production")
         self.assertNotIn(str(deploy.HERE/"github-api.yaml"),production)
 
+    def test_phone_push_keys_are_complete_and_mounted_for_the_api_only(self):
+        push = str(deploy.HERE / "phone-push.yaml")
+        self.assertNotIn(push, deploy.compose(self.root, "staging")[0])
+        api = self.root / "staging" / "api.env"
+        api.write_text("ZUSE_APNS_KEY_FILE=/run/zuse/phone-push/apple.p8\nZUSE_APNS_KEY_ID=KEY\n")
+        with self.assertRaisesRegex(ValueError, "ZUSE_APNS_TEAM_ID"):
+            deploy.compose(self.root, "staging")
+        api.write_text(api.read_text() + "ZUSE_APNS_TEAM_ID=TEAM\n")
+        with self.assertRaisesRegex(ValueError, "mode0400"):
+            deploy.compose(self.root, "staging")
+        directory = self.root / "staging" / "phone-push"; directory.mkdir()
+        (directory / "apple.p8").write_text("fixture")
+        with patch.object(deploy, "api_secret_is_readable", return_value=True):
+            self.assertIn(push, deploy.compose(self.root, "staging")[0])
+        self.assertNotIn(push, deploy.compose(self.root, "production")[0])
+
     def test_shell_cannot_redirect_environment_and_shared_database_is_rejected(self):
         with patch.dict(os.environ, {"ZUSE_ENV": "production", "APP_MEMORY": "99g",
                                      "COMPOSE_PROFILES": "billing", "COMPOSE_FILE": "/unexpected.yaml"}):

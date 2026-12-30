@@ -72,6 +72,75 @@ native-start_fresh = 重新開始
 # Context: application-owned interface text; do not translate paths or product names.
 native-fork_chat = 分叉聊天
 
+# Context: transcript, tooltip of the pencil under a message you sent: the chat goes back to before it, and its text returns to the message box.
+native-edit_from_here = 從這裡編輯
+
+# Context: dialog title before going back to an earlier message.
+native-rewind_title = 從這裡編輯？
+
+# Context: same dialog.
+native-rewind_body = 聊天和代理程式會回到這則訊息之前。在傳送新內容之前，你可以復原。
+
+# Context: same dialog, when the agent is working.
+native-rewind_stops_work = 代理程式仍在工作，它會停止。
+
+# Context: same dialog, heading of a list of files. $count (number).
+native-rewind_files_changed_plural =
+    { $count ->
+        [one] 此後有 1 個檔案變更
+       *[other] 此後有 { $count } 個檔案變更
+    }
+
+# Context: same dialog, last line of that list. $count (number): files not named.
+native-rewind_more_files_plural =
+    { $count ->
+        [one] 還有 1 個
+       *[other] 還有 { $count } 個
+    }
+
+# Context: same dialog, under the list of files.
+native-rewind_files_note = 還原檔案也會撤銷你自己的編輯。提交、推送以及此資料夾之外的內容會保留。
+
+# Context: same dialog, button: go back and leave the files as they are now.
+native-rewind_keep_files = 保留檔案
+
+# Context: same dialog, button: go back and return the files to how they were before the message.
+native-rewind_put_back = 還原檔案
+
+# Context: same dialog, button when files stay as they are.
+native-rewind_go_back = 返回
+
+# Context: same dialog, why files can't be put back.
+native-rewind_files_no_worktree = 你的檔案保持現狀。Zuse 只能在工作樹中還原檔案。
+
+# Context: same dialog, why files can't be put back.
+native-rewind_files_shared = 另一個聊天正在使用此工作樹，因此你的檔案保持現狀。
+
+# Context: same dialog, why files can't be put back. A Git merge or rebase stopped at conflicts.
+native-rewind_files_conflicts = 合併或重定基底尚未完成，因此你的檔案保持現狀。
+
+# Context: same dialog, why files can't be put back.
+native-rewind_files_no_copy = 你的檔案保持現狀。Zuse 沒有這則訊息之前的檔案副本。
+
+# Context: composer tray, next to Undo. $count (number): sent messages removed from the chat.
+native-rewind_went_back_plural =
+    { $count ->
+        [one] 已返回 1 則訊息
+       *[other] 已返回 { $count } 則訊息
+    }
+
+# Context: composer tray, after "Went back 1 message": the files were put back as well.
+native-rewind_files_too = 檔案也已還原
+
+# Context: notice after going back or undoing it. $names (string): file paths.
+native-rewind_files_left = 保持不變：{ $names }
+
+# Context: notice when an agent chat could not go back to an earlier message. $error (string): why.
+native-rewind_failed = 無法返回：{ $error }
+
+# Context: notice when going back could not be undone. $error (string): why.
+native-rewind_undo_failed = 無法復原：{ $error }
+
 # Context: application-owned interface text; do not translate paths or product names.
 native-preview_generated_image = 預覽產生的圖片
 
@@ -289,10 +358,90 @@ native-relay_url = 轉送 URL
 native-host_credential = 主機認證資料
 
 # Context: application-owned interface text; do not translate paths or product names.
-native-thread_names = 討論串名稱
-
-# Context: application-owned interface text; do not translate paths or product names.
 native-thread_naming = 討論串命名
+
+# Context: Git panel: button beside a wand; a model writes the commit message, or the pull request's title and description.
+native-git_write = 撰寫
+
+# Context: Git panel: tooltip of the button that writes a commit message from the staged changes.
+native-git_write_commit = 根據已暫存的變更撰寫提交訊息
+
+# Context: Git panel: the same button when nothing is staged.
+native-git_write_stage_first = 暫存變更後即可撰寫提交訊息
+
+# Context: Git panel, Create pull request: tooltip of the button that writes both fields.
+native-git_write_pull_request = 撰寫標題和描述
+
+# Context: Git panel: written text took the place of what the person had typed. Followed by an Undo button.
+native-git_write_replaced = 已取代你輸入的內容。
+
+# Context: Git panel: the reply could not be used.
+native-git_write_failed = 無法讀取文字。請再試一次。
+
+# Context: Git panel: no text came in time.
+native-git_write_timed_out = 撰寫時間過長。請再試一次。
+
+# Context: Git panel, number of changed files. $count (number).
+native-git_changes_plural =
+    { $count ->
+        [one] 1 項變更
+       *[other] { $count } 項變更
+    }
+
+# Context: Git panel, how many of the changed files are staged. $count (string).
+native-git_staged = 已暫存 { $count } 項
+
+# Context: Git panel, button that commits the staged files. $count (number).
+native-git_commit_files_plural =
+    { $count ->
+        [one] 提交 1 個檔案
+       *[other] 提交 { $count } 個檔案
+    }
+
+# Context: Create pull request, the base branch field while it is empty.
+native-git_default_branch = 預設分支
+
+# Context: Create pull request, the button that opens it.
+native-git_create = 建立
+
+# Context: Create pull request, link that shows a field for another base repository.
+native-git_other_repository = 其他存放庫…
+
+# Context: Diff tab, title when a branch has no changes. $base (string): branch it is compared with.
+native-diff_nothing_new = 與 { $base } 相比沒有新變更
+
+# Context: Diff tab, title when the branch itself is the base and has no changes. $base (string).
+native-diff_nothing_new_on = { $base } 上沒有新變更
+
+# Context: Diff tab, line under the title when there are no changes.
+native-diff_nothing_new_hint = 編輯和提交會顯示在這裡。
+
+# Context: Diff tab, title when the working tree is clean.
+native-diff_all_committed = 所有變更皆已提交
+
+# Context: Diff tab, title when the latest turn changed no files.
+native-diff_nothing_this_turn = 本輪沒有變更
+
+# Context: Diff tab, button under an empty view.
+native-diff_show_branch = 顯示分支變更
+
+# Context: Settings, General: heading for the short text Zuse writes itself.
+native-writing = 撰寫
+
+# Context: Settings, General: the model that writes short text.
+native-writing_model = 撰寫模型
+
+# Context: Settings, General: under "Writing model".
+native-writing_model_description = 為工作階段命名，並撰寫提交訊息和拉取請求。預設由每個工作階段自己的代理程式使用小型模型完成。
+
+# Context: Settings, General: the person's own instructions for written commit messages and pull requests.
+native-git_instructions = 提交和拉取請求指示
+
+# Context: Settings, General: under "Commit and pull request instructions".
+native-git_instructions_description = Zuse 在這台電腦上撰寫提交訊息或拉取請求時都會遵循。
+
+# Context: Settings, General: example instructions in the empty field.
+native-git_instructions_placeholder = 例如：使用 Conventional Commits，描述保持簡短。
 
 # Context: application-owned interface text; do not translate paths or product names.
 native-refresh_saved_naming_choice = 重新整理已儲存的命名選項
@@ -802,12 +951,6 @@ native-no_saved_permissions_yet_choose_always_allow_on_an_approval_prompt_to_sav
 
 # Context: application-owned interface text; do not translate paths or product names.
 native-only_allow_once_is_available_for_this_request = 此要求僅支援「允許一次」。
-
-# Context: application-owned interface text; do not translate paths or product names.
-native-dictate_prompts_using_your_codex_account = 使用您的 Codex 帳戶聽寫提示。
-
-# Context: application-owned interface text; do not translate paths or product names.
-native-hold_the_microphone_beside_the_model_to_record_release_to_transcribe_into_your_d_b5fd35ed = 按住模型旁的麥克風錄音，放開後轉寫至草稿。音訊將透過您的 Codex 登入傳送至 ChatGPT，無需 API 金鑰或下載模型。
 
 # Context: application-owned interface text; do not translate paths or product names.
 native-large_file_preview_is_truncated_and_read_only = 大型檔案預覽已截斷且為唯讀。
@@ -1646,3 +1789,201 @@ native-prompt_link_use = 使用提示詞
 
 # Context: Prompt links. Notice. $name (text): the agent or model a prompt link asked for.
 native-prompt_link_unavailable = { $name } 無法使用，使用預設設定
+
+# Context: Settings, Voice: page subtitle.
+native-dictation_about = 用說話代替打字。
+
+# Context: Settings, Voice: label of the choice of who turns speech into text.
+native-dictation_listener = 轉寫方式
+
+# Context: A choice under "Transcribe with": the speech recognition built into macOS.
+native-dictation_system = Apple 語音辨識
+
+# Context: Under "Apple speech recognition".
+native-dictation_system_note = 音訊只留在這部 Mac 上。
+
+# Context: A choice under "Transcribe with": Zuse’s own speech model.
+native-dictation_local = 這台電腦
+
+# Context: Under "This computer".
+native-dictation_local_note = 速度快，支援 14 種語言。音訊只留在這台電腦上。
+
+# Context: A choice under "Transcribe with": a slower speech model that knows about 100 languages.
+native-dictation_multilingual = 這台電腦，更多語言
+
+# Context: Under "This computer, more languages".
+native-dictation_multilingual_note = 速度較慢，支援約 100 種語言。音訊只留在這台電腦上。
+
+# Context: Under the choice "Codex".
+native-dictation_codex_note = 使用你的 Codex 登入將音訊傳送給 OpenAI。
+
+# Context: Settings, Voice: Codex was chosen but nobody is signed in to it on this computer.
+native-dictation_codex_missing = 請在「代理程式」中登入 Codex 後使用。
+
+# Context: Settings, Voice: row about the downloaded speech model.
+native-dictation_model = 語音模型
+
+# Context: Settings, Voice: how large the downloaded speech model is.
+native-dictation_model_size = 佔用這台電腦 { $size }
+
+# Context: Settings, Voice: the speech model has to be downloaded before dictating.
+native-dictation_model_missing = 只需下載一次，之後可離線使用。
+
+# Context: Card above the microphone before the first dictation.
+native-dictation_setup_title = 在這台電腦上聽寫
+
+# Context: Card above the microphone before the first dictation.
+native-dictation_setup_body = 下載一次後即可離線使用。你說的話只留在這台電腦上。
+
+# Context: Button that downloads the speech model.
+native-dictation_download = 下載 { $size }
+
+# Context: Button that lets macOS download its own speech model.
+native-dictation_download_system = 下載
+
+# Context: Button that opens the other ways to dictate in Settings.
+native-dictation_other = 其他選項
+
+# Context: While the speech model downloads.
+native-dictation_downloading = 正在下載語音模型
+
+# Context: While macOS downloads its own speech model and gives no size.
+native-dictation_downloading_note = 可能需要幾分鐘。
+
+# Context: How much of the speech model has arrived, such as "120 MB of 335 MB".
+native-dictation_progress = { $received } / { $total }
+
+# Context: The download arrived and its checksum is compared.
+native-dictation_checking = 正在檢查下載內容…
+
+# Context: Heading of the card above the microphone once the speech model is there.
+native-dictation_ready_title = 可以開始聽寫
+
+# Context: The speech model is ready and the card above the microphone is still open.
+native-dictation_ready = 按一下麥克風，然後說話。
+
+# Context: The card above the microphone when the person had turned dictation off.
+native-dictation_off = 聽寫已關閉
+
+# Context: Under "Dictation is off".
+native-dictation_off_body = 開啟後可以用說話代替打字。
+
+# Context: Button that turns dictation on again.
+native-dictation_turn_on = 開啟
+
+# Context: Heading of the card above the microphone when the speech model could not be downloaded.
+native-dictation_failed_title = 下載未完成
+
+# Context: The speech model download failed.
+native-dictation_problem_connection = 請檢查網路連線後重試。
+
+# Context: The speech model download failed.
+native-dictation_problem_disk = 磁碟空間不足。
+
+# Context: The speech model download failed its checksum.
+native-dictation_problem_checksum = 檔案已損毀，請重新下載。
+
+# Context: The speech model download failed.
+native-dictation_problem_other = 無法儲存語音模型，請重試。
+
+# Context: Heading of the card above the microphone on a computer that can't run the speech model.
+native-dictation_none_title = 使用 Codex 聽寫
+
+# Context: Nothing on this computer can turn speech into text.
+native-dictation_none = 這台電腦無法執行語音模型。請改為在「代理程式」中登入 Codex。
+
+# Context: Heading of the card above the microphone when this computer's Zuse is too old.
+native-dictation_outdated_title = Zuse 需要更新
+
+# Context: The app is newer than the Zuse running on this computer.
+native-dictation_outdated = 更新這台電腦上的 Zuse，即可無需帳號聽寫。
+
+# Context: Settings, Voice: how the microphone in the message box works.
+native-dictation_how = 按一下訊息框中的麥克風，然後說話。再按一下即可加入文字，也可以按住說話。
+
+# Context: Settings, Voice: below the name of the dictation shortcut.
+native-dictation_shortcut = 按一下開始，再按一下停止，也可以按住說話。
+
+# Context: Settings, Voice: title above the person's own list of words.
+native-dictation_words = 你的詞語
+
+# Context: Settings, Voice: what the list of words is for.
+native-dictation_words_about = 聽寫時應寫對的名稱和術語。讀音相同的詞也會更正。
+
+# Context: Settings, Voice: placeholder for a new word. Tokio is a programming library; keep it.
+native-dictation_word_write = 加入詞語，例如 Tokio
+
+# Context: Settings, Voice: placeholder for what dictation writes instead of the word.
+native-dictation_word_heard = 聽成（選填）
+
+# Context: Settings, Voice: label of the button that removes a word from the list.
+native-dictation_word_remove = 移除 { $word }
+
+# Context: Stands in for the computer’s name, in the middle of a sentence.
+native-dictation_your_computer = 你的電腦
+
+# Context: Web, Settings, Voice: where dictated audio goes.
+native-dictation_web_note = 音訊只會傳送到{ $computer }。
+
+# Context: Web, Settings, Voice: under the choice named after the computer.
+native-dictation_web_local_note = 速度快，支援 14 種語言。音訊只會傳送到{ $computer }。
+
+# Context: Web: a slower speech model on the named computer.
+native-dictation_web_multilingual = { $computer }，更多語言
+
+# Context: Web, Settings, Voice: under the slower model.
+native-dictation_web_multilingual_note = 速度較慢，支援約 100 種語言。音訊只會傳送到{ $computer }。
+
+# Context: Web, Settings, Voice: under the choice "Codex".
+native-dictation_web_codex_note = { $computer }會使用其 Codex 登入將音訊傳送給 OpenAI。
+
+# Context: Web: title of the card above the microphone before the first dictation.
+native-dictation_web_setup_title = 用{ $computer }聽寫
+
+# Context: Web: card above the microphone before the first dictation.
+native-dictation_web_setup = 下載一次後即可離線使用。音訊只會傳送到{ $computer }。
+
+# Context: Web: the speech model is ready and the card above the microphone is still open.
+native-dictation_web_ready = 選擇麥克風後說話。
+
+# Context: Web: the browser app is newer than the Zuse on the computer.
+native-dictation_web_outdated = 更新{ $computer }上的 Zuse，即可在此聽寫。
+
+# Context: Web: nothing on the computer can turn speech into text.
+native-dictation_web_none = { $computer }無法執行語音模型。在那裡登入 Codex 後即可聽寫。
+
+# Context: Web, Settings, Voice: how large the downloaded speech model is.
+native-dictation_web_model_size = 佔用{ $computer } { $size }
+
+# Context: Web, Settings, Voice: how the microphone works.
+native-dictation_web_how = 選擇訊息框中的麥克風並說話。再次選擇即可將文字加入訊息中。
+
+# Context: The microphone button at rest.
+native-dictation_start = 聽寫
+
+# Context: Web: the browser opens the microphone.
+native-dictation_web_opening = 正在開啟麥克風…
+
+# Context: The microphone button while listening.
+native-dictation_stop = 停止並加入文字
+
+# Context: Web: the microphone button while the computer transcribes.
+native-dictation_web_cancel = 正在轉寫。選擇即可取消。
+
+# Context: Web: the recording had no words.
+native-dictation_web_no_speech = 沒有聽到語音。
+
+# Context: Web: the person or browser refused the microphone.
+native-dictation_web_denied = 請在瀏覽器中允許此網站使用麥克風，然後重試。
+
+# Context: Web: the device has no microphone.
+native-dictation_web_no_microphone = 找不到麥克風。
+
+# Context: Web: the microphone could not be opened.
+native-dictation_web_microphone_failed = 麥克風未能開啟，請重試。
+
+# Context: Web: the page was opened over plain HTTP.
+native-dictation_web_insecure = 瀏覽器僅在透過 HTTPS 或在該電腦本機上開啟時才會分享麥克風。
+
+# Context: Web: the transcription failed without a reason.
+native-dictation_web_failed = 聽寫未成功。你的訊息沒有變更。

@@ -526,19 +526,38 @@ impl HarnessRegistry {
     }
 
     pub fn title_settings(&self) -> TitleSettings {
-        self.prefs().titles.clone()
+        let mut settings = self.prefs().titles.clone();
+        settings.git_instructions.get_or_insert_default();
+        settings
     }
 
     pub fn set_title_settings(&self, mut settings: TitleSettings) -> Result<(), String> {
-        if let Some(id) = settings.harness {
+        let current = self.title_settings();
+        // Only a new choice is checked: an agent that is missing today must
+        // not stop the rest from being saved.
+        if let Some(id) = settings.harness
+            && settings.harness != current.harness
+        {
             if !zuse_providers::supports_titles(id) || !self.enabled_set().contains(&id) {
                 return Err("Choose an enabled harness that supports title generation".into());
             }
-        } else if settings.model.is_some() {
+        } else if settings.harness.is_none() && settings.model.is_some() {
             return Err("Choose a title harness before choosing a model".into());
         }
         settings.model = settings.model.filter(|model| !model.trim().is_empty());
-        self.prefs().titles = settings;
+        settings.git_instructions = settings.git_instructions.map(|text| {
+            let text = text.trim().chars();
+            text.take(TitleSettings::GIT_INSTRUCTIONS_MAX).collect()
+        });
+        {
+            // Left out, they stay as they are now: the check above takes long
+            // enough for another window to save new ones.
+            let saved = &mut self.prefs().titles;
+            settings.git_instructions = settings
+                .git_instructions
+                .or_else(|| saved.git_instructions.take());
+            *saved = settings;
+        }
         self.persist_prefs();
         Ok(())
     }

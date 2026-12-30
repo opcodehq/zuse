@@ -71,6 +71,8 @@ export interface Catalog {
 export interface TitleSettings {
   harness?: string | null;
   model?: string | null;
+  /** Absent from a computer that doesn't write Git text yet, and in a change that keeps it. */
+  gitInstructions?: string;
 }
 
 export interface WorktreeStatus {

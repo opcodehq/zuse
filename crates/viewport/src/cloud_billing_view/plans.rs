@@ -97,9 +97,16 @@ mod tests {
     }
 }
 
-/// "Cloud · $20/month".
+/// "Cloud · $20/month"; in the first week, that it is paid and running, so
+/// nobody takes the monthly plan for a step they still have to do.
 pub fn plan_title(p: &PlanUsage) -> String {
-    if p.trial {
+    if week_on(p) {
+        format!(
+            "Paid. Your {} week is on until {}",
+            dollars(p.price_micros),
+            date(p.trial_ends_at.unwrap_or(p.renews_at))
+        )
+    } else if p.trial {
         format!(
             "Cloud trial · {} for the first week",
             dollars(p.price_micros)
@@ -108,19 +115,27 @@ pub fn plan_title(p: &PlanUsage) -> String {
         format!("{} · {}", p.plan_name, monthly(p.price_micros))
     }
 }
+/// The first week is running and has minutes left.
+fn week_on(p: &PlanUsage) -> bool {
+    p.trial && !p.usage_hold
+}
 /// "160 vCPU-hours · 9,600 machine minutes".
 pub fn allowance_line(p: &PlanUsage) -> String {
+    if week_on(p) {
+        return "Nothing else to press. Start a cloud chat whenever you like.".into();
+    }
     format!(
         "{} · {}",
         vcpu_hours(p.included_machine_minutes),
         machine_minutes(p.included_machine_minutes)
     )
 }
-/// "Renews Dec 1", or when a trial becomes Cloud.
+/// "Renews Dec 1", or "$20/month from Jan 5" in the first week.
 pub fn renews_line(p: &PlanUsage) -> String {
     if p.trial {
         format!(
-            "Cloud starts {} at $20/month",
+            "{} from {}",
+            monthly(PlanId::Cloud.plan().price_micros),
             date(p.trial_ends_at.unwrap_or(p.renews_at))
         )
     } else {
@@ -182,10 +197,13 @@ pub enum HoldButton {
     UpgradeMax2x,
     UpgradeMax4x,
 }
+/// Paying for Cloud before the first week ends. It opens a page that asks
+/// first, and names the price everywhere it stands.
+const PAY_NOW: &str = "Pay $20 now";
 impl HoldButton {
     pub fn label(self) -> &'static str {
         match self {
-            Self::StartCloud => "Start Cloud now",
+            Self::StartCloud => PAY_NOW,
             Self::RaiseCap => "Raise cap",
             Self::UpgradeMax => "Upgrade to Cloud Max",
             Self::UpgradeMax2x => "Upgrade to Cloud Max 2x",
@@ -209,7 +227,10 @@ pub fn hold(p: &PlanUsage) -> Option<(String, Vec<HoldButton>)> {
     }
     Some(match p.hold_reason? {
         HoldReason::TrialAllowanceUsed => (
-            "Your trial minutes are used up. Cloud computers are paused.".into(),
+            format!(
+                "Your first week's minutes are used up. Cloud starts by itself on {}, or pay now to go on today.",
+                date(p.trial_ends_at.unwrap_or(p.renews_at))
+            ),
             vec![HoldButton::StartCloud],
         ),
         HoldReason::TrialUnavailable => (
@@ -448,9 +469,7 @@ pub fn plan_control(offer: &PlanOffer, current: Option<PlanId>, subscribed: bool
     let (label, primary) = match current.filter(|_| subscribed) {
         Some(PlanId::Agreement) => return PlanControl::Current("Workspace agreement"),
         Some(plan) if plan == offer.plan_id => return PlanControl::Current("Current plan"),
-        Some(PlanId::CloudTrial) if offer.plan_id == PlanId::Cloud => {
-            ("Start Cloud now".into(), true)
-        }
+        Some(PlanId::CloudTrial) if offer.plan_id == PlanId::Cloud => (PAY_NOW.into(), false),
         Some(plan) if plan.plan().price_micros < offer.price_micros => {
             (format!("Upgrade to {}", offer.name), true)
         }
@@ -776,10 +795,38 @@ pub fn plans_group<T: 'static>(
 }
 #[cfg(test)]
 mod split_tests {
-    use super::{split_line, usd};
-    use zuse_protocol::cloud_billing::PlanUsage;
+    use super::{HoldButton, allowance_line, dollars, hold, plan_title, split_line, usd};
+    use zuse_protocol::cloud_billing::plans::PlanId;
+    use zuse_protocol::cloud_billing::{HoldReason, PlanUsage};
+    #[test]
+    fn the_first_week_reads_as_paid_and_the_early_payment_names_its_price() {
+        let mut p = usage();
+        p.trial = true;
+        p.price_micros = 1_000_000;
+        assert!(plan_title(&p).starts_with("Paid. Your $1 week is on until "));
+        assert!(allowance_line(&p).starts_with("Nothing else to press."));
+        p.usage_hold = true;
+        p.hold_reason = Some(HoldReason::TrialAllowanceUsed);
+        assert!(!plan_title(&p).contains("is on"));
+        assert_eq!(hold(&p).unwrap().1, [HoldButton::StartCloud]);
+        let price = dollars(PlanId::Cloud.plan().price_micros);
+        assert_eq!(HoldButton::StartCloud.label(), format!("Pay {price} now"));
+    }
     #[test]
     fn the_shared_balance_splits_once_models_are_used() {
+        let mut p = usage();
+        assert_eq!(split_line(&p), None);
+        p.model_usage_micros = 1_250_000;
+        assert_eq!(
+            split_line(&p).unwrap(),
+            format!(
+                "Machine time {} · Models {}",
+                usd(3_100_000),
+                usd(1_250_000)
+            )
+        );
+    }
+    fn usage() -> PlanUsage {
         let fields: [(&str, serde_json::Value); 17] = [
             ("planId", "cloud".into()),
             ("planName", "Cloud".into()),
@@ -805,17 +852,7 @@ mod split_tests {
                 .map(|(key, value)| (key.to_owned(), value))
                 .collect(),
         );
-        let mut p: PlanUsage = serde_json::from_value(value).unwrap();
-        assert_eq!(split_line(&p), None);
-        p.model_usage_micros = 1_250_000;
-        assert_eq!(
-            split_line(&p).unwrap(),
-            format!(
-                "Machine time {} · Models {}",
-                usd(3_100_000),
-                usd(1_250_000)
-            )
-        );
+        serde_json::from_value(value).unwrap()
     }
 }
 

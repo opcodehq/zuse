@@ -1,6 +1,6 @@
 // The attached tray: notices, staged attachments, sign-in and error rows, and the message queue.
 import type { MessagePart } from "@/core/protocol";
-import { queueHold, threadGoal } from "@/core/chat";
+import { queueHold, rewindMark, threadGoal } from "@/core/chat";
 import { state } from "@/core/store";
 import { navigate, view } from "@/core/view";
 import { ProjectCreationNotice } from "@/features/projects/CreationNotice";
@@ -20,6 +20,7 @@ import { act, conversation, reference, resumeQueue, unrunRecords } from "./messa
 import { codeWords, heldLabel, needsPerson, notice, queuedRecords } from "./messages/contract";
 import { openCloud } from "./cloudCatalog";
 import { useUsageResume } from "./usageResume";
+import { canGoBack, undoGoingBack, undoing } from "@/features/transcript/goBack";
 import { draftKey, hasContent, lastPrompt, queueAction, retry, runLive } from "./send";
 
 type Tone = "default" | "warning" | "danger" | "accent";
@@ -209,6 +210,22 @@ function DeliveryRow() {
 function GoalRow() {
   const goal = () => goalPill(threadGoal(view.selectedChatId));
   return <Show when={goal()}>{item => <TrayPill icon="flag" title={item().title} subtitle={item().objective} details={item().objective} />}</Show>;
+}
+
+/** "Went back 3 messages · Undo", until something new is in the chat. */
+function RewindRow() {
+  const mark = () => (canGoBack(view.selectedChatId) ? rewindMark(view.selectedChatId) : null);
+  return (
+    <Show when={mark()}>
+      {it => (
+        <TrayPill icon="restore" title={it().removed === 1 ? "Went back 1 message" : `Went back ${it().removed} messages`} subtitle={it().files ? "Files were put back too" : undefined}>
+          <Show when={!undoing()} fallback={<Spinner label="Undoing" cell={2.5} />}>
+            <button type="button" class="cmp-text-action" onClick={() => void undoGoingBack(view.selectedChatId!, it())}>Undo</button>
+          </Show>
+        </TrayPill>
+      )}
+    </Show>
+  );
 }
 
 export function SendFailure() {
@@ -649,6 +666,7 @@ export function TrayRows() {
       <TranscriptNotice />
       <ProjectCreationNotice spaceId={spaceId()} />
       <AttachmentsRow />
+      <RewindRow />
       <AnnotationRow />
       <SendFailure />
       <DeliveryRow />

@@ -1,5 +1,6 @@
 // Changes review: the checkout's diff for one scope (working tree, branch, latest turn), refreshed
 // whenever the engine reports a new working-tree checksum. Mirrors crates/ui/src/changes.rs.
+import { t } from "@/features/settings/i18n";
 import { rpc } from "@/core/connection";
 import { M } from "@/core/methods";
 import { state } from "@/core/store";
@@ -57,14 +58,19 @@ export function defaultBaseRef(branches: string[], current: string | null) {
 export function Changes(props: { target: Target }) {
   // eslint-disable-next-line solid/reactivity -- RightPanel remounts this per chat
   const chatId = props.target.chatId;
-  const scope = () => scopes[chatId]?.scope ?? "workingTree";
+  // Opens on everything the branch adds, so that committed work shows too. Without a base to compare with
+  // it opens on uncommitted changes.
+  const [comparable, setComparable] = createSignal(true);
+  const scope = () => scopes[chatId]?.scope ?? (comparable() ? "branch" : "workingTree");
   const commit = () => (scope() === "commit" ? scopes[chatId]?.commit ?? null : null);
   const setScope = (next: Scope) => setScopes(draft => { draft[chatId] = { scope: next, commit: next === "commit" ? commit() : null }; });
   const [diff, setDiff] = createSignal<CheckoutDiff | null>(null);
   const [loading, setLoading] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const [branches, setBranches] = createSignal<string[]>([]);
-  const [base, setBase] = createSignal<string | null>(null);
+  const [picked, setPicked] = createSignal<string | null>(null);
+  const [preselected, setBase] = createSignal<string | null>(null);
+  const base = () => picked() ?? preselected();
   const [wrap, setWrap] = createSignal(false);
   const [confirmDiscard, setConfirmDiscard] = createSignal(false);
   const [discarding, setDiscarding] = createSignal(false);
@@ -128,9 +134,15 @@ export function Changes(props: { target: Target }) {
           setDiff(value);
           setError(null);
         },
-        (e) => id === request && setError(errorText(e, "Couldn't read changes.")),
+        (e) => id === request && !fallBack() && setError(errorText(e, "Couldn't read changes.")),
       )
       .finally(() => id === request && setLoading(false));
+  };
+
+  const fallBack = () => {
+    if (scopes[chatId] || !connected() || !comparable()) return false;
+    setComparable(false);
+    return true;
   };
 
   const loadBranches = () => {
@@ -140,9 +152,11 @@ export function Changes(props: { target: Target }) {
       (list) => {
         const names = Array.isArray(list) ? list : [];
         setBranches(names);
-        if (!base()) setBase(defaultBaseRef(names, props.target.branch));
+        const compared = defaultBaseRef(names, props.target.branch);
+        setBase(compared);
+        setComparable(!!compared);
       },
-      (e) => setError(readErrorText(e, "Couldn't list branches.")),
+      (e) => (fallBack() || setError(readErrorText(e, "Couldn't list branches."))),
     );
   };
 
@@ -154,7 +168,8 @@ export function Changes(props: { target: Target }) {
     clearTimeout(timer);
     timer = setTimeout(refresh, diff() ? 250 : 0);
   });
-  createEffect(scope, (s) => { void (s === "branch" && !branches().length && loadBranches()); });
+  // The base follows the branch: checking out another one asks again.
+  createEffect(() => [(scopes[chatId]?.scope ?? "branch") === "branch", props.target.branch] as const, ([compare]) => { if (compare) loadBranches(); });
   onCleanup(() => clearTimeout(timer));
 
   const label = () => {
@@ -164,14 +179,15 @@ export function Changes(props: { target: Target }) {
     if (scope() === "commit") return `${count} Changed ${count === 1 ? "file" : "files"} in ${commit()?.sha.slice(0, 7) ?? "commit"}`;
     return `${count} Changed ${count === 1 ? "file" : "files"} this turn`;
   };
-  const clean = () =>
-    scope() === "workingTree"
-      ? "No uncommitted changes"
-      : scope() === "branch"
-        ? base() ? `No changes vs ${base()}` : "No branch changes"
-        : scope() === "commit"
-          ? "This commit changes no files"
-          : "No changes this turn";
+  const clean = () => {
+    const name = base() ?? "";
+    if (scope() === "workingTree") return t("native-diff_all_committed", "Everything is committed");
+    if (scope() === "commit") return "This commit changes no files";
+    if (scope() === "turn") return t("native-diff_nothing_this_turn", "No changes this turn");
+    return name === props.target.branch
+      ? t("native-diff_nothing_new_on", "Nothing new on { $base }", { base: name })
+      : t("native-diff_nothing_new", "Nothing new compared with { $base }", { base: name });
+  };
   // Expected states the engine reports as errors read as quiet notes, like desktop.
   const quietNotice = () => {
     const message = scope() === "workingTree" ? null : error();
@@ -199,6 +215,17 @@ export function Changes(props: { target: Target }) {
       .finally(() => setDiscarding(false));
   };
 
+  const NothingNew = () => (
+    <div class="ws-nothing-new">
+      <span class="ws-nothing-mark"><Icon name={SCOPES.find((s) => s.value === scope())?.icon ?? "git-commit"} size={20} /></span>
+      <div class="ws-nothing-title">{clean()}</div>
+      <Show when={scope() === "branch"}><div>{t("native-diff_nothing_new_hint", "Edits and commits show up here.")}</div></Show>
+      <Show when={(scope() === "workingTree" || scope() === "turn") && comparable()}>
+        <Button size="sm" onClick={() => setScope("branch")}>{t("native-diff_show_branch", "Show branch changes")}</Button>
+      </Show>
+    </div>
+  );
+
   return (
     <div class="ws-surface-col">
       <div class="ws-panel-header ws-diff-bar">
@@ -208,7 +235,7 @@ export function Changes(props: { target: Target }) {
               <Show when={!commit()} fallback={<><span class="ws-diff-sha">{commit()?.sha.slice(0, 7)}</span><span class="ws-truncate">{commit()?.subject}</span></>}>
                 <Icon name={SCOPES.find((s) => s.value === scope())?.icon ?? "diff-plus-minus"} size={14} class="ws-muted" />
                 <span class="ws-diff-scope-name">{scopeLabel()}</span>
-                <Show when={diff()}>
+                <Show when={files().length ? diff() : null}>
                   {(current) => (
                     <>
                       <span class="ws-diff-badge">{files().length}</span>
@@ -229,16 +256,10 @@ export function Changes(props: { target: Target }) {
               : []),
           ]}
         />
-        <Show when={!commit() && diff()}>
-          <span class="ws-diff-progress" data-done={files().length && viewedCount() === files().length ? "" : undefined}>
-            <span aria-hidden="true"><span style={{ width: `${files().length ? (viewedCount() / files().length) * 100 : 0}%` }} /></span>
-            <span>{viewedCount()}/{files().length} viewed</span>
-          </span>
-        </Show>
         <Show when={scope() === "branch"}>
           <Menu
             trigger={(p) => (
-              <button {...p} type="button" class="ws-select" aria-label={`Compare with ${base() ?? "branch"}`}>
+              <button {...p} type="button" class="ws-select ws-diff-base" aria-label={`Compare with ${base() ?? "branch"}`}>
                 <span class="ws-faint" aria-hidden="true">→</span>
                 <span class="ws-truncate">{base() ?? "Choose base"}</span>
                 <Icon name="alt-arrow-down" size={12} class="ws-muted" />
@@ -246,10 +267,16 @@ export function Changes(props: { target: Target }) {
             )}
             items={
               branches().length
-                ? branches().map((name) => ({ label: name, icon: name === base() ? "check" : undefined, onSelect: () => setBase(name) }))
+                ? branches().map((name) => ({ label: name, icon: name === base() ? "check" : undefined, onSelect: () => setPicked(name) }))
                 : [{ label: "No branches", disabled: true }]
             }
           />
+        </Show>
+        <Show when={!commit() && files().length}>
+          <span class="ws-diff-progress" data-done={files().length && viewedCount() === files().length ? "" : undefined}>
+            <span aria-hidden="true"><span style={{ width: `${files().length ? (viewedCount() / files().length) * 100 : 0}%` }} /></span>
+            <span>{viewedCount()}/{files().length} viewed</span>
+          </span>
         </Show>
         <div class="ws-grow" />
         <div class="ws-control-group" role="toolbar" aria-label="Diff view">
@@ -280,7 +307,7 @@ export function Changes(props: { target: Target }) {
       </Show>
       <Show when={props.target.cwd} fallback={<Empty icon="git-compare" title="No checkout" detail="This conversation has no Git checkout." />}>
         <Show when={!quietNotice() && diff()} fallback={<Show when={!error()}><Loading label="Preparing diff…" /></Show>}>
-          <Show when={files().length} fallback={<Empty icon="check-circle" title={clean()} />}>
+          <Show when={files().length} fallback={<NothingNew />}>
             <DiffView
               files={files()}
               label={label()}

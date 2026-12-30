@@ -1,5 +1,6 @@
 import SwiftUI
 import Textual
+import ZuseAgentWidgets
 import ZuseCore
 
 struct MessageDetails: View {
@@ -126,7 +127,12 @@ struct MessageDetails: View {
         }
       }
     case "ui_spec", "uiBlock":
-      UISpecView(spec: content["spec"].string ?? "", respond: respond)
+      let spec = content["spec"].string ?? ""
+      if let widget = AgentWidget.card(in: spec) {
+        AgentWidgetCard(json: widget)
+      } else {
+        UISpecView(spec: spec, respond: respond)
+      }
     default:
       DisclosureGroup(message.kind.replacingOccurrences(of: "_", with: " ").capitalized) {
         code(message.text)

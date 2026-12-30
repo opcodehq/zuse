@@ -50,8 +50,13 @@ impl Archives {
             "branch" => {
                 let reference = base_ref.ok_or_else(|| error("baseRef required"))?;
                 // Use the archived HEAD, never the main checkout's current HEAD.
-                let base =
-                    text(&record.repo, &["merge-base", "--", reference, &record.head]).await?;
+                let base = crate::branch_base::fork_point(
+                    &record.repo,
+                    reference,
+                    &record.head,
+                    record.branch.as_deref(),
+                )
+                .await?;
                 (base, record.checkpoint.clone())
             }
             "commit" => {
@@ -120,6 +125,7 @@ impl Archives {
                 .cwd
                 .clone()
                 .unwrap_or_else(|| record.checkout.to_string_lossy().into_owned()),
+            branch: record.branch.clone(),
             patch: snapshot.patch,
             files: snapshot.files,
             additions: snapshot.additions,

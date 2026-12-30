@@ -67,6 +67,7 @@ mod tests {
             methods::RETRY_DELIVERY,
             methods::QUEUE_MESSAGE,
             methods::SEND_QUEUED_MESSAGE_NOW,
+            methods::WRITE_GIT_TEXT,
             "resumeSession",
             "SetGoal",
         ] {

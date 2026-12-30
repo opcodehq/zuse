@@ -3191,6 +3191,13 @@ impl AgentAccounts {
             .await
     }
 
+    /// Codex is signed in with ChatGPT, which is what dictation needs. An API
+    /// key has no transcription.
+    pub(crate) fn codex_can_dictate(&self) -> bool {
+        read_json(&self.inner.config.codex_auth_file())
+            .is_some_and(|auth| auth["tokens"]["access_token"].is_string())
+    }
+
     /// The signed-in account changed; the next dictation refreshes it.
     pub(crate) fn forget_dictation_auth(&self) {
         self.inner.dictation.forget();

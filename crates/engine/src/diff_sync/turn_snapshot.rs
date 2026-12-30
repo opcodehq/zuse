@@ -32,9 +32,13 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+mod message_files;
 mod persistence;
+mod put_back;
 mod upkeep;
+pub(crate) use message_files::DIR as MESSAGE_FILES_DIR;
 pub(super) use persistence::{forget as forget_saved, load as load_saved, sweep_saved};
+pub(crate) use put_back::FilesSince;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::io::AsyncWriteExt;
 use tokio_util::sync::CancellationToken;
@@ -402,9 +406,15 @@ async fn write_snapshot(
         // a path skipped on one side only (a directory that crossed the
         // budget mid-turn) then keeps its base state instead of showing as
         // thousands of added or deleted files.
-        let read = snapshot_git(root, &store, &index, &["read-tree", base.tree()], None)
-            .await
-            .map_err(|e| EngineError::Other(format!("git read-tree failed: {e}")))?;
+        let read = snapshot_git(
+            root,
+            &store,
+            Some(&index),
+            &["read-tree", base.tree()],
+            None,
+        )
+        .await
+        .map_err(|e| EngineError::Other(format!("git read-tree failed: {e}")))?;
         if !read.status.success() {
             return Err(EngineError::Other(format!(
                 "git read-tree: {}",
@@ -430,7 +440,7 @@ async fn write_snapshot(
     let added = snapshot_git(
         root,
         &store,
-        &index,
+        Some(&index),
         &[
             "add",
             "-A",
@@ -448,7 +458,7 @@ async fn write_snapshot(
             String::from_utf8_lossy(&added.stderr).trim()
         )));
     }
-    let written = snapshot_git(root, &store, &index, &["write-tree"], None)
+    let written = snapshot_git(root, &store, Some(&index), &["write-tree"], None)
         .await
         .map_err(|e| EngineError::Other(format!("git write-tree failed: {e}")));
     // The tree is all that is kept; the index can run to tens of megabytes.
@@ -470,7 +480,7 @@ async fn write_snapshot(
 async fn snapshot_git(
     root: &Path,
     store: &ObjectStore,
-    index: &Path,
+    index: Option<&Path>,
     args: &[&str],
     stdin: Option<Vec<u8>>,
 ) -> std::io::Result<std::process::Output> {
@@ -481,7 +491,9 @@ async fn snapshot_git(
         cmd.as_std_mut().creation_flags(0x08000000);
     }
     cmd.arg("-C").arg(root).args(args);
-    cmd.env("GIT_INDEX_FILE", index);
+    if let Some(index) = index {
+        cmd.env("GIT_INDEX_FILE", index);
+    }
     store.apply_to(&mut cmd);
     cmd.stdin(if stdin.is_some() {
         std::process::Stdio::piped()

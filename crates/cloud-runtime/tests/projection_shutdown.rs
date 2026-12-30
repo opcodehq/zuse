@@ -383,6 +383,7 @@ async fn prefix_dedup_skips_unchanged_older_pages_across_turns() {
                 },
                 context_usage: handle.doc_arc().context_usage(),
                 thread_goal: handle.doc_arc().thread_goal(),
+                rewind: None,
                 replay_baseline: None,
                 rejected_sends: Vec::new(),
             },

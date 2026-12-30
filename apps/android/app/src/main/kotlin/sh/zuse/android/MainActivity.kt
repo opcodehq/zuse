@@ -46,7 +46,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        intent.data?.let(workspace::handleLink)
+        // Once: the system hands the same link back each time it recreates the activity.
+        if (savedInstanceState == null) intent.data?.let(workspace::handleLink)
         connectivity.registerDefaultNetworkCallback(networkCallback)
         setContent {
             ZuseTheme {

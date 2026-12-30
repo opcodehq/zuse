@@ -39,7 +39,8 @@ pub enum HarnessId {
     Mock,
 }
 
-/// Per-device automatic session title preferences.
+/// Per-device preferences for the short text Zuse writes: session titles,
+/// commit messages, and pull request titles and descriptions.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct TitleSettings {
@@ -47,6 +48,15 @@ pub struct TitleSettings {
     pub harness: Option<HarnessId>,
     /// None selects the cheapest model offered by the selected harness.
     pub model: Option<String>,
+    /// How the user wants commit messages and pull requests written. A host
+    /// that writes them always answers with it; None in a change keeps it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub git_instructions: Option<String>,
+}
+
+impl TitleSettings {
+    /// The most `git_instructions` may hold, in characters.
+    pub const GIT_INSTRUCTIONS_MAX: usize = 4_000;
 }
 
 /// Durable user preference for one agent's independently-installed CLI.

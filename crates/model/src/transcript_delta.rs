@@ -39,6 +39,10 @@ pub struct TranscriptUpdate {
     /// Current objective even on empty deltas, so a clear needs no message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread_goal: Option<zuse_protocol::ThreadGoal>,
+    /// The last time the chat went back to an earlier message, while that can
+    /// be undone. Omitted by older engines.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rewind: Option<zuse_protocol::rewind::RewindMark>,
     /// Historical content included in this update, independent of reset/delta
     /// encoding. Omitted on ordinary live updates and by older engines.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -603,6 +607,7 @@ mod context_update_tests {
             frame: TranscriptFrame::reset(&[]),
             replay_baseline: Some(TranscriptBaseline::default()),
             thread_goal: None,
+            rewind: None,
             context_usage: Some(zuse_protocol::ContextUsage {
                 tokens: Some(0),
                 window: Some(200000),

@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:id="@+id/part"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    tools:ignore="RtlHardcoded">
+
+    <ImageView
+        android:id="@+id/picture"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:adjustViewBounds="true" />
+
+    <Chronometer
+        android:id="@+id/time"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:fontFeatureSettings="tnum"
+        android:gravity="top|right"
+        android:importantForAccessibility="no"
+        android:includeFontPadding="false"
+        android:maxLines="1"
+        android:textFontWeight="600"
+        android:visibility="gone" />
+
+    <Chronometer
+        android:id="@+id/time_at_foot"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:fontFeatureSettings="tnum"
+        android:gravity="bottom|left"
+        android:importantForAccessibility="no"
+        android:includeFontPadding="false"
+        android:maxLines="1"
+        android:textFontWeight="600"
+        android:visibility="gone" />
+</FrameLayout>

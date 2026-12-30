@@ -53,6 +53,9 @@ struct AppArgs {
 static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() -> anyhow::Result<()> {
+    if zuse_engine::speech_host::requested() {
+        return zuse_engine::speech_host::run_blocking();
+    }
     if zuse_engine::command_host::requested() {
         zuse_engine::command_host::run_blocking()?;
         return Ok(());

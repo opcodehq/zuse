@@ -60,6 +60,7 @@ pub mod auth;
 pub mod automations;
 mod blocking_watch;
 pub mod boot_timing;
+mod branch_base;
 mod branch_graph;
 pub mod browser_access;
 mod change_request_store;
@@ -91,10 +92,12 @@ pub mod tailscale_access;
 pub(crate) mod workspace_authority;
 mod workspace_models;
 pub use cloud::hosted as hosted_cloud;
+mod dictation;
 mod external_chats;
 mod fs_watch;
 mod git_defaults;
 mod git_fetch;
+mod git_text;
 mod git_workspace;
 pub mod handoff_sessions;
 pub mod harness_updates;
@@ -103,6 +106,7 @@ mod http_error;
 pub mod instance_lock;
 pub mod managed_access;
 pub mod relay_access;
+pub use dictation::host as speech_host;
 pub use zuse_harness::processes::supervisor as command_host;
 mod acp_catalog;
 pub mod github_graphql;
@@ -124,6 +128,8 @@ mod native_recovery;
 mod pasted_keys;
 pub mod permission_rules;
 mod personal_migration;
+pub mod phone_progress;
+pub mod phone_widgets;
 mod plugin_callback;
 pub mod plugins;
 pub mod pr_watch;
@@ -133,6 +139,7 @@ pub mod project_creation;
 pub mod pull_request_links;
 pub mod registry;
 pub mod repos;
+mod rewind;
 pub mod rpc;
 pub mod run_journal;
 mod running;
@@ -149,6 +156,7 @@ mod submit;
 pub mod t3_import;
 pub mod telemetry;
 pub mod terminals;
+mod text_generation;
 pub mod titles;
 mod transcript_history;
 pub mod uploads;
@@ -178,7 +186,7 @@ pub use registry::{HarnessDescriptor, HarnessRegistry, default_registry};
 pub use repos::{CheckoutIdentity, Repos, worktree_branch_from_title};
 pub use rpc::EngineRpc;
 pub use run_journal::{JournalError, RunJournal};
-pub use sessions::{BackgroundWork, JournaledEvent, SessionsEngine, SteerOutcome};
+pub use sessions::{BackgroundWork, JournaledEvent, Runs, SessionsEngine, SteerOutcome};
 pub use source_control::{
     BranchHeadContext, ChangeRequestError, ChangeRequestProvider, ChangeRequestResolution,
     ChangeRequestResolver, CheckoutChangeRequestLookup, CheckoutSourceContext, GitHubCli,
@@ -186,6 +194,7 @@ pub use source_control::{
 };
 pub use spaces::SpacesSync;
 pub use terminals::Terminals;
+pub use text_generation::TextGenerator;
 pub use titles::TitleGenerator;
 pub use uploads::{AttachmentChunk, Uploads};
 pub use workspace_files::WorkspaceFiles;
@@ -262,12 +271,15 @@ pub struct EngineCore {
     pub direct_access: direct_access::Owner,
     pub tailscale_access: tailscale_access::Owner,
     pub interns: interns::Interns,
+    texts: TextGenerator,
     mcp_access: rpc::mcp_access::Access,
     submit: submit::Shared,
     _intern_supervisor: Option<interns::InternSupervisor>,
     _memory_watchdog: Option<memory_watchdog::MemoryWatchdog>,
     slack_links: slack_links::SlackLinks,
     pull_request_links: pull_request_links::PullRequestLinks,
+    phone_progress: phone_progress::PhoneProgress,
+    phone_widgets: phone_widgets::PhoneWidgets,
     pub account: account::Account,
     pub managed_access: managed_access::AccountClient,
     pub managed_host: managed_access::host::Owner,
@@ -311,6 +323,7 @@ pub struct EngineCore {
     runtime_phones: std::sync::atomic::AtomicBool,
     pub agent_accounts: AgentAccounts,
     pub harness_updates: harness_updates::HarnessUpdateCoordinator,
+    speech: dictation::OnDevice,
     pub device_id: String,
     workspace_scope: WorkspaceScope,
     /// The selection this runtime's folder answers (see [`EngineProfile::selection`]).
@@ -732,9 +745,10 @@ impl EngineCore {
             harness_updates::HarnessUpdateCoordinator::new(data_dir, registry.clone());
         harness_updates.start();
         boot.mark("harness_updates");
+        let texts = TextGenerator::new(registry.clone(), account.clone());
         sessions.set_titles(TitleGenerator::new(
             workspace.clone(),
-            registry.clone(),
+            texts.clone(),
             repos.clone(),
         ));
         let diff_sync = CheckoutDiffSync::start(repos.clone(), workspace.clone(), &device_id, edge);
@@ -748,10 +762,10 @@ impl EngineCore {
         );
         // Turn starts snapshot the checkout tree — the "Latest turn" diff base.
         let turn_diff = diff_sync.clone();
-        sessions.set_turn_listener(Arc::new(move |chat_id, cwd| {
+        sessions.set_turn_listener(Arc::new(move |chat_id, message_id, cwd| {
             let turn_diff = turn_diff.clone();
             Box::pin(async move {
-                turn_diff.note_turn_start(&chat_id, &cwd).await;
+                turn_diff.note_turn_start(&chat_id, &message_id, &cwd).await;
             })
         }));
         let spaces_sync = SpacesSync::start(repos.clone(), workspace.clone(), &device_id);
@@ -910,7 +924,7 @@ impl EngineCore {
             workspace.clone(),
             doc_host.clone(),
             chat_runtime.clone(),
-            registry.clone(),
+            texts.clone(),
         );
         let pull_request_links = pull_request_links::PullRequestLinks::new(
             profile.store_root(),
@@ -919,6 +933,15 @@ impl EngineCore {
             chat_runtime.clone(),
             sessions.clone(),
             pr_watches.clone(),
+        );
+        let phone_progress = phone_progress::PhoneProgress::new(
+            data_dir,
+            format!(
+                "{device_id}:{}",
+                profile.workspace().organization_id().unwrap_or("personal")
+            ),
+            workspace.clone(),
+            sessions.clone(),
         );
         let slack_links = slack_links::SlackLinks::new(
             profile.store_root(),
@@ -951,7 +974,10 @@ impl EngineCore {
             _memory_watchdog: memory_watchdog,
             slack_links,
             pull_request_links,
+            phone_progress,
+            phone_widgets: phone_widgets::PhoneWidgets::new(data_dir),
             interns,
+            texts,
             mcp_access,
             submit,
             harness_models,
@@ -989,6 +1015,7 @@ impl EngineCore {
             ),
             agent_accounts,
             harness_updates,
+            speech: dictation::OnDevice::shared(data_dir),
             device_id,
             workspace_scope: profile.scope(),
             workspace_account_profile: profile
@@ -1044,6 +1071,10 @@ impl EngineCore {
                 old.abort();
             }
             self.pull_request_links.attach(
+                cloud::identity::CloudIdentity::workspace(auth.clone())
+                    .with_account(Some(self.account.clone())),
+            );
+            self.phone_progress.attach(
                 cloud::identity::CloudIdentity::workspace(auth.clone())
                     .with_account(Some(self.account.clone())),
             );
@@ -1198,6 +1229,7 @@ impl EngineCore {
         .with_direct_access(self.direct_access.control())
         .with_tailscale_access(self.tailscale_access.control())
         .with_interns(self.interns.clone())
+        .with_texts(self.texts.clone())
         .with_mcp_access(self.mcp_access.clone())
         .with_model_connections(self.model_connections.clone())
         .with_model_api_keys(self.harness_models.api_keys())
@@ -1210,8 +1242,11 @@ impl EngineCore {
         .with_submit(self.submit.clone())
         .with_slack_links(self.slack_links.clone())
         .with_pull_request_links(self.pull_request_links.clone())
+        .with_phone_progress(self.phone_progress.clone())
+        .with_phone_widgets(self.phone_widgets.clone())
         .with_previews(self.previews.clone())
-        .with_harness_updates(self.harness_updates.clone());
+        .with_harness_updates(self.harness_updates.clone())
+        .with_speech(self.speech.clone());
         if let Some(keep_awake) = &self.keep_awake {
             rpc = rpc.with_keep_awake(keep_awake.clone());
         }

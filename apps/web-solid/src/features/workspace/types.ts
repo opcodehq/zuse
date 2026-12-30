@@ -55,6 +55,13 @@ export interface SourceControlFrame {
   fetchError?: string | null;
 }
 
+/** What `WriteGitText` writes about, and its reply. */
+export type GitTextKind = { kind: "commitMessage" } | { kind: "pullRequest"; base: string; baseRepository: string | null };
+export interface GitText {
+  title: string;
+  body: string;
+}
+
 export type GitOperation =
   | { action: "stage"; paths: string[] }
   | { action: "unstage"; paths: string[] }

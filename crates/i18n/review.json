@@ -1509,6 +1509,25 @@
     "native-later": "73b6e48a1b552d112502d37a7b7870436efc5ea1de0bca58ccf12d6ae15d3a0c",
     "native-start_fresh": "652aceea790a47a67dd6201d09a2c66160178bbfe1ae2a7ecbc7bb6733334f56",
     "native-fork_chat": "dfbcbb359d995a3ca3a23a0a6ca852c166aa84f2c40c9b13c86a5bc57a5ec6d8",
+    "native-edit_from_here": "c72e5d059e24166b40a0ed9dfd4d97d7130e0daec362b313304e566d4e2008c3",
+    "native-rewind_title": "cc70333f19fa39dc1b38419b44dbecd647d777f8e399b3ae730e7ca61654affe",
+    "native-rewind_body": "35359e6d3cadd43df2e3429f3e3dcfbe81a140554bffd4dd19e0a6a63dae7566",
+    "native-rewind_stops_work": "bda2ea56b6fbb74da16fb434d683b83c76fecece85125f20c6a4b6b3f5f95f87",
+    "native-rewind_files_changed_plural": "1a47c47cc3c8d0c1e2bd80de086105beb0c21ec7c99b87282fe9d1931946fdb0",
+    "native-rewind_more_files_plural": "9d7c77df902fcff003db2423decec1698b81721d043c17ee2a59bcdfdfb0fe60",
+    "native-rewind_files_note": "b18148d542ce79f10e47d12c1c3869d04d1ddda19736a9ceb519ad996819841a",
+    "native-rewind_keep_files": "fad325969a24106780b6f0f1ada01d4480cefb52fa42d9c2841a87afe740adc1",
+    "native-rewind_put_back": "2a77d896ead228e99a45fa6db98cf0a60e9d7ebbb19d09b8cc877f7fa79ffc8b",
+    "native-rewind_go_back": "6aadac2f2b7a6b8e3e01909529190a0c2910592cfb85f5d65901b37c820236fa",
+    "native-rewind_files_no_worktree": "054d20a5b6139038cac42dd8eedf9380f18cfe0e4b53bb2fa91f41f9228060c0",
+    "native-rewind_files_shared": "bd10d72045f3db812d7b095d58748cf69c92c5fa11d04081f4dfe1f217315512",
+    "native-rewind_files_conflicts": "0e31713bf37384552da5200d89f6d54fc83c7f0dce0ea3630b50ffa9206a78a7",
+    "native-rewind_files_no_copy": "dcb52c41c82c93b128db404b14d82c6b424596b07ded9b18e6be9cc45c877ea0",
+    "native-rewind_went_back_plural": "70850b59a14786b0b2b5a9f3822a811e0539b0763f8b0b11ec43365b3bb114e2",
+    "native-rewind_files_too": "c1da1aab5217a68a2eacd7bc71cc348de8d3c63b4978905ea71ab154a6e07932",
+    "native-rewind_files_left": "73238e4696e88bb6a818feba2a13e035fe3f1fb40e9af18ddd902d315902f7c9",
+    "native-rewind_failed": "1eb964532e20e1cfd4b0f8edb1e0d8c6aae242a508d544c6dccdcebfd482de54",
+    "native-rewind_undo_failed": "77dd0faf2fe3b0a049f464218a8b820900ffd1934b5212aaff5cb4ae429c3dda",
     "native-preview_generated_image": "37e3ed57eef17a546a7448b5f9b7abd7dc103fda705c4218f3232566241d77e8",
     "native-loading_generated_image": "a06c8a9898a09d42e87ddd2152ecc3ac7e84ddb5360f264683bf0857b595f2fe",
     "native-generated_image_unavailable": "7cb1965b85b504f7e613666f4e3ebec9d84521a1a77dac9e87d51445dab8cb95",
@@ -1581,8 +1600,32 @@
     "native-start_relay_when_zuse_opens": "4bf525466b1132d7786e1609d3afc54a42ad92c97b14f63e624bee90fa0641eb",
     "native-relay_url": "2becdd12010be0ec18d1089d7b1db4869349fd914bd6f5ea84a157ea0095a1a5",
     "native-host_credential": "5e2f4fe7d88d45222ce9ecad407a6087a986f90c98108bfbbe3b63a31a944ce7",
-    "native-thread_names": "8527eec05c4d6e97f2e812dd4833ad5860c258e9b103da39d61c0fe6d89a16bc",
     "native-thread_naming": "1f7ba0b29b74552bcbaf838a8b014cd8adcd6e5206834586df8fb5c1f4ae2b86",
+    "native-git_write": "3f00927a719345edd4a8316599d3b328857987547f8884306861161ffa09647e",
+    "native-git_write_commit": "a07c93ff7a4c457f5758cabf8cd4e70dad3c605124eff49a88c705948b7ab9ae",
+    "native-git_write_stage_first": "d18dc7906a50f2f024b00155776287d48ccc7f2815220ab6cec73d2413ef37fd",
+    "native-git_write_pull_request": "71d55a8b7216cbf36cc3bf66f8bb3273c0235a625038476747eb3712ead32f14",
+    "native-git_write_replaced": "d961a0ee643aca157e781fbd8010224f26d49c03a1acc4fde9a75397d5f15279",
+    "native-git_write_failed": "19dd31afee117025be381a2dd643ea04eeb66e77fc1859ede604063bc49bedf6",
+    "native-git_write_timed_out": "249d4e1317fbe2bac6ca5466d80b29dfbbfdfa1b2b48547a1fafe2e820bc29c8",
+    "native-git_changes_plural": "e143e36e0e099949c6d6b79d8e56bfac1e374a37d92770b757e4561ae6d1b540",
+    "native-git_staged": "1ea7dc95976d976a46c5effabaaf50101a4ed885d2b25eb32965e0c31acdda33",
+    "native-git_commit_files_plural": "1f5a5357dbe95bf8ef45ac7e2537ffe4d3a5d6bbe5fbab97af08356ba855ab37",
+    "native-git_default_branch": "411aa61aea55ac6586ddf27a30aa7594dd3853a5a35b228083d757a612a5786a",
+    "native-git_create": "4759498ac2a719c619e2c8cf8ee60af2d2407425e95d308eb208425b2a6d427a",
+    "native-git_other_repository": "fb5db140978e4c8c3c848cd58109afc444d0504fcd530409a6e823433d6e6e4c",
+    "native-diff_nothing_new": "13dd2550df5bcfa36081531bb9a50575022706e5616bc23ef37b5a93d157698d",
+    "native-diff_nothing_new_on": "59658f9b3689027e473725951f8dd9761390fdb371d481c4b3cd7ab794051c6f",
+    "native-diff_nothing_new_hint": "acbd926a66a0fb78463c34b150d3a3273d97cb0cc1ad14f3d39f5f20eeb65c14",
+    "native-diff_all_committed": "d20d19c97d647e9082fe79598d2159464318ea5f772f701c32473c19719352f2",
+    "native-diff_nothing_this_turn": "a54b336040ff708373f3bb24e9009e73b58090c5077681635424aa058f859398",
+    "native-diff_show_branch": "690ffb478b3e4efcc58b949b2631e5517e28c8c65337a56c46cf42f07e76ee5a",
+    "native-writing": "a8bfae3eee941527f2568d7e1ae4d526cc1c764fd09ee1e62deb13e5f00c6078",
+    "native-writing_model": "2ebdca067028bc7f3148cfda08f30ca7faf7433d7d33f54530d639a8ceda41c5",
+    "native-writing_model_description": "e05bb48fd3fee08415bcabe91ab8e045fa626dc7bba6c300555bb456ad2ee830",
+    "native-git_instructions": "b72a57c4e08c0753ba977fdca9a7ce338ce819cac2f867804d0460c00789397d",
+    "native-git_instructions_description": "ba26bb964ab1e52fe66b2658fbf74826f4a58ca49d9b292abcfbc089240939ab",
+    "native-git_instructions_placeholder": "74d931dcad5bcd359eef9d7dc81149e9c42b1ae63bd34b81f2729a1dbf57abdd",
     "native-refresh_saved_naming_choice": "887f4473e460a29ef55cef6f9c935910108ac8467065dc76b55845a14cf7db1f",
     "native-use_this_folder": "30cbaeca91c8e904dbd231d41d7e98b9c065647d6cd813e234589f983591d6a4",
     "native-use_the_default_worktree_location": "6a3bf044cf812a07d5a166064a549569d14c08a4e4f2606d15e4c725b267656d",
@@ -1752,8 +1795,6 @@
     "native-localhost_opens_on_this_device_open_a_detected_preview_from_a_new_tab_to_reach_y_6c40a9dc": "6c40a9dcc06c025366db5e25f87fedcd34e33e20bc2c5e369e032a33877f8282",
     "native-no_saved_permissions_yet_choose_always_allow_on_an_approval_prompt_to_save_one": "27b0a8e9e80d0f5e898b9d5477a85f2c9f89557e8e254570dddfe9fc289e3663",
     "native-only_allow_once_is_available_for_this_request": "c767375c1150ea5d3befe271e9defd41d477df79076a2c4e487db646de1b6bb5",
-    "native-dictate_prompts_using_your_codex_account": "5daf6976b86fb8f72884b243d7bc48b0338fd24749aaac090b00a8bd97192cb1",
-    "native-hold_the_microphone_beside_the_model_to_record_release_to_transcribe_into_your_d_b5fd35ed": "b5fd35ed2b396ff80e71a8d84fe9db54efd4098dc240033e9184858addac5e56",
     "native-large_file_preview_is_truncated_and_read_only": "964f0dd58879496abeea38f18916a6f1b16b9fe562375157b7e318c6ae305dfa",
     "native-zuse_finds_light_and_dark_variants_automatically": "ecf859c98178f4f8708de1807ac6f5392dd79ca83a591b92f7c419837485e59f",
     "native-themes_colors_fonts_and_motion_for_this_app": "4ac83f50b05b9d0f7b7a45ed919584aab6b8b1e3b3d4296f741d9dbe38708ef1",
@@ -2042,6 +2083,72 @@
     "native-prompt_link_replace": "e1023026eb47a8e5c5cf7bb9e3564f5cc6f6a5921f62970538a3d8a98c17b4a7",
     "native-prompt_link_use": "0debe5383ab5ea347fe3b90794a38ae74f3fb7de9689b6d7c09dd0743523d234",
     "native-prompt_link_unavailable": "070c308f3e9364d0bc64ae6cc3e9c548e664cf3e7c0bf17c2be32eb773e43512",
+    "native-dictation_about": "a8ca03261b28b3df15b617533c6e6b3b853144daaff88fa6d22eb078d65923b1",
+    "native-dictation_listener": "b0903c3074632e33b8c2d23dfc1d56ff04b1a06c90f357fed88fe14cd6514627",
+    "native-dictation_system": "fe64f34b0a04509a8e46fa11dc5bb211a5d199fff173d83ddc99e9eebcc15602",
+    "native-dictation_system_note": "027d179aed9724673986e5bdab8ff34b9495496de6801c463a9cdd8b7fc6b81f",
+    "native-dictation_local": "26f9f95a152ffb426e3ed80cf650c2b81ac0694df0cfb5c3c01dbc25fd9f73cf",
+    "native-dictation_local_note": "46e9a276dadf25c0277af77d4d512fba2104150333e2da03f3d16ebea18824ba",
+    "native-dictation_multilingual": "4130ee298b806c4ef4c37ea2d1794dfae7ece448058527b573976ec1e0948dc6",
+    "native-dictation_multilingual_note": "203d6f64f45aa91d5316e3e15f61f697f08430ad898aa165dd8c6508f37a00dc",
+    "native-dictation_codex_note": "aad828f8b35fce8455a20c4b11c4755da0b8f8612f21dc158e6f504a760fbe64",
+    "native-dictation_codex_missing": "5df1000348f0b9216947cdbd4dac396ba064570f8311914eb3799f438ee30cb9",
+    "native-dictation_model": "b2f052de67189a90e795b8a0488b0b78b7a23578fa3534817d3c0063a1aa56ce",
+    "native-dictation_model_size": "622d319c540efbe06dbb6d22fddfaf9b8b81bb937be7e4c1f75509974699c12d",
+    "native-dictation_model_missing": "2d07db0dfc774c842a7b7adeaffb482bd22506f37fc81543e38680199dd544b8",
+    "native-dictation_setup_title": "2145cbdafc809cb7ffc8f7ddd64ac0459b934398f2072cece373d8dceabb2145",
+    "native-dictation_setup_body": "80fed101b8c2003ccdb632a362b27a04e80585fde1aab96e71eae67a5e3c15d5",
+    "native-dictation_download": "b6b82594935238be0d3324a310fa40e2dd0427e998806d0158dc9484e0ab4320",
+    "native-dictation_download_system": "d6eafe82359100423c93c5ce53c352c1b51ca1e699215fcec3f5c5dd9bf12d24",
+    "native-dictation_other": "2cbe84655eb2917c30d6957b5d45b67d5b0d26aa705570846bec4e8df8128822",
+    "native-dictation_downloading": "72a51d94c850c0f8143bfea5eb7fdaff4b82a49d3c12e51e1a19ea9c054faa08",
+    "native-dictation_downloading_note": "8e8475ccc21dcf84a02e3964b268427ea98a45592235e8ba7b1a1a4984e7ce84",
+    "native-dictation_progress": "95c40cf89b7fddc535eb22ccff6d77232d91fdc32eff980637e532dd96d7043c",
+    "native-dictation_checking": "35a01090f101bc25e06dd9e7eefeb0e1d9d3d2e51ca2a63fbc747d4dfb41ba2a",
+    "native-dictation_ready_title": "fd623c3ca051229091ce2512097bd9d0e79de61e6063a2e928446716ed9cdec9",
+    "native-dictation_ready": "124b00af971ef1df8c6b484f080fddef5c87c731219a249dfcf787e37ead5e36",
+    "native-dictation_off": "7884ca3bae1137d29c98ca98119b68a59e5d9833bc826d21c63f0613f34b1a2b",
+    "native-dictation_off_body": "48d6c33c2f122a6ef65d9cbdb8683193800c6bb35877afeefc894d7e2b8e58e0",
+    "native-dictation_turn_on": "5a1f096a0d8d767454ccb576f4fad61a5f204e942257554bdeb95b1ef7206409",
+    "native-dictation_failed_title": "9fcdb626dbc521fcf853b51e85f27b4d177f177f1cdc627995e64b98599569c8",
+    "native-dictation_problem_connection": "481859b689b0d0d9de1e27b3a0a25004f32d7624f412f8f80e0188cb3e3d54f2",
+    "native-dictation_problem_disk": "c9637f82e0ab23b30562dffb34ab3855b58cc8460f2393793ba47dc9eabdc9b6",
+    "native-dictation_problem_checksum": "e0143be1981c93a509f53c6f404a9377d7223af7cb7bd18d6e9fe205c3b1edd6",
+    "native-dictation_problem_other": "9261288e8f0fc5d3ad83b03b1ed3aa45e4e3eb9ee60a5590db713d6f5c986300",
+    "native-dictation_none_title": "5ee4f6eb65ed9cac7de6f6d28cf4f4c3984bdf7017583bec38a6416f7b8fad9a",
+    "native-dictation_none": "4ef75d5564b1051dd9ee463acd3cfeb78c7f9216da662d976626ae9393d7e22a",
+    "native-dictation_outdated_title": "d80b1b467f383bf7515428422c657a46e45e40397884b66b80a879c7a0f09d94",
+    "native-dictation_outdated": "dbc2d85e186ec81f5b07df02540a2e2e85485807c2f1e85aac859216211714cc",
+    "native-dictation_how": "b8bbb9bd21d4109c0442c8290a4ffb98779b84a7657d0b2fe4feb491dd23a0c4",
+    "native-dictation_shortcut": "aa0e9ee54bc5bd478179d7faa0cb8f465a8607ec71f9ea99937c6ff5af8d8dc4",
+    "native-dictation_words": "0dca9caa88b9501a8bd72b779d5aae5c037b00c0a5bff8b14c365d504fb71c3d",
+    "native-dictation_words_about": "5efc81cd7f4bac727e503efc97bc55bce8bd6fd1c80a5e78f87a3361de33b64d",
+    "native-dictation_word_write": "0437968cb1aa018acbe6dbaa8b357062a8a16a4907afc935b9a7d7040f1199d4",
+    "native-dictation_word_heard": "eded9015c5e40648f77d1c18762fb4a3ba7499d0d2653b96b5ed86a2347416c0",
+    "native-dictation_word_remove": "02101c14eaa5b569145f737185299c8e85abcb4e1bc293d2f0cfe1e5f6cab988",
+    "native-dictation_your_computer": "dced8f39fb9ddf78dbdcbb7e3ffe2a9a3bcad1bdf6f90d965b0532a782e10f80",
+    "native-dictation_web_note": "14dfcaa031af29f83c0b8db9e57e1008242bdfdedf823fcb73a74a0105cb2571",
+    "native-dictation_web_local_note": "26ecc98c36e5f68373a36513528589b8b1a29630e37af0753e4773cd660aaf1b",
+    "native-dictation_web_multilingual": "9ad9be36aa9b01f7b53cbb07b406b5739bb6828eca4678533f46105b7ec90db1",
+    "native-dictation_web_multilingual_note": "1054fb1baeeb6e53fc0e30ef9aecf40e2ef1729fc43fc557e5d7ef17da20f69f",
+    "native-dictation_web_codex_note": "2c48552377db41aeab27bf317447f16b4dc7159f40724ab0ba032e6f4a67540c",
+    "native-dictation_web_setup_title": "a1d3c361fb28c516e4c060a71d17d97eb0bf41b267abf153d710c9eb252e86e3",
+    "native-dictation_web_setup": "e75dddfe6a0cf6b2e16027b8e280b290fc3e276c77d5d2bf4930ffc8692c8602",
+    "native-dictation_web_ready": "04c55d7d00a28010a2e6e85f2fa1d04238a2f780a6a46023416dbe7fb2243760",
+    "native-dictation_web_outdated": "56e957853e71d621b786e509d05a28267f56002542f959b28b2f33e960b3c91d",
+    "native-dictation_web_none": "b08f29e1f54b831ca31f22568084f364756ee81cf476ac3285ae8fde2d47eb0b",
+    "native-dictation_web_model_size": "ec0e3d7f81f47a1ca6b01b7997ca173daf9a09ae35b7eeb24a46e8569133b1aa",
+    "native-dictation_web_how": "f9d312f7288645204b542181ba0bf63f887880c980372610fc8b6090762e2272",
+    "native-dictation_start": "0b7004c8459afc3af4f4509f70882ebe107951ac2c21332fe85446cd8674712a",
+    "native-dictation_web_opening": "bc3b403b47b73cb9c25492b8942d890139d9c77400d5b684b84728b66cd11580",
+    "native-dictation_stop": "5bc3b57324030aadafce7b0347d1bcedcba9e7dba3868c975f71c893c6874df1",
+    "native-dictation_web_cancel": "1645e3b72bb44c2327f9354e7bf8782f204b6f4fab33dbbd87ed97c9feda8355",
+    "native-dictation_web_no_speech": "901fac7e39990dcb923196e75b41a07b9f3bc37f612e7f16a996bc2b64d21110",
+    "native-dictation_web_denied": "f41d60dd0ae0b568ea339139b4a15a4bbf3240746364bb1a046bf223239bed93",
+    "native-dictation_web_no_microphone": "fc89ddd285bb7b40f309ccbacd7cc1749a3743471b6fc516477934c34d1f685d",
+    "native-dictation_web_microphone_failed": "ab8e5f5baece46d02129021ffcb98d1aa4bb8780e2f14544f9a88bf10fd4e5dd",
+    "native-dictation_web_insecure": "116790e7ecb460cf8434a69bc04c630d7c7aabae7f76f106425ac9fd3f049266",
+    "native-dictation_web_failed": "3ab83fbb0cf64adddb695bd8049e57cc235482553d6c9f7f98e26754244053a3",
     "onboarding-onboarding_wizard_skip": "28d03596d24eeb4eab2d6fe21ca1cb95be7cb1fa6f92933db05e2cc4f4cdfa06",
     "onboarding-onboarding_wizard_get_started": "61e8d44ad423a4a0951b21b9d11440a1c23a881fe79335c367f63be251c64800",
     "onboarding-appearance_choose_your_appearance": "d8af3ab96aa105ef97b62d44cadd48deb0e839ddbd788cf6c9ab5f77bd2b833d",
@@ -5086,6 +5193,10 @@
       "telemetry-description": {
         "status": "needs-review",
         "sourceHash": "8c9815d6cab75e124964c5eddb20b5748d8b1c1f841c62234c15c3033cb8f647"
+      },
+      "native-dictation_ready": {
+        "status": "needs-review",
+        "sourceHash": "f77e3190cc7ac4592cbd0535eb3512905db51654d9598d55916bd84007b6b097"
       }
     },
     "zh-Hant": {
@@ -5228,6 +5339,10 @@
       "telemetry-description": {
         "status": "needs-review",
         "sourceHash": "8c9815d6cab75e124964c5eddb20b5748d8b1c1f841c62234c15c3033cb8f647"
+      },
+      "native-dictation_ready": {
+        "status": "needs-review",
+        "sourceHash": "f77e3190cc7ac4592cbd0535eb3512905db51654d9598d55916bd84007b6b097"
       }
     },
     "ja": {
@@ -5370,6 +5485,10 @@
       "telemetry-description": {
         "status": "needs-review",
         "sourceHash": "8c9815d6cab75e124964c5eddb20b5748d8b1c1f841c62234c15c3033cb8f647"
+      },
+      "native-dictation_ready": {
+        "status": "needs-review",
+        "sourceHash": "f77e3190cc7ac4592cbd0535eb3512905db51654d9598d55916bd84007b6b097"
       }
     },
     "de": {
@@ -5512,6 +5631,10 @@
       "telemetry-description": {
         "status": "needs-review",
         "sourceHash": "8c9815d6cab75e124964c5eddb20b5748d8b1c1f841c62234c15c3033cb8f647"
+      },
+      "native-dictation_ready": {
+        "status": "needs-review",
+        "sourceHash": "f77e3190cc7ac4592cbd0535eb3512905db51654d9598d55916bd84007b6b097"
       }
     },
     "ko": {
@@ -5654,6 +5777,10 @@
       "telemetry-description": {
         "status": "needs-review",
         "sourceHash": "8c9815d6cab75e124964c5eddb20b5748d8b1c1f841c62234c15c3033cb8f647"
+      },
+      "native-dictation_ready": {
+        "status": "needs-review",
+        "sourceHash": "f77e3190cc7ac4592cbd0535eb3512905db51654d9598d55916bd84007b6b097"
       }
     },
     "fr": {
@@ -5796,6 +5923,10 @@
       "telemetry-description": {
         "status": "needs-review",
         "sourceHash": "8c9815d6cab75e124964c5eddb20b5748d8b1c1f841c62234c15c3033cb8f647"
+      },
+      "native-dictation_ready": {
+        "status": "needs-review",
+        "sourceHash": "f77e3190cc7ac4592cbd0535eb3512905db51654d9598d55916bd84007b6b097"
       }
     }
   }

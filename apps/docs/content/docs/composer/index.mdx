@@ -25,7 +25,7 @@ Use it to:
 - queue, steer, or send messages while the current turn runs;
 - share a prompt with a [link](/composer/prompt-links) that opens it as a draft;
 - run Zuse and provider commands with `/`, and skills with `$`;
-- dictate a prompt with the ChatGPT account Codex is signed in to.
+- [dictate a prompt](/composer/dictation), on your computer or with Codex.
 
 ## Model picker
 
@@ -36,5 +36,27 @@ Model changes apply to the next message. If a turn is running or messages are qu
 ## Sending while an agent works
 
 Messages you send during a turn join the queue, and agents that support it take them in mid-turn. In **Settings → Keyboard shortcuts**, **Direct steer** makes Enter send to a running agent right away; Alt+Enter always queues. See [Context and attachments](/composer/context-attachments#queue-a-follow-up) for the queue controls.
+
+## Edit from here
+
+Hover a message you sent and click the pencil, **Edit from here**. The chat goes back to just before that message. Its text and attachments return to the composer, ready to change and send. Anything you were already writing stays below them.
+
+The message and everything after it leave the chat on every device, and the agent forgets them too. Claude Code and Codex continue from a copy of their session that ends before the message. Every other agent starts a new session and reads the messages you kept. So do Claude Code and Codex when Zuse can't tell where to cut their session. Memories an agent saved outside the chat stay.
+
+If files changed since that message, Zuse lists them and asks what to do:
+
+- **Keep files** leaves them as they are.
+- **Put files back** returns them to how they were before the message. That includes edits you made yourself since then.
+
+Commits, pushes and anything outside the chat's folder stay as they are. Files that Git ignores are left alone too. Zuse can put files back only when the chat has its own [worktree](/projects/worktrees), no other open chat uses it, and no merge or rebase has conflicts to solve. In every other case the dialog says why your files stay.
+
+**Undo** above the composer returns the messages, the agent's memory and the files. It works until you send a new message. A file that changed after you went back is not overwritten.
+
+- A running turn and background work stop. The dialog says so first.
+- Queued messages stay in the queue, which pauses.
+- Linked pull requests stay linked.
+- A chat that you forked from a removed message keeps its own copy.
+
+Edit from here is in the desktop and browser apps, for chats on your own computers. The computer that runs the chat needs a version of Zuse that supports it. Phones show the same history but have no button. Cloud chats, Intern chats and archived chats don't offer it.
 
 Start with [Modes and permissions](/composer/modes-permissions), then learn [Context and attachments](/composer/context-attachments), [Skills, commands, and MCP servers](/composer/skills-mcp), and [Agent orchestration](/composer/orchestration/). For long-running coordinated work, see [Interns](/composer/interns).

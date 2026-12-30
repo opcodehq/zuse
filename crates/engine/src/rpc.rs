@@ -69,7 +69,9 @@ mod list_watch;
 pub(crate) mod mcp_access;
 mod mcp_apps;
 mod message_search;
+mod phone_widgets;
 pub(crate) mod port_tunnels;
+mod rewind;
 mod running;
 mod simulators;
 mod storage;
@@ -833,10 +835,13 @@ pub struct EngineRpc {
     direct_access: Option<crate::direct_access::DirectAccess>,
     tailscale_access: Option<crate::tailscale_access::TailscaleAccess>,
     interns: Option<crate::interns::Interns>,
+    texts: Option<crate::TextGenerator>,
     chat_search: Option<crate::chat_search::ChatSearch>,
     mcp_access: Option<mcp_access::Access>,
     slack_links: Option<crate::slack_links::SlackLinks>,
     pull_request_links: Option<crate::pull_request_links::PullRequestLinks>,
+    phone_progress: Option<crate::phone_progress::PhoneProgress>,
+    phone_widgets: Option<crate::phone_widgets::PhoneWidgets>,
     model_connections: Option<crate::model_connections::ModelConnections>,
     model_api_keys: Option<crate::harness_vendors::ApiKeys>,
     custom_endpoints: Option<crate::harness_endpoints::CustomEndpoints>,
@@ -876,6 +881,7 @@ pub struct EngineRpc {
     links: Option<std::sync::Arc<LinkCache>>,
     updater: Option<zuse_update::Updater>,
     harness_updates: Option<crate::harness_updates::HarnessUpdateCoordinator>,
+    on_device_speech: crate::dictation::OnDevice,
     engine_info: EngineInfo,
     desktop_import_profile: Option<std::path::PathBuf>,
 }
@@ -930,10 +936,13 @@ impl EngineRpc {
             direct_access: None,
             tailscale_access: None,
             interns: None,
+            texts: None,
             chat_search: None,
             mcp_access: None,
             slack_links: None,
             pull_request_links: None,
+            phone_progress: None,
+            phone_widgets: None,
             model_connections: None,
             model_api_keys: None,
             custom_endpoints: None,
@@ -973,6 +982,7 @@ impl EngineRpc {
             links: None,
             updater: None,
             harness_updates: None,
+            on_device_speech: Default::default(),
             engine_info,
             desktop_import_profile: None,
         }
@@ -1070,6 +1080,11 @@ impl EngineRpc {
         endpoints: crate::harness_endpoints::CustomEndpoints,
     ) -> Self {
         self.custom_endpoints = Some(endpoints);
+        self
+    }
+
+    pub fn with_texts(mut self, texts: crate::TextGenerator) -> Self {
+        self.texts = Some(texts);
         self
     }
 
@@ -1264,6 +1279,16 @@ impl EngineRpc {
         self
     }
 
+    pub fn with_phone_widgets(mut self, widgets: crate::phone_widgets::PhoneWidgets) -> Self {
+        self.phone_widgets = Some(widgets);
+        self
+    }
+
+    pub fn with_phone_progress(mut self, progress: crate::phone_progress::PhoneProgress) -> Self {
+        self.phone_progress = Some(progress);
+        self
+    }
+
     /// Starts the Slack mirror for this engine's account as soon as the
     /// service exists, so linked chats keep syncing with no window open.
     pub fn with_pull_request_links(
@@ -1290,6 +1315,11 @@ impl EngineRpc {
         coordinator: crate::harness_updates::HarnessUpdateCoordinator,
     ) -> Self {
         self.harness_updates = Some(coordinator);
+        self
+    }
+
+    pub(crate) fn with_speech(mut self, speech: crate::dictation::OnDevice) -> Self {
+        self.on_device_speech = speech;
         self
     }
 
@@ -1680,7 +1710,16 @@ impl EngineRpc {
             });
             return Ok(RpcReply::Stream(stream.boxed()));
         };
-        match tokio::time::timeout(deadline, client.call(wire, params)).await {
+        let call = async {
+            // Only text comes back, so a caller who stops waiting stops the
+            // model too. Other calls finish what they were admitted to do.
+            if method == methods::WRITE_GIT_TEXT {
+                client.call_scoped(wire, params).await
+            } else {
+                client.call(wire, params).await
+            }
+        };
+        match tokio::time::timeout(deadline, call).await {
             // Legacy, remove after one release: answered in the old shape.
             Ok(Ok(events)) if method == zuse_protocol::control::INTERN_EVENTS => Ok(
                 RpcReply::Value(zuse_protocol::interns::legacy::events_from_legacy(events)),
@@ -2290,7 +2329,7 @@ fn doc_message_envelopes(
             rx,
             None::<crate::doc_host::TranscriptSnapshot>,
             doc,
-            (None, None, Vec::<zuse_doc::RejectedSend>::new()),
+            (None, None, Vec::<zuse_doc::RejectedSend>::new(), None),
             zuse_doc::TranscriptBaseline::default(),
             window,
             None,
@@ -2299,7 +2338,7 @@ fn doc_message_envelopes(
             mut rx,
             mut prev,
             doc,
-            (mut previous_usage, mut previous_goal, mut previous_rejected),
+            (mut previous_usage, mut previous_goal, mut previous_rejected, mut previous_rewind),
             mut opening_baseline,
             mut window,
             mut previous_history,
@@ -2396,10 +2435,12 @@ fn doc_message_envelopes(
                 // deltas — skip the frame entirely.
                 let usage = doc.context_usage();
                 let thread_goal = doc.thread_goal();
+                let rewind = doc.rewind();
                 let rejected_sends = rejected_sends_for_doc(&doc);
                 if frame.is_empty_delta()
                     && usage == previous_usage
                     && thread_goal == previous_goal
+                    && rewind == previous_rewind
                     && rejected_sends == previous_rejected
                     && replay_baseline.is_none()
                     && history == previous_history
@@ -2408,6 +2449,7 @@ fn doc_message_envelopes(
                 }
                 previous_usage = usage;
                 previous_goal = thread_goal.clone();
+                previous_rewind = rewind.clone();
                 previous_rejected = rejected_sends.clone();
                 let outgoing_history = if history == previous_history {
                     None
@@ -2419,6 +2461,7 @@ fn doc_message_envelopes(
                     frame,
                     context_usage: usage,
                     thread_goal,
+                    rewind,
                     replay_baseline,
                     rejected_sends,
                 };
@@ -2433,7 +2476,12 @@ fn doc_message_envelopes(
                         rx,
                         prev,
                         doc,
-                        (previous_usage, previous_goal, previous_rejected),
+                        (
+                            previous_usage,
+                            previous_goal,
+                            previous_rejected,
+                            previous_rewind,
+                        ),
                         opening_baseline,
                         window,
                         previous_history,
@@ -2497,6 +2545,7 @@ async fn opening_doc_messages_typed_stream(
                 frame: zuse_doc::TranscriptFrame::reset(&entries),
                 context_usage: handle.doc().context_usage(),
                 thread_goal: handle.doc().thread_goal(),
+                rewind: handle.doc().rewind(),
                 replay_baseline: Some(zuse_doc::TranscriptBaseline::capture(&entries)),
                 rejected_sends: rejected_sends_for_doc(handle.doc()),
             },
@@ -3709,6 +3758,16 @@ impl EngineRpc {
         if method == "PrepareDictation" {
             return self.prepare_dictation().await;
         }
+        if matches!(
+            method,
+            methods::WATCH_DICTATION
+                | methods::CHANGE_DICTATION_MODEL
+                | methods::CHANGE_DICTATION_WORDS
+                | methods::WARM_DICTATION
+                | methods::DICTATE
+        ) {
+            return self.dictation(method, params).await;
+        }
         if voice_remote::handles(method) {
             return self.voice_remote(method, params).await;
         }
@@ -3719,6 +3778,23 @@ impl EngineRpc {
                 .await
                 .map_err(|error| RpcError::Failed(error.to_string()))?;
             return RpcReply::value(&value);
+        }
+        if method == methods::FOLLOW_PHONE_PROGRESS {
+            let progress = self.phone_progress.as_ref().ok_or_else(|| {
+                RpcError::Failed("Progress on phones is unavailable here.".into())
+            })?;
+            let request = serde_json::from_value(params)
+                .map_err(|_| RpcError::Failed("Invalid phone.".into()))?;
+            progress
+                .follow(request)
+                .map_err(|error| RpcError::Failed(error.to_string()))?;
+            return RpcReply::value(&serde_json::json!({}));
+        }
+        if matches!(
+            method,
+            methods::SAVE_PHONE_WIDGET | methods::DELETE_PHONE_WIDGET | methods::LIST_PHONE_WIDGETS
+        ) {
+            return self.phone_widget(method, params);
         }
         if crate::source_control::pull_request_review::handles(method) {
             let value = self
@@ -3832,6 +3908,9 @@ impl EngineRpc {
                 | methods::WATCH_GIT_WORKSPACE
         ) {
             return self.git_workspace(method, params).await;
+        }
+        if method == methods::WRITE_GIT_TEXT {
+            return Box::pin(self.write_git_text(params)).await;
         }
         if matches!(
             method,
@@ -5585,6 +5664,15 @@ impl EngineRpc {
                 self.workspace.import_chat_row(&chat).map_err(failed)?;
                 RpcReply::value(&chat)
             }
+            zuse_protocol::rewind::PREVIEW_REWIND => {
+                RpcReply::value(&self.preview_rewind(parse_params(params)?).await?)
+            }
+            zuse_protocol::rewind::REWIND_CHAT => {
+                RpcReply::value(&self.rewind_chat(parse_params(params)?).await?)
+            }
+            zuse_protocol::rewind::UNDO_REWIND => {
+                RpcReply::value(&self.undo_rewind(parse_params(params)?).await?)
+            }
             methods::FOCUS_CHAT => {
                 let p: ChatParams = parse_params(params)?;
                 self.doc_host
@@ -6509,7 +6597,9 @@ impl EngineRpc {
                                 .base_ref
                                 .as_deref()
                                 .ok_or_else(|| RpcError::Failed("baseRef required".into()))?;
-                            let base = crate::diff_sync::merge_base(root, base_ref)
+                            let base = self
+                                .repos
+                                .fork_point(root, base_ref)
                                 .await
                                 .map_err(|e| RpcError::Failed(e.to_string()))?;
                             crate::diff_sync::capture_diff_against(&self.repos, root, Some(&base))
@@ -6548,6 +6638,7 @@ impl EngineRpc {
                         checkout_id: identity.id,
                         device_id: self.doc_host.device_id().to_string(),
                         cwd: identity.root.to_string_lossy().to_string(),
+                        branch: Some(snapshot.branch),
                         patch: snapshot.patch,
                         files: snapshot.files,
                         additions: snapshot.additions,
@@ -6683,7 +6774,7 @@ impl EngineRpc {
                                 .base_ref
                                 .as_deref()
                                 .ok_or_else(|| RpcError::Failed("baseRef required".into()))?;
-                            let base = Box::pin(crate::diff_sync::merge_base(root, base_ref))
+                            let base = Box::pin(self.repos.fork_point(root, base_ref))
                                 .await
                                 .map_err(|error| RpcError::Failed(error.to_string()))?;
                             let snapshot = Box::pin(crate::diff_sync::capture_diff_against(

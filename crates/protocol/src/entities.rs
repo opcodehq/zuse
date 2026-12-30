@@ -1059,7 +1059,7 @@ pub enum WorkspaceFileChangeKind {
     Renamed,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DiffFileSummary {
     pub path: String,
@@ -1124,6 +1124,9 @@ pub struct CheckoutDiff {
     pub checkout_id: String,
     pub device_id: String,
     pub cwd: String,
+    /// The branch checked out there now. Older hosts leave it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
     pub patch: String,
     pub files: Vec<DiffFileSummary>,
     pub additions: u32,

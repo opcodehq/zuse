@@ -1,0 +1,10 @@
+# Selected only by deploy.py when api.env names a push key: running chats on phones.
+services:
+  api:
+    volumes:
+      - type: bind
+        source: ${ZUSE_CONFIG_DIR:?}/phone-push
+        target: /run/zuse/phone-push
+        read_only: true
+        bind:
+          create_host_path: false

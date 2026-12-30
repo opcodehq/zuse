@@ -114,7 +114,17 @@ BOXD_BILLING_ENABLED=true
 BOXD_ADAPTER_ENABLED=true
 BOXD_BILLING_CUTOVER_AT=<RFC 3339, whole second>    # first settled window
 CLOUD_SNAPSHOT_BILLING_CUTOVER_AT=<RFC 3339>        # snapshot storage
+ZUSE_APNS_KEY_FILE=/run/zuse/phone-push/apple.p8    # optional, live progress on iPhones
+ZUSE_APNS_KEY_ID=...                                # the key's id at Apple
+ZUSE_APNS_TEAM_ID=...
+ZUSE_FCM_ACCOUNT_FILE=/run/zuse/phone-push/google-account.json    # optional, on Android phones
+ZUSE_FCM_CLIENT_FILE=/run/zuse/phone-push/google-services.json
 ```
+
+The push files live in `<environment>/phone-push/` on the host, as Apple and
+Google give them out, with the same owner and mode as the GitHub App's files.
+Without them phones say that live progress is not available.
+`internal-docs/phone-progress.md` says where each one comes from.
 
 `deploy.py` reacts to `entitled`:
 

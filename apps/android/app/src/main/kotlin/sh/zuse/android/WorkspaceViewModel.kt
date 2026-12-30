@@ -11,6 +11,7 @@ import java.util.UUID
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.serialization.Serializable
@@ -320,6 +321,15 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     /** The open computer's pull requests, read through its own GitHub CLI. */
     val pullRequests = PullRequestStore(this)
 
+    /** What other apps shared, on its way into a chat. */
+    val progress
+        get() = app.progress
+
+    val homeWidgets
+        get() = app.homeWidgets
+
+    val sharing = Sharing(this, app.shares, viewModelScope)
+
     /** The open computer's Interns, their issues and Drive, and the commands that change them. */
     val interns = InternStore(this)
 
@@ -386,14 +396,23 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun handleLink(uri: Uri) {
+        if (uri.host == "chat") {
+            uri.lastPathSegment?.let(::openChatLink)
+            return
+        }
+        if (uri.host == "widget") return app.homeWidgets.open(uri)
         if (uri.host == "fixture" && BuildConfig.DEBUG) {
             val address = uri.getQueryParameter("address") ?: return
             require(java.net.URI(address).host in listOf("127.0.0.1", "localhost"))
-            connect(Source.Device(SavedDevice(uuid(), "Local test fixture", address, "")))
+            connect(Source.Device(SavedDevice(uuid(), uri.getQueryParameter("name") ?: "Local test fixture", address, "")))
             return
         }
         if (uri.host == "preview" && BuildConfig.DEBUG) {
-            loadPreview(uri.getQueryParameter("large") == "true")
+            loadPreview(uri.getQueryParameter("large") == "true", uri.getQueryParameter("widgets") == "true")
+            uri.getQueryParameter("progress")?.let { chats ->
+                signedIn = true
+                viewModelScope.launch { app.progress.showSamples(chats.toInt()) }
+            }
             return
         }
         if (uri.host == "auth")
@@ -402,11 +421,12 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                 signedIn = account.signedIn
                 startOutbox()
                 refreshCloud()
+                app.progress.refresh()
             }
         else pairingLink = uri.toString()
     }
 
-    private fun loadPreview(large: Boolean) {
+    private fun loadPreview(large: Boolean, widgets: Boolean) {
         if (!BuildConfig.DEBUG) return
         disconnect()
         usageSamples = UsageSamples.computers
@@ -507,7 +527,10 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                         ),
                     )
                 }
-            else samples
+            else if (widgets) {
+                app.homeWidgets.showSamples()
+                WidgetSamples.messages(session.id)
+            } else samples
         transcript = Transcript()
         transcript.restore(rows)
         rebuildRows()
@@ -518,6 +541,8 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     fun signOut() = action { clearAccount() }
 
     private suspend fun clearAccount() {
+        app.progress.signOut()
+        app.homeWidgets.forget { it == WidgetShelf.CLOUD || it.startsWith("computer:") }
         app.outbox.stop()
         if (source is Source.Cloud || source is Source.Computer) disconnect()
         val identity = account.identity
@@ -541,6 +566,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         cloudChoices = CloudChatChoices()
         vault.write("cloud-chat-choices", null)
         NewChatMemory.erase()
+        sharing.signedOut()
         cloudChats.clear()
         pendingCloudActions.clear()
         cloudRequestsBusy.clear()
@@ -1242,6 +1268,43 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         } else openInboxChat(inbox.target, session)
     }
 
+    /** Grows with each [showChat], so a chat that was already open is brought up too. */
+    var chatsShown by mutableIntStateOf(0)
+        private set
+
+    /** Opens a chat from outside the lists, like a link or a share, and brings up its page. */
+    fun showChat(row: ChatRow) {
+        openChat(row)
+        chatsShown++
+    }
+
+    /** Opens a chat by its id, once the lists have it: a link can start the app. */
+    private fun openChatLink(chatId: String) = action {
+        val row =
+            withTimeoutOrNull(CHAT_LINK_WAIT_MS) {
+                snapshotFlow { chatRows().firstOrNull { !it.archived && it.goesBy(chatId) } }.filterNotNull().first()
+            }
+        if (row != null) showChat(row)
+        else {
+            error = "That chat isn’t on this phone."
+            sharing.chatMissing(chatId)
+        }
+    }
+
+    /** A cloud chat's computer and the server's pushes know it by its session. */
+    private fun ChatRow.goesBy(id: String): Boolean {
+        val cloud = cloudChat(this)
+        return id == chatId || (cloud != null && (id == cloud.sessionId || id == cloud.initialSessionId))
+    }
+
+    /** The open chat, as the home list knows it; null on another of its sessions. */
+    val openChatId: String?
+        get() {
+            val open = selectedSession?.id
+            val chat = (source as? Source.Cloud)?.chat ?: return open
+            return chat.chatId.takeIf { open == chat.sessionId }
+        }
+
     /** Opens a chat that sits outside the project lists, like an Intern's conversation or thread. */
     fun openListedElsewhere(session: Session) {
         newChatOpen = false
@@ -1265,8 +1328,13 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     /** Clears a message that went through, unless it was changed since into another one. */
     fun newChatSent(message: String, files: List<String>) {
         if (newChatPrompt.trim() != message.trim() || newChatFiles.map { it.id } != files) return
+        clearNewChat()
+    }
+
+    private fun clearNewChat() {
         newChatPrompt = ""
         newChatFiles.clear()
+        sharing.newChatDone()
     }
 
     /** Files already on a computer, so a retry doesn't send them again. Keyed by computer and file. */
@@ -1288,6 +1356,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun removeNewChatFile(file: NewChatFile) {
         newChatFiles.remove(file)
+        sharing.leftNewChat(file.id)
     }
 
     /** The computer keeps these until the chat that uses them starts, so they go first. */
@@ -1298,13 +1367,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         return newChatFiles.toList().map { file ->
             newChatUploads["$scope|${file.id}"]
                 ?: withContext(Dispatchers.IO) {
-                    val cache = java.io.File.createTempFile("attachment", null, app.cacheDir)
-                    try {
-                        copy(file.uri, cache)
-                        CanonicalWorkspace(client).upload(cache, file.name, file.mime)
-                    } finally {
-                        cache.delete()
-                    }
+                    onThisPhone(file.uri) { CanonicalWorkspace(client).upload(it, file.name, file.mime) }
                 }.also { newChatUploads["$scope|${file.id}"] = it }
         }
     }
@@ -1516,6 +1579,8 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun closeNewChat() {
         newChatOpen = false
+        // Nothing left of what was being written.
+        if (newChatPrompt.isBlank() && newChatFiles.isEmpty()) clearNewChat()
         createError = null
     }
 
@@ -1711,7 +1776,13 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             }
 
             override fun connected(connection: ComputerConnection) {
-                if (!connection.isCloud) markSeen(connection.key)
+                if (!connection.isCloud) {
+                    markSeen(connection.key)
+                    connection.client?.let {
+                        app.progress.connected(it)
+                        app.homeWidgets.connected(connection.key, it)
+                    }
+                }
             }
 
             override fun lastConnected(connection: ComputerConnection) {
@@ -2036,6 +2107,8 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     fun setForeground(value: Boolean) {
         if (foreground == value) return
         foreground = value
+        app.progress.foreground = value
+        if (value) app.homeWidgets.refresh()
         if (!value) {
             persistDraft()
             connectionJob?.cancel()
@@ -2651,6 +2724,15 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         scheduleInputs()
     }
 
+    /** Adds shared text after what is written, and saves it before returning. */
+    suspend fun addToDraft(text: String) {
+        val key = selectedSession?.let(::archiveKey) ?: return
+        updateDraft(SharedText.append(draft, text))
+        inputJob?.cancel()
+        val inputs = inputsSnapshot()
+        vault.updateMetadata(key) { it.withInputs(inputs) }
+    }
+
     private fun persistDraft() {
         inputJob?.cancel()
         if (!inputsReady) return
@@ -2695,7 +2777,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun send() = action {
-        if (selectedSession == null || !inputsReady || sending || uploading ||
+        if (selectedSession == null || !inputsReady || sending || uploading || sharing.here.isNotEmpty() ||
             (draft.isBlank() && attachments.isEmpty()))
             return@action
         if (!AIConsent.request()) return@action
@@ -3750,8 +3832,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                 .copy(cloud = false)
         }
         if (epoch == generation) {
-            newChatFiles.clear()
-            newChatPrompt = ""
+            clearNewChat()
             focusComposer = true
             newChatOpen = false
             selectSession(created)
@@ -3988,107 +4069,120 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         return name to (resolver.getType(uri) ?: "application/octet-stream")
     }
 
-    /** Copies a picked file to [target]; its size in bytes. */
-    private suspend fun copy(uri: Uri, target: java.io.File): Long {
-        var total = 0L
-        app.contentResolver.openInputStream(uri)?.use { input ->
-            target.outputStream().use { output ->
-                val buffer = ByteArray(64 * 1024)
-                while (true) {
-                    currentCoroutineContext().ensureActive()
-                    val count = input.read(buffer)
-                    if (count < 0) break
-                    total += count
-                    require(total <= 100L * 1024 * 1024) { "Attachments must be 100 MB or smaller." }
-                    output.write(buffer, 0, count)
+    /** Runs [use] on a file here: the shared one itself, or a copy of one another app holds. */
+    private suspend fun <T> onThisPhone(uri: Uri, use: suspend (java.io.File) -> T): T {
+        if (uri.scheme == "file") return use(java.io.File(requireNotNull(uri.path)))
+        val cache = java.io.File.createTempFile("attachment", null, app.cacheDir)
+        try {
+            val input = app.contentResolver.openInputStream(uri) ?: throw ClientException("Could not open this file.")
+            input.use { from ->
+                cache.outputStream().use { to ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val count = from.read(buffer)
+                        if (count < 0) break
+                        to.write(buffer, 0, count)
+                    }
                 }
             }
-        } ?: throw ClientException("Could not open this file.")
-        return total
+            return use(cache)
+        } finally {
+            cache.delete()
+        }
     }
 
     /** Adds files to the open chat's message, one after another. */
     fun attach(uris: List<Uri>) = action {
         val current = sessionGeneration
-        for (uri in uris) if (current == sessionGeneration) upload(uri)
+        for (uri in uris) {
+            if (current != sessionGeneration) return@action
+            attaching { chat ->
+                val (name, mime) = describe(uri)
+                onThisPhone(uri) { upload(it, name, mime, chat) {} }
+            }
+        }
     }
 
-    private suspend fun upload(uri: Uri) {
-        if (uploading || !synced) return
-        val session = selectedSession ?: return
+    /** Adds a file of this app's to the open chat's message; false when the chat can't take one now. */
+    suspend fun attach(file: java.io.File, name: String, mime: String, progress: (Float) -> Unit): Boolean =
+        attaching { chat -> upload(file, name, mime, chat, progress) }
+
+    /** The chat a file goes to, whatever is on screen by the time it is sent. */
+    private class Receiver(val client: RpcClient, val session: Session, val cloud: Boolean)
+
+    private suspend fun attaching(upload: suspend (Receiver) -> JsonElement): Boolean {
+        if (uploading || !synced) return false
+        val session = selectedSession ?: return false
         val key = archiveKey(session)
         val current = sessionGeneration
-        val client = rpc ?: return
+        val chat = Receiver(rpc ?: return false, session, source is Source.Cloud)
         uploading = true
         try {
-            val ref =
-                withContext(Dispatchers.IO) {
-                    val (name, mime) = describe(uri)
-                    val cache = java.io.File.createTempFile("attachment", null, app.cacheDir)
-                    try {
-                        val total = copy(uri, cache)
-                        if (client.canonical)
-                            return@withContext CanonicalWorkspace(client).upload(cache, name, mime)
-                        val uploadId = uuid()
-                        val chunk = ByteArray(2 * 1024 * 1024)
-                        var offset = 0L
-                        var result: JsonElement = JsonNull
-                        cache.inputStream().use { input ->
-                            do {
-                                ensureActive()
-                                var size = 0
-                                while (size < chunk.size) {
-                                    val read = input.read(chunk, size, chunk.size - size)
-                                    if (read < 0) break
-                                    size += read
-                                }
-                                val base =
-                                    obj(
-                                        "sessionId" to session.id.json(),
-                                        "mimeType" to mime.json(),
-                                        "originalName" to name.json(),
-                                        "bytes" to
-                                            Base64.encodeToString(
-                                                    chunk.copyOf(size),
-                                                    Base64.NO_WRAP,
-                                                )
-                                                .json(),
-                                    )
-                                result =
-                                    if (total <= chunk.size) client.call("attachments.upload", base)
-                                    else
-                                        client.call(
-                                            "attachments.uploadChunk",
-                                            JsonObject(
-                                                base +
-                                                    mapOf(
-                                                        "uploadId" to uploadId.json(),
-                                                        "offset" to offset.json(),
-                                                        "totalBytes" to total.json(),
-                                                    )
-                                            ),
-                                        )
-                                offset += size
-                                require((offset == total) == (result != JsonNull)) {
-                                    "The file upload did not complete."
-                                }
-                            } while (offset < total)
-                        }
-                        require(result.text("id") != null)
-                        obj(
-                            "id" to result.field("id"),
-                            "mimeType" to mime.json(),
-                            "originalName" to name.json(),
-                        )
-                    } finally {
-                        cache.delete()
-                    }
-                }
+            val ref = withContext(Dispatchers.IO) { upload(chat) }
             vault.updateMetadata(key) { it.copy(attachments = it.attachments + ref) }
-            if (current == sessionGeneration) attachments.add(ref)
+            // Also when the chat was opened anew meanwhile, as a link to it does.
+            if (selectedSession?.let(::archiveKey) == key) attachments.add(ref)
+            return true
         } finally {
             if (current == sessionGeneration) uploading = false
         }
+    }
+
+    /** Sends a file to the chat's computer. Your own computers take any size. */
+    private suspend fun upload(
+        file: java.io.File,
+        name: String,
+        mime: String,
+        chat: Receiver,
+        progress: (Float) -> Unit,
+    ): JsonElement {
+        val client = chat.client
+        if (chat.cloud && file.length() > CloudLaunchFiles.MAXIMUM_BYTES)
+            throw ClientException("$name is too large. Cloud chats take files up to 20 MB.")
+        if (client.canonical) return CanonicalWorkspace(client).upload(file, name, mime, progress)
+        val total = file.length()
+        if (total > 100L * 1024 * 1024) throw ClientException("Update Zuse on the computer to send it files over 100 MB.")
+        val uploadId = uuid()
+        val chunk = ByteArray(2 * 1024 * 1024)
+        var offset = 0L
+        var result: JsonElement = JsonNull
+        file.inputStream().use { input ->
+            do {
+                currentCoroutineContext().ensureActive()
+                var size = 0
+                while (size < chunk.size) {
+                    val read = input.read(chunk, size, chunk.size - size)
+                    if (read < 0) break
+                    size += read
+                }
+                val base =
+                    obj(
+                        "sessionId" to chat.session.id.json(),
+                        "mimeType" to mime.json(),
+                        "originalName" to name.json(),
+                        "bytes" to Base64.encodeToString(chunk.copyOf(size), Base64.NO_WRAP).json(),
+                    )
+                result =
+                    if (total <= chunk.size) client.call("attachments.upload", base)
+                    else
+                        client.call(
+                            "attachments.uploadChunk",
+                            JsonObject(
+                                base +
+                                    mapOf(
+                                        "uploadId" to uploadId.json(),
+                                        "offset" to offset.json(),
+                                        "totalBytes" to total.json(),
+                                    )
+                            ),
+                        )
+                offset += size
+                require((offset == total) == (result != JsonNull)) { "The file upload did not complete." }
+            } while (offset < total)
+        }
+        require(result.text("id") != null)
+        return obj("id" to result.field("id"), "mimeType" to mime.json(), "originalName" to name.json())
     }
 
     /**
@@ -4132,6 +4226,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             lastSeen.remove(linkedKey)
             syncConnections()
             vault.write("catalog:$linkedKey", null)
+            app.homeWidgets.forget { it == linkedKey }
             refreshCloud()
         }
         if (device != null) forget(device)
@@ -4147,6 +4242,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         lastSeen.remove("device:${device.id}")
         knownRoutes.remove(device.id)
         vault.write("catalog:device:${device.id}", null)
+        app.homeWidgets.forget { it == "device:${device.id}" }
         syncConnections()
     }
 
@@ -4820,6 +4916,9 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         private const val BACKGROUND_GRACE_MS = 120_000L
         private const val DIRECT_BEFORE_SSH_MS = 8_000L
 
+        /** How long a chat a link names may take to be listed: its computer answers first. */
+        private const val CHAT_LINK_WAIT_MS = 15_000L
+
         /** The same for a paired computer that is on the account too. */
         private const val DIRECT_BEFORE_ACCOUNT_MS = 4_000L
         private const val SSH_BEFORE_ACCOUNT_MS = 20_000L
@@ -4830,6 +4929,9 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     override fun onCleared() {
         releaseRpc()
         allConnections.forEach { it.close() }
+        app.progress.computers = { emptyList() }
+        app.homeWidgets.computers = { emptyMap() }
+        app.homeWidgets.openComputer = { null }
         super.onCleared()
     }
 
@@ -4837,6 +4939,10 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     // at once carries straight on.
     init {
         viewModelScope.launch { app.outbox.events.collect(::outboxChanged) }
+        sharing.start()
+        app.progress.computers = { connections.values.mapNotNull { it.client } }
+        app.homeWidgets.computers = { connections.mapValues { it.value.client } }
+        app.homeWidgets.openComputer = { currentPlace.takeIf { it != CLOUD_PLACE } }
         action {
             vault.read("devices")?.let {
                 devices.addAll(WireJson.decodeFromString<List<SavedDevice>>(it))
@@ -4858,6 +4964,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
             }
             account.hydrate()
             signedIn = account.signedIn
+            app.progress.refresh()
             startOutbox()
             // Records from before the vault kept an index join it, so deleting the account can
             // tell them apart.

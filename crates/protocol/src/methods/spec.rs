@@ -8,8 +8,8 @@
 use super::*;
 use crate::{
     automation, cloud_orchestration, computer_tasks, control, creation_source, custom_acp,
-    external_chat, handoff, interns, machine_setup, permission, project_creation, t3_import, usage,
-    usage_prices,
+    external_chat, handoff, interns, machine_setup, permission, project_creation, rewind,
+    t3_import, usage, usage_prices,
 };
 use serde_json::Value;
 use std::collections::HashMap;
@@ -355,6 +355,12 @@ pub const METHODS: &[Method] = &[
     m(REPORT_VOICE_MEDIA_V2).device(),
     m(STOP_VOICE_V2).device().feature("voice stopped"),
     m(CANCEL_VOICE_ATTEMPT_V2).device(),
+    // Dictation needs no sign-in, so it is served while execution is closed.
+    m(WATCH_DICTATION).versioned_stream().read(),
+    m(CHANGE_DICTATION_MODEL).read(),
+    m(CHANGE_DICTATION_WORDS).read(),
+    m(WARM_DICTATION).read(),
+    m(DICTATE).read(),
     m(WATCH_PREVIEWS).stream(),
     // Page traffic runs on the caller's own connection to the computer, so it
     // is never forwarded through a relay. Cloud computers share their pages
@@ -465,6 +471,23 @@ pub const METHODS: &[Method] = &[
         .guest_blocked()
         .activity()
         .feature("session forked"),
+    m(rewind::PREVIEW_REWIND)
+        .device()
+        .guest_blocked()
+        .deadline(60)
+        .read(),
+    m(rewind::REWIND_CHAT)
+        .device()
+        .guest_blocked()
+        .deadline(120)
+        .activity()
+        .feature("message edited"),
+    m(rewind::UNDO_REWIND)
+        .device()
+        .guest_blocked()
+        .deadline(120)
+        .activity()
+        .feature("message edit undone"),
     m(WATCH_DOC_MESSAGES).device().stream().read(),
     m(FOCUS_CHAT).activity(),
     m(WATCH_QUEUE)
@@ -991,6 +1014,12 @@ pub const METHODS: &[Method] = &[
         .device()
         .deadline(180)
         .feature("git action"),
+    // Runs a model, which a cloud computer only does after server admission.
+    m(WRITE_GIT_TEXT)
+        .device()
+        .guest_blocked()
+        .deadline(90)
+        .feature("git text written"),
     // Billing and usage stay outside the cloud computers kill switch.
     m(CLOUD_BILLING_SUMMARY).route(Cloud).read().hosted(),
     m(USAGE_SUMMARY).device().read(),
@@ -1096,6 +1125,10 @@ pub const METHODS: &[Method] = &[
     m(CLAIM_PULL_REQUEST).device(),
     m(RELEASE_PULL_REQUEST).device(),
     m(SET_PULL_REQUEST_POLICY).device(),
+    m(FOLLOW_PHONE_PROGRESS),
+    m(SAVE_PHONE_WIDGET).feature("phone widget saved"),
+    m(DELETE_PHONE_WIDGET),
+    m(LIST_PHONE_WIDGETS).read(),
     m(GET_PULL_REQUEST_STACK).device().read(),
     m(START_STACKED_PULL_REQUEST)
         .device()
@@ -1466,6 +1499,7 @@ mod tests {
             START_BROWSER_ACCESS,
             SELECT_PLUGIN_WORKSPACE,
             GIT_WORKSPACE_ACTION,
+            WRITE_GIT_TEXT,
             QUEUE_COMMAND,
             WRITE_WORKSPACE_FILE,
             SWITCH_REF,

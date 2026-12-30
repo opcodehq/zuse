@@ -388,6 +388,7 @@ impl ChatSurface {
                     | TranscriptEvent::FindClosed
                     | TranscriptEvent::SendUiBlockReply { .. }
                     | TranscriptEvent::FocusRefusedDraft
+                    | TranscriptEvent::EditFromHere(_)
                     | TranscriptEvent::RetryMessage(_)
                     | TranscriptEvent::DismissMessage(_)
                     | TranscriptEvent::DiagnoseMessage(_) => {}

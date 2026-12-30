@@ -94,6 +94,7 @@ impl WorkspaceView {
         let settings = TitleSettings {
             harness,
             model: model.filter(|id| !id.trim().is_empty() && id != "default"),
+            git_instructions: None,
         };
         if let Some(id) = self.title_settings.read.take() {
             self.cancel(id);

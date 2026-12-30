@@ -44,6 +44,7 @@
 
 pub mod catalog;
 mod discovery;
+mod fork;
 mod login;
 mod mcp;
 mod normalize;
@@ -51,6 +52,14 @@ mod prompt_cache;
 mod shell;
 mod wire;
 mod workflow;
+
+/// Where the CLI keeps its sessions.
+fn config_root() -> PathBuf {
+    crate::model_context::root(
+        "CLAUDE_CONFIG_DIR",
+        crate::executable::home_or_current_dir().join(".claude"),
+    )
+}
 
 /// Translate saved native rows with the same tool/reasoning decoder as live traffic.
 pub fn history_decoder() -> impl FnMut(&serde_json::Value) -> Vec<AgentEvent> {
@@ -577,6 +586,12 @@ impl Harness for ClaudeHarness {
     fn display_name(&self) -> &str {
         "Claude Code"
     }
+    async fn fork_session_before(
+        &self,
+        cut: &crate::SessionCut,
+    ) -> Result<Option<String>, HarnessError> {
+        fork::before(config_root(), cut.clone()).await
+    }
     fn supports_steering(&self) -> bool {
         true
     }
@@ -788,11 +803,7 @@ impl ClaudeHarness {
             cmd.args(["--mcp-config", &mcp_config_arg(mcp)]);
         }
         let mut normalizer = if let Some(session_id) = &request.resume {
-            let config = crate::model_context::root(
-                "CLAUDE_CONFIG_DIR",
-                crate::executable::home_or_current_dir().join(".claude"),
-            );
-            Normalizer::for_resume(&config, session_id).await
+            Normalizer::for_resume(&config_root(), session_id).await
         } else {
             Normalizer::new()
         };

@@ -32,6 +32,9 @@ struct Provider {
     probe: Mutex<Option<PgPool>>,
     probes: AtomicUsize,
     held: AtomicUsize,
+    /// Every request to start the plan early: its form.
+    starts: Mutex<Vec<HashMap<String, String>>>,
+    declines: AtomicBool,
 }
 /// Takes billing's only control connection from inside a Stripe call; fails
 /// when the caller holds it across the call (ZUSE-78).
@@ -157,14 +160,37 @@ async fn subscription(
     authorized(&h);
     probe(&f).await;
     let now = chrono::Utc::now().timestamp();
+    let week = id == "sub-week" && f.starts.lock().unwrap().len() < 2;
     let (owner, customer) = if id == "sub-ui" {
         ("user-ui", "cus_user-ui")
     } else {
         ("user-alice", "cus_original")
     };
     Json(
-        json!({"id":id,"status":"active","customer":{"id":customer,"metadata":{"account_id":owner}},"metadata":{"account_id":owner,"offer_id":CLOUD_OFFER},"items":{"data":[{"price":{"id":"price_cloud"},"current_period_start":now-10,"current_period_end":now+86400}]}}),
+        json!({"id":id,"status":if week{"trialing"}else{"active"},"currency":"usd","customer":{"id":customer,"metadata":{"account_id":owner}},"metadata":{"account_id":owner,"offer_id":CLOUD_OFFER},"items":{"data":[{"price":{"id":"price_cloud","currency":"usd","unit_amount":2000},"current_period_start":now-10,"current_period_end":now+86400}]}}),
     )
+}
+/// Declines the first payment and takes the second.
+async fn start(
+    State(f): State<Arc<Provider>>,
+    h: HeaderMap,
+    Form(form): Form<HashMap<String, String>>,
+) -> Json<Value> {
+    authorized(&h);
+    probe(&f).await;
+    f.starts.lock().unwrap().push(form);
+    Json(if f.declines.swap(false, Ordering::SeqCst) {
+        json!({"status":"trialing","pending_update":{"expires_at":1},"latest_invoice":{"hosted_invoice_url":"https://invoice.example.test/i/1"}})
+    } else {
+        json!({"status":"active","pending_update":null,"latest_invoice":{"amount_paid":2000,"currency":"usd"}})
+    })
+}
+async fn page(app: &Router, request: Request<Body>) -> (StatusCode, String) {
+    let response = app.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.headers()["cache-control"], "no-store");
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+    (status, String::from_utf8(bytes.to_vec()).unwrap())
 }
 struct Accounts;
 #[async_trait]
@@ -332,6 +358,8 @@ async fn checkout_reuses_identities_recovers_customers_and_activates_subscriptio
         probe: Mutex::new(None),
         probes: AtomicUsize::new(0),
         held: AtomicUsize::new(0),
+        starts: Mutex::new(vec![]),
+        declines: AtomicBool::new(true),
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}/", listener.local_addr().unwrap());
@@ -343,7 +371,7 @@ async fn checkout_reuses_identities_recovers_customers_and_activates_subscriptio
                 .route("/customers/{id}", get(customer))
                 .route("/checkout/sessions", post(checkout))
                 .route("/checkout/sessions/{id}", get(receipt))
-                .route("/subscriptions/{id}", get(subscription))
+                .route("/subscriptions/{id}", get(subscription).post(start))
                 .with_state(fixture.clone()),
         )
         .into_future(),
@@ -538,6 +566,51 @@ async fn checkout_reuses_identities_recovers_customers_and_activates_subscriptio
     .await
     .unwrap();
     assert_eq!(old_sub, "sub-preserved");
+    // 2026-12-24: one press of "Start Cloud now" charged $20 at once. An app
+    // only gets a page to open, and only that page's button pays.
+    sqlx::query("UPDATE api_entitlements SET provider_subscription_id='sub-week' WHERE account_id='user-alice' AND provider_subscription_id='sub-new'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (status, answer) = post_checkout(&app, "alice", None, CLOUD_OFFER).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let link = Url::parse(answer["checkoutUrl"].as_str().unwrap()).unwrap();
+    assert_eq!(link.path(), "/v1/billing/start-plan");
+    let path = format!("{}?{}", link.path(), link.query().unwrap());
+    let ticket = link.query_pairs().next().unwrap().1.into_owned();
+    let open = || Request::builder().uri(&path).body(Body::empty()).unwrap();
+    let (status, html) = page(&app, open()).await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    assert!(html.contains("Pay USD 20.00 now") && html.contains("already paid"));
+    assert!(!html.contains("user-alice"));
+    assert!(fixture.starts.lock().unwrap().is_empty());
+    let press = |ticket: &str| {
+        Request::builder()
+            .method("POST")
+            .uri("/v1/billing/start-plan")
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(Body::from(format!("t={ticket}")))
+            .unwrap()
+    };
+    // Someone else's or a made-up ticket pays nothing.
+    let receipt = signer().checkout("user-alice", CLOUD_OFFER, now).unwrap();
+    for wrong in ["made-up", receipt.as_str()] {
+        assert_eq!(page(&app, press(wrong)).await.0, StatusCode::UNAUTHORIZED);
+    }
+    assert!(fixture.starts.lock().unwrap().is_empty());
+    let (_, html) = page(&app, press(&ticket)).await;
+    assert!(html.contains("Nothing was charged") && html.contains("invoice.example.test"));
+    let (_, html) = page(&app, press(&ticket)).await;
+    assert!(html.contains("Payment received") && html.contains("USD 20.00"));
+    // Started: neither the page nor its button does anything more.
+    for request in [open(), press(&ticket)] {
+        assert!(page(&app, request).await.1.contains("nothing to pay"));
+    }
+    assert_eq!(fixture.starts.lock().unwrap().len(), 2);
+    sqlx::query("UPDATE api_entitlements SET provider_subscription_id='sub-new' WHERE account_id='user-alice' AND provider_subscription_id='sub-week'")
+        .execute(&pool)
+        .await
+        .unwrap();
     // A reservation older than Stripe's idempotency window must finish remote discovery first.
     sqlx::query("INSERT INTO api_stripe_customers(account_id,created_at) VALUES('user-recovery',$1),('user-absent',$1),('user-ambiguous',$1)").bind(now-24*3600000).execute(&pool).await.unwrap();
     fixture.list_mode.store(1, Ordering::SeqCst);
@@ -611,6 +684,15 @@ async fn checkout_reuses_identities_recovers_customers_and_activates_subscriptio
     assert_eq!(form["client_reference_id"], "organization:org-team");
     assert_eq!(form["line_items[2][price]"], "price_first_week");
     assert_eq!(form["subscription_data[trial_period_days]"], "7");
+    // Back from paying $1, the page says it is paid and nothing is left to do.
+    let success = Url::parse(&form["success_url"]).unwrap();
+    let ticket = success
+        .query_pairs()
+        .find(|(k, _)| k == "t")
+        .unwrap()
+        .1
+        .into_owned();
+    assert!(store.checkout_was_first_week(&ticket, now));
     // Once: a team that had one is told so.
     sqlx::query("INSERT INTO api_cloud_trials VALUES('sub-team','organization:org-team',NULL,'ended',$1,$1)")
         .bind(now)

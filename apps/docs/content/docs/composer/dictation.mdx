@@ -1,0 +1,70 @@
+---
+title: "Dictation"
+icon: Mic
+navTitle: "Dictation"
+description: "Talk instead of typing: set up dictation, choose who transcribes, and see where the audio goes."
+section: composer
+order: 53
+platforms: [desktop, browser]
+providers: []
+prerequisites: []
+related: [/composer/context-attachments, /reference/settings, /providers/codex]
+next: /composer/skills-mcp
+lastVerified: "2026-12-29"
+---
+
+Press the microphone in the message box, talk, and press it again. The words go in where your cursor is, and what you had already written stays.
+
+Dictation needs no account and no key. After a one-time setup it also works without a network.
+
+## Set it up
+
+1. Press the microphone.
+2. On most computers, Zuse asks to download a speech model. Choose **Download**. You can keep working, or cancel.
+3. When it says it is ready, press the microphone and talk.
+
+On macOS 26 and later, Zuse uses Apple's speech recognition for your language when the Mac offers it, so there is often nothing to download.
+
+In the desktop app, <kbd>⌘D</kbd> (<kbd>Ctrl D</kbd> on Windows and Linux) does the same while the message box has focus. You can also hold the microphone or the shortcut while you talk, and release it when you are done. <kbd>Enter</kbd> stops and sends the message.
+
+<kbd>Escape</kbd> cancels. If you pressed to start, you can look at another window while you talk; while you hold, switching windows ends the recording. Every recording ends by itself after two and a half minutes, and its text is added.
+
+## Choose who transcribes
+
+**Settings → Voice → Transcribe with** lists what your computer can use:
+
+| Choice | Where the audio goes | Good for |
+| --- | --- | --- |
+| **Apple speech recognition** (macOS 26 and later) | Stays on the Mac | Your Mac's language |
+| **This computer** | Stays on the computer | English, French, German, Italian, Spanish, Portuguese, Greek, Dutch, Polish, Chinese, Japanese, Korean, Vietnamese and Arabic |
+| **This computer, more languages** | Stays on the computer | About 100 languages; slower |
+| **Codex** | Sent to OpenAI with your Codex sign-in | A slow computer |
+
+Your computer sends no audio anywhere unless you choose Codex. In the web client, the browser first sends it to the computer it is connected to. Zuse doesn't save or log recordings, and drops them once the text is there.
+
+The speech model uses memory only while you dictate and for a minute after. **Remove** in the same place deletes it from the disk.
+
+## Teach it your words
+
+**Settings → Voice → Your words** is a list of names and terms dictation should get right, such as a library, a product or a colleague's name.
+
+1. Type the word the way you want it written, such as `Tokio`.
+2. If dictation keeps writing something else, put that in **Heard as**. Separate several with commas.
+3. Choose **Add**. It counts from the next thing you say.
+
+You often don't need **Heard as**: with `Tokio` on the list, "Tokyo" becomes "Tokio" because English says both alike, and "live kit" becomes "LiveKit". That also means the other word can't be dictated anymore, so remove an entry that gets in the way.
+
+The list belongs to the computer that transcribes and stays on it, so its desktop app and the web client share it. It holds up to 300 words. Zuse corrects text from Codex too, without sending it the list.
+
+## In the web client
+
+Select the microphone to start and again to add the text. Escape cancels. The browser sends the audio to the computer it is connected to, and that computer transcribes it, so the speech model is downloaded there. Each browser keeps its own choice.
+
+The microphone isn't shown in cloud workspaces on the web, because no computer of yours is connected.
+
+## If it doesn't work
+
+- **The microphone is refused.** Allow Zuse, or the site, to use it in your system or browser settings.
+- **This computer can't run the speech model.** It needs a processor with AVX2, which Intel and AMD have made since 2013 and 2015. Every Mac with Apple silicon works. Choose Codex instead.
+- **The download stopped.** Try again; it continues where it stopped.
+- **Words are missing or wrong.** Check **Microphone** in Settings → Voice, and speak in full sentences: the model uses the words around a term to recognize it. Add names it keeps getting wrong to **Your words**.

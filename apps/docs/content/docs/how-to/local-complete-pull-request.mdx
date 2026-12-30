@@ -32,7 +32,7 @@ Use this workflow in the **desktop app** with a GitHub-hosted repository, a bran
 
 1. Publish the branch from the Git panel in the **Diff** view: choose **Publish** (or **Push _N_** if it already has an upstream). Creating a pull request requires a published branch with no unpushed commits.
 2. Create the pull request in one of two ways:
-   - Open **More Git actions → Create pull request…**, fill in **Title**, the description, an optional **Base branch (optional)**, and **Draft** if needed, then choose **Create**. A blank base uses the repository's default branch.
+   - Open **More Git actions → Create pull request…**, fill in the title, the description and **Draft** if needed, then choose **Create**. The top row shows where the branch goes: leave **Default branch** or type another base.
    - Or ask the agent to open one. When it runs `gh pr create`, the chat shows a live pull request card that follows the new pull request.
 3. Open the environment summary from the top bar (**Toggle environment summary**). Once the branch has a pull request, it shows a pull-request row with the pull request's state and one next step.
 4. Choose **View pull request** in the row's menu, or **Open on GitHub**, and verify the title, description, base branch, changed files, and checks.

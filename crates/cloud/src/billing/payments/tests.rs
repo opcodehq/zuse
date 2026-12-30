@@ -269,3 +269,108 @@ async fn deleting_an_account_ends_its_polar_subscription_and_no_other() {
     assert!(changes(&calls).is_empty());
     task.abort();
 }
+
+fn stripe_stub(origin: Url) -> StripePortal {
+    StripePortal {
+        meter_price: None,
+        credit_price: None,
+        checkout: None,
+        events: Some(events::EventConfig::fixture("whsec_fixture", "price_cloud")),
+        http: stub_http(origin),
+        return_url: "https://api-rust.zuse.sh".into(),
+        configuration: None,
+    }
+}
+fn first_week(status: &str) -> Value {
+    json!({"id":"sub_week","status":status,"currency":"usd","trial_end":1_800_604_799,"pending_update":null,
+        "customer":{"id":"cus_1","metadata":{"account_id":"owner"}},"metadata":{"account_id":"owner"},
+        "items":{"data":[{"price":{"id":"price_cloud","currency":"usd","unit_amount":2000,"currency_options":{"inr":{"unit_amount":199_900}}},"current_period_start":1_800_604_800,"current_period_end":1_803_283_200}]}})
+}
+
+#[tokio::test]
+async fn a_declined_plan_start_keeps_the_first_week_and_a_paid_one_says_what_was_paid() {
+    let declined = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let answer = declined.clone();
+    let (origin, calls, task) = provider_stub(move |method, _| {
+        if method == "GET" {
+            let mut week = first_week("trialing");
+            week["currency"] = json!("inr");
+            return week;
+        }
+        if answer.load(Ordering::SeqCst) {
+            json!({"status":"trialing","pending_update":{"expires_at":1},"latest_invoice":{"hosted_invoice_url":"https://invoice.example.test/i/1"}})
+        } else {
+            json!({"status":"active","pending_update":null,"latest_invoice":{"amount_paid":2000,"currency":"usd"}})
+        }
+    })
+    .await;
+    let stripe = stripe_stub(origin);
+    // The page names the price in the currency the person pays in.
+    assert_eq!(
+        stripe.plan_price("sub_week").await.unwrap(),
+        (199_900, "inr".into())
+    );
+    assert!(changes(&calls).is_empty());
+    assert_eq!(
+        stripe.start_plan("sub_week", "key").await.unwrap(),
+        PlanStart::Unpaid {
+            pay_url: "https://invoice.example.test/i/1".into()
+        }
+    );
+    // Only a paid start may end the week.
+    assert_eq!(
+        changes(&calls),
+        [
+            "POST /subscriptions/sub_week trial_end=now&proration_behavior=none&payment_behavior=pending_if_incomplete&expand%5B%5D=latest_invoice"
+        ]
+    );
+    declined.store(false, Ordering::SeqCst);
+    assert_eq!(
+        stripe.start_plan("sub_week", "key").await.unwrap(),
+        PlanStart::Paid {
+            cents: 2000,
+            currency: "usd".into()
+        }
+    );
+    task.abort();
+}
+
+#[tokio::test]
+async fn cancelling_stops_an_unpaid_first_month_and_never_a_later_one() {
+    let (origin, calls, task) = provider_stub(|_, _| json!({"status":"canceled"})).await;
+    let stripe = stripe_stub(origin);
+    let read = |value: &Value| {
+        stripe
+            .events
+            .as_ref()
+            .unwrap()
+            .stripe_subscription("sub_week", value)
+            .unwrap()
+    };
+    // The first month starts a second after the week ends.
+    let mut value = first_week("past_due");
+    value["cancel_at_period_end"] = json!(true);
+    let sub = read(&value);
+    assert!(sub.canceling && sub.unpaid_start);
+    stripe.drop_unpaid_start(&sub).await.unwrap();
+    assert_eq!(
+        changes(&calls),
+        ["DELETE /subscriptions/sub_week invoice_now=false&prorate=false"]
+    );
+    // A later month can carry use the customer already had.
+    value["trial_end"] = json!(1_797_926_400);
+    assert!(!read(&value).unpaid_start);
+    assert!(!read(&first_week("active")).unpaid_start);
+    // A start that was declined during the week: the week itself stays.
+    let mut value = first_week("trialing");
+    assert!(!read(&value).unpaid_start);
+    value["pending_update"] = json!({"expires_at":1});
+    let sub = read(&value);
+    assert!(sub.unpaid_start);
+    stripe.drop_unpaid_start(&sub).await.unwrap();
+    assert_eq!(
+        changes(&calls),
+        ["POST /subscriptions/sub_week trial_end=1803283200&proration_behavior=none"]
+    );
+    task.abort();
+}

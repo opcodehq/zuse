@@ -14,6 +14,10 @@ import Testing
 private actor CanonicalUploadState {
   private var bytes = Data()
   private var sequence = 0
+  /// How much the engine takes; engines before files of any size stopped at 32 MB.
+  private var limit = Int.max
+  private(set) var frames = 0
+  func take(atMost bytes: Int) { limit = bytes }
   private var chats: [String: JSONValue] = [:]
   private var createdBranches = Set<String>()
   var failNextCreateChat = false
@@ -35,8 +39,10 @@ private actor CanonicalUploadState {
       guard params["seq"].int == sequence, let encoded = params["data"].string,
         let data = Data(base64Encoded: encoded)
       else { throw ClientError("Invalid upload sequence") }
+      guard bytes.count + data.count <= limit else { throw ClientError("Upload too large") }
       bytes.append(data)
       sequence += 1
+      frames = max(frames, encoded.utf8.count)
       return .object(["ok": .bool(true)])
     case "UploadCommit": return .object(["path": .string("/host/uploads/test.bin")])
     case "ReadAttachmentChunk":
@@ -114,6 +120,11 @@ private actor CanonicalUploadState {
   }
 }
 
+private actor Heard {
+  private(set) var parts: [Double] = []
+  func append(_ part: Double) { parts.append(part) }
+}
+
 private struct MemoryRPC: Sendable {
   private let canonicalUploads = CanonicalUploadState()
   var host: CanonicalUploadState { canonicalUploads }
@@ -146,7 +157,16 @@ private struct MemoryRPC: Sendable {
               ])))
           return
         }
-        if let result = try await canonicalUploads.respond(frame) {
+        let result: JSONValue?
+        do { result = try await canonicalUploads.respond(frame) } catch let refusal as ClientError
+          where refusal.message == "Upload too large"
+        {
+          incoming.continuation.yield(
+            try JSONEncoder().encode(
+              JSONValue.object(["id": frame["id"], "err": .string(refusal.message)])))
+          return
+        }
+        if let result {
           incoming.continuation.yield(
             try JSONEncoder().encode(
               JSONValue.object([
@@ -427,6 +447,40 @@ struct RPCTransportTests {
       ]))
     await #expect(throws: ClientError.self) { _ = try await pending.value }
     await #expect(throws: ClientError.self) { _ = try await client.call("QueueCommand") }
+    await client.close()
+  }
+
+  @Test func aLargeFileGoesToTheEngineInFramesTheRelayCarries() async throws {
+    let fixture = MemoryRPC()
+    let client = RPCClient(transport: fixture.transport, canonical: true)
+    try await client.connect()
+    let bytes = Data((0..<1_100_000).map { UInt8($0 % 251) })
+    let heard = Heard()
+    let reference = try await Attachments.upload(
+      bytes, name: "movie.mov", mimeType: "video/quicktime", sessionID: "", rpc: client
+    ) { await heard.append($0) }
+    #expect(reference["path"].string == "/host/uploads/test.bin")
+    #expect(await fixture.host.frames < 1024 * 1024)
+    #expect(await heard.parts.count == 3)
+    #expect(await heard.parts.last == 1)
+    let back = try await Attachments.read("/host/uploads/test.bin", sessionID: "", rpc: client)
+    #expect(back.0 == bytes)
+    await client.close()
+  }
+
+  @Test func anEngineWithASizeLimitAsksForItsUpdate() async throws {
+    let fixture = MemoryRPC()
+    let client = RPCClient(transport: fixture.transport, canonical: true)
+    try await client.connect()
+    await fixture.host.take(atMost: 600_000)
+    do {
+      _ = try await Attachments.upload(
+        Data(count: 1_100_000), name: "movie.mov", mimeType: "video/quicktime", sessionID: "",
+        rpc: client)
+      Issue.record("Expected the engine to refuse the file")
+    } catch let error as ClientError {
+      #expect(error.message == "Update Zuse on the computer to send it files over 32 MB.")
+    }
     await client.close()
   }
 

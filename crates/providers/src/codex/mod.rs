@@ -45,6 +45,7 @@
 
 pub mod auth;
 pub(crate) mod catalog;
+mod fork;
 mod mcp;
 pub mod memory;
 mod normalize;
@@ -372,67 +373,13 @@ impl CodexHarness {
     /// aren't either). Preserve each skill's path and project context;
     /// skills are separate from the slash-command catalog.
     async fn discover_skills(&self, cwd: Option<&std::path::Path>) -> Result<Value, HarnessError> {
-        let exe = self.resolve_executable()?;
-        let mut cmd = Command::new(&exe);
-        cmd.arg("app-server");
-        if let Some(credentials) = &self.credentials {
-            credentials.environment().await?.apply(&mut cmd);
-        }
-        self.isolate_credentials(&mut cmd);
-        if let Some(cwd) = cwd {
-            cmd.current_dir(cwd);
-        }
-        crate::compose_child_path(&mut cmd, &exe);
-        cmd.stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true);
-        let mut startup_guard = if self.managed_startup {
-            Some(startup::acquire(&cmd, None).await?)
-        } else {
-            None
-        };
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| crate::executable::spawn_error(e, &exe, cwd.map(std::path::Path::new)))?;
-        let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
-            shutdown_child(&mut child, self.kill_grace).await;
-            return Err(HarnessError::Protocol("codex child has no stdio".into()));
-        };
-        // The receiver must stay alive for the client's reader loop; agent →
-        // client traffic during the probe is ignored.
-        let (client, _incoming) = RpcClient::new(stdin, stdout);
-        let discovery = async {
-            client
-                .request(
-                    "initialize",
-                    json!({
-                        "clientInfo": {
-                            "name": "zuse-native",
-                            "title": "Zuse",
-                            "version": env!("CARGO_PKG_VERSION"),
-                        },
-                        "capabilities": { "experimentalApi": true },
-                    }),
-                )
-                .await?;
-            client.notify("initialized", None);
-            drop(startup_guard.take());
-            if let Some(credentials) = &self.credentials {
-                auth::login(&client, credentials.as_ref()).await?;
-            }
+        self.ask("command discovery", cwd, async |client| {
             let params = cwd
                 .map(|cwd| json!({ "cwds": [cwd], "forceReload": true }))
                 .unwrap_or_else(|| json!({}));
-            let skills = client.request("skills/list", params).await?;
-            Ok::<Value, HarnessError>(skills)
-        };
-        let result = tokio::time::timeout(Duration::from_secs(10), discovery).await;
-        shutdown_child(&mut child, self.kill_grace).await;
-        match result {
-            Ok(inner) => inner,
-            Err(_) => Err(HarnessError::Protocol("command discovery timed out".into())),
-        }
+            Ok(client.request("skills/list", params).await?)
+        })
+        .await
     }
 
     /// Short-lived live catalog probe. `model/list` is paginated and already
@@ -441,54 +388,7 @@ impl CodexHarness {
     /// successful picker response.
     async fn discover_models(&self) -> Result<Vec<Model>, HarnessError> {
         let exe = self.resolve_executable()?;
-        let mut cmd = Command::new(&exe);
-        cmd.arg("app-server");
-        if let Some(credentials) = &self.credentials {
-            credentials.environment().await?.apply(&mut cmd);
-        }
-        self.isolate_credentials(&mut cmd);
-        crate::compose_child_path(&mut cmd, &exe);
-        cmd.stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true);
-        let mut startup_guard = if self.managed_startup {
-            Some(startup::acquire(&cmd, None).await?)
-        } else {
-            None
-        };
-        let mut child = cmd.spawn().map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                HarnessError::NotInstalled(crate::executable::binary_hint(&exe))
-            } else {
-                HarnessError::Io(e)
-            }
-        })?;
-        let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
-            shutdown_child(&mut child, self.kill_grace).await;
-            return Err(HarnessError::Protocol("codex child has no stdio".into()));
-        };
-        let (client, _incoming) = RpcClient::new(stdin, stdout);
-        let discovery = async {
-            client
-                .request(
-                    "initialize",
-                    json!({
-                        "clientInfo": {
-                            "name": "zuse-native",
-                            "title": "Zuse",
-                            "version": env!("CARGO_PKG_VERSION"),
-                        },
-                        "capabilities": { "experimentalApi": true },
-                    }),
-                )
-                .await?;
-            client.notify("initialized", None);
-            drop(startup_guard.take());
-            if let Some(credentials) = &self.credentials {
-                auth::login(&client, credentials.as_ref()).await?;
-            }
-
+        self.ask("model discovery", None, async |client| {
             let mut models = Vec::new();
             let mut model_ids = HashSet::new();
             let mut seen_cursors = HashSet::new();
@@ -535,14 +435,72 @@ impl CodexHarness {
                 }
                 .into());
             }
-            Ok::<Vec<Model>, HarnessError>(models)
-        };
-        let result = tokio::time::timeout(Duration::from_secs(10), discovery).await;
-        shutdown_child(&mut child, self.kill_grace).await;
-        match result {
-            Ok(inner) => inner,
-            Err(_) => Err(HarnessError::Protocol("model discovery timed out".into())),
+            Ok(models)
+        })
+        .await
+    }
+
+    /// Start `codex app-server`, sign in, let `work` ask it something, and
+    /// stop it again. Whatever the server says unasked is ignored.
+    async fn ask<T>(
+        &self,
+        what: &str,
+        cwd: Option<&std::path::Path>,
+        work: impl AsyncFnOnce(&RpcClient) -> Result<T, HarnessError>,
+    ) -> Result<T, HarnessError> {
+        let exe = self.resolve_executable()?;
+        let mut cmd = Command::new(&exe);
+        cmd.arg("app-server");
+        if let Some(credentials) = &self.credentials {
+            credentials.environment().await?.apply(&mut cmd);
         }
+        self.isolate_credentials(&mut cmd);
+        if let Some(cwd) = cwd {
+            cmd.current_dir(cwd);
+        }
+        crate::compose_child_path(&mut cmd, &exe);
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        let mut startup_guard = if self.managed_startup {
+            Some(startup::acquire(&cmd, None).await?)
+        } else {
+            None
+        };
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| crate::executable::spawn_error(e, &exe, cwd))?;
+        let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+            shutdown_child(&mut child, self.kill_grace).await;
+            return Err(HarnessError::Protocol("codex child has no stdio".into()));
+        };
+        // The receiver must stay alive for the client's reader loop.
+        let (client, _incoming) = RpcClient::new(stdin, stdout);
+        let asked = async {
+            client
+                .request(
+                    "initialize",
+                    json!({
+                        "clientInfo": {
+                            "name": "zuse-native",
+                            "title": "Zuse",
+                            "version": env!("CARGO_PKG_VERSION"),
+                        },
+                        "capabilities": { "experimentalApi": true },
+                    }),
+                )
+                .await?;
+            client.notify("initialized", None);
+            drop(startup_guard.take());
+            if let Some(credentials) = &self.credentials {
+                auth::login(&client, credentials.as_ref()).await?;
+            }
+            work(&client).await
+        };
+        let result = tokio::time::timeout(Duration::from_secs(10), asked).await;
+        shutdown_child(&mut child, self.kill_grace).await;
+        result.unwrap_or_else(|_| Err(HarnessError::Protocol(format!("{what} timed out"))))
     }
 }
 
@@ -795,6 +753,12 @@ impl Harness for CodexHarness {
         // HARNESS_LABEL; must also match the registry's lazy descriptor so
         // the catalog entry doesn't change after the first resolve.
         "Codex"
+    }
+    async fn fork_session_before(
+        &self,
+        cut: &crate::SessionCut,
+    ) -> Result<Option<String>, HarnessError> {
+        self.fork_thread_before(cut).await
     }
     fn validate_prompt(&self, prompt: &str) -> Result<(), HarnessError> {
         if command_request(prompt, "")?.is_none() {

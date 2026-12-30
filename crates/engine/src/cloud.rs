@@ -3813,17 +3813,15 @@ fn decode_runtime_head(
 
 /// Pull request ownership requests, scoped like the account feed so its
 /// `pull-request` hints and these reads concern the same account.
-pub(crate) async fn pull_request_link_request(
+pub(crate) async fn account_request(
     auth: &Auth,
     verb: reqwest::Method,
     path: &[&str],
     body: Option<Value>,
+    signed_out: &'static str,
 ) -> Result<Value> {
     let api = CloudApi::shared()?;
-    ensure!(
-        api.signed_in(auth),
-        "Sign in to Zuse Cloud to link pull requests."
-    );
+    ensure!(api.signed_in(auth), signed_out);
     let token = auth.access_token().await.map_err(|_| {
         anyhow::anyhow!("Could not refresh your Cloud session. Check your connection or reconnect in Settings → General.")
     })?;
@@ -4507,6 +4505,7 @@ mod history_1rtt_tests {
             },
             context_usage: None,
             thread_goal: None,
+            rewind: None,
             replay_baseline: None,
             rejected_sends: Vec::new(),
         };

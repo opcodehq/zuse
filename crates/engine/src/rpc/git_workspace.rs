@@ -2,6 +2,92 @@ use super::*;
 use crate::pull_request_links::CreatedPullRequest;
 use zuse_protocol::git_workspace::{GitAction, GitTarget};
 impl EngineRpc {
+    /// The chat and the checkout it still owns on this device.
+    async fn git_checkout(
+        &self,
+        target: &GitTarget,
+    ) -> Result<(zuse_protocol::Chat, crate::CheckoutIdentity), RpcError> {
+        let chat = self
+            .workspace
+            .chat(&target.chat_id)
+            .map_err(|e| RpcError::Failed(e.to_string()))?
+            .ok_or_else(|| RpcError::Failed("Thread not found.".into()))?;
+        if chat.device_id != self.doc_host.device_id() || chat.archived {
+            return Err(RpcError::Failed(
+                "Unarchive this thread on its host before using Git controls.".into(),
+            ));
+        }
+        let actual = self
+            .repos
+            .checkout_identity(std::path::Path::new(chat.cwd.as_deref().unwrap_or("")))
+            .await
+            .map_err(|e| RpcError::Failed(e.to_string()))?;
+        let requested = self
+            .repos
+            .checkout_identity(std::path::Path::new(&target.cwd))
+            .await
+            .map_err(|e| RpcError::Failed(e.to_string()))?;
+        if actual.id != requested.id {
+            return Err(RpcError::BadParams(
+                "The thread checkout changed. Refresh before using Git controls.".into(),
+            ));
+        }
+        Ok((chat, actual))
+    }
+
+    /// Not a task of its own, unlike a Git action: a caller who cancels ends
+    /// the model run with it.
+    pub(super) async fn write_git_text(
+        &self,
+        params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
+        // Reading the changes counts too: someone is waiting.
+        let limit = crate::text_generation::WAIT;
+        tokio::time::timeout(limit, self.git_text(parse_params(params)?))
+            .await
+            .unwrap_or_else(|_| {
+                let late = crate::text_generation::TextError::TimedOut;
+                Err(RpcError::Failed(late.to_string()))
+            })
+    }
+
+    async fn git_text(
+        &self,
+        request: zuse_protocol::git_text::WriteGitText,
+    ) -> Result<RpcReply, RpcError> {
+        let texts = self
+            .texts
+            .as_ref()
+            .ok_or_else(|| RpcError::Failed("Text can't be written here.".into()))?;
+        let failed = |error: crate::EngineError| RpcError::Failed(error.to_string());
+        let (chat, brief) = {
+            let _admission = self.sessions.filesystem_admission().await;
+            let target = GitTarget {
+                chat_id: request.chat_id,
+                cwd: request.cwd,
+            };
+            let (chat, checkout) = self.git_checkout(&target).await?;
+            let instructions = self.registry.title_settings().git_instructions;
+            let brief = crate::git_text::Brief::read(
+                &checkout.root,
+                &request.text,
+                &instructions.unwrap_or_default(),
+            )
+            .await
+            .map_err(failed)?;
+            (chat, brief)
+        };
+        let conversation = match &chat.config {
+            Some(config) => config.into(),
+            None => crate::text_generation::Conversation {
+                harness: self.doc_host.harness_for(&chat.id),
+                model: None,
+                model_options: Default::default(),
+            },
+        };
+        RpcReply::value(&brief.write(texts, &conversation).await.map_err(failed)?)
+    }
+
     pub(super) async fn git_workspace(
         &self,
         method: &str,
@@ -25,31 +111,7 @@ impl EngineRpc {
         // An admitted Git action completes even if its caller loses the receipt.
         let task = tokio::spawn(async move {
             let _admission = this.sessions.filesystem_admission().await;
-            let chat = this
-                .workspace
-                .chat(&target.chat_id)
-                .map_err(|e| RpcError::Failed(e.to_string()))?
-                .ok_or_else(|| RpcError::Failed("Thread not found.".into()))?;
-            if chat.device_id != this.doc_host.device_id() || chat.archived {
-                return Err(RpcError::Failed(
-                    "Unarchive this thread on its host before using Git controls.".into(),
-                ));
-            }
-            let actual = this
-                .repos
-                .checkout_identity(std::path::Path::new(chat.cwd.as_deref().unwrap_or("")))
-                .await
-                .map_err(|e| RpcError::Failed(e.to_string()))?;
-            let requested = this
-                .repos
-                .checkout_identity(std::path::Path::new(&target.cwd))
-                .await
-                .map_err(|e| RpcError::Failed(e.to_string()))?;
-            if actual.id != requested.id {
-                return Err(RpcError::BadParams(
-                    "The thread checkout changed. Refresh before using Git controls.".into(),
-                ));
-            }
+            let (chat, actual) = this.git_checkout(&target).await?;
             if watching {
                 let common = crate::git_workspace::text(
                     &actual.root,

@@ -455,12 +455,6 @@ impl WorkspaceView {
         } else if kind == "limits" || kind == "limits-save" {
             self.receive_member_limits(&value["data"], kind == "limits-save", cx);
         } else if kind == "portal" {
-            if value["data"]["trialConverted"] == true {
-                // The trial ended and Cloud started; nothing to open.
-                cx.notify();
-                self.refresh_billing(false);
-                return true;
-            }
             if let Some(url) = value["data"]["portalUrl"]
                 .as_str()
                 .or_else(|| value["data"]["checkoutUrl"].as_str())

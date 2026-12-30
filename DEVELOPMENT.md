@@ -141,9 +141,9 @@ review instructions.
 
 ## Voice
 
-Hold the microphone beside the composer model selector to dictate. Words appear in the draft phrase by phrase; release to finish. Cancelling keeps your existing draft.
+Press the microphone beside the composer model selector to dictate, and press it again to finish; or hold it and release. Words appear in the draft phrase by phrase. Cancelling keeps your existing draft.
 
-Enable dictation and choose a microphone in **Settings → Voice**. Dictation uses your existing Codex ChatGPT sign-in; no local speech-model download or realtime session is required.
+Choose who transcribes, a microphone and your own words in **Settings → Voice**. The first press offers the speech model to download, except where macOS brings its own. See [dictation](internal-docs/dictation.md) for how it works and how to build the speech engine.
 
 ## Import from Electron
 

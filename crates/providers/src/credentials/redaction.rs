@@ -595,6 +595,15 @@ impl Harness for Filtered {
             .await
             .map_err(|error| self.secrets.error(error))
     }
+    async fn fork_session_before(
+        &self,
+        cut: &crate::SessionCut,
+    ) -> Result<Option<String>, HarnessError> {
+        self.inner
+            .fork_session_before(cut)
+            .await
+            .map_err(|error| self.secrets.error(error))
+    }
     async fn commands(&self) -> Result<Vec<SlashCommand>, HarnessError> {
         self.inner
             .commands()

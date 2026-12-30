@@ -2,6 +2,7 @@ import CryptoKit
 import Network
 import SwiftUI
 import ZuseCore
+import ZuseShare
 
 /// What an open cloud chat is doing before it can answer.
 enum CloudStartup: Equatable {
@@ -57,6 +58,14 @@ private struct CloudLaunch {
   /// leaving the chat goes back to.
   private(set) var home: ComputerConnection?
   private let noInterns = InternStore()
+  /// What other apps shared, on its way into messages.
+  @ObservationIgnored lazy var sharing = Sharing(self)
+  #if os(iOS)
+    /// Running chats on the lock screen and in widgets.
+    @ObservationIgnored lazy var progress = LiveProgress(self)
+    /// Widgets agents made, for the Home Screen.
+    @ObservationIgnored lazy var homeWidgets = HomeWidgets(self)
+  #endif
   @ObservationIgnored private lazy var noPullRequests = makePullRequestStore()
   func makePullRequestStore() -> PullRequestStore {
     PullRequestStore { [weak self] in
@@ -529,6 +538,7 @@ private struct CloudLaunch {
   var listedProjects: [ProjectRow] { merged(\.projects) }
   var listedSessions: [SessionRow] { merged(\.sessions) }
   var listedArchivedSessions: [SessionRow] { merged(\.archivedSessions) }
+  var listedAddedSessions: [SessionRow] { merged(\.addedSessions) }
   /// When each listed chat last had a message.
   var listedActivity: [String: Date] {
     listed.reduce(into: [:]) { dates, computer in
@@ -962,6 +972,10 @@ private struct CloudLaunch {
     ).first {
       PairedNetwork.setRoutesDirectory(support.appendingPathComponent("paired-routes").path)
     }
+    #if os(iOS)
+      // Started in the background too, when a Live Activity begins and has a token to pass on.
+      _ = progress
+    #endif
     #if DEBUG
       if ProcessInfo.processInfo.arguments.contains("--rpc-fixture"),
         let address = ProcessInfo.processInfo.environment["ZUSE_IOS_FIXTURE_URL"],
@@ -1033,6 +1047,15 @@ private struct CloudLaunch {
   #endif
   // The workspace picked on this device: a token's org_id claim is not a choice to work there.
   var cloud: CloudClient { cloud(in: selectedWorkspace.organizationID) }
+  /// For what is the account's own, whichever workspace is on screen.
+  var personalCloud: CloudClient { cloud(in: nil) }
+  /// Everything the app is connected to right now.
+  var connectedPlaces: [ComputerConnection] { places.values.filter(\.connected) }
+  /// Whether a computer is still one of the person's, connected or not.
+  func isListed(_ key: String) -> Bool {
+    savedConnections.contains { $0.id == key }
+      || accountComputers.contains { Source.environment($0.id).key == key }
+  }
   private func cloud(in organizationID: String?) -> CloudClient {
     #if DEBUG
       if CloudPreview.enabled || CloudPreview.inTests {
@@ -1441,6 +1464,9 @@ private struct CloudLaunch {
       try Vault.write(JSONEncoder().encode(updated), key: "computers")
       savedConnections = updated
       letGo(of: connection.id)
+      #if os(iOS)
+        homeWidgets.forget(connection.id)
+      #endif
       if let target = connection.ssh?.target {
         Task { await SSHSessionPool.shared.close(target) }
       }
@@ -1476,6 +1502,9 @@ private struct CloudLaunch {
         try? Vault.write(nil, key: "last-workspace")
       }
       letGo(of: Source.environment(linked).key)
+      #if os(iOS)
+        homeWidgets.forget(Source.environment(linked).key)
+      #endif
       // Also replaces a list that was being fetched while the computer was still on it.
       Task { await refreshCloud() }
     }
@@ -1734,6 +1763,10 @@ private struct CloudLaunch {
   /// A connection has its lists: the chat that was asked for, or open before, is checked and
   /// followed. Opening the app or a computer without one lands on the chat list.
   func connectionReady(_ place: ComputerConnection) async {
+    #if os(iOS)
+      progress.connected(place)
+      homeWidgets.connected(place)
+    #endif
     guard place === focused, let client = place.rpc else { return }
     guard let sessionID = selectedSession?.id ?? openingSessionID else {
       if selectedProject == nil { selectedProject = projects.first }
@@ -2237,7 +2270,7 @@ private struct CloudLaunch {
   }
   var canSend: Bool {
     composerEditable && selectedSession != nil && archive != nil && !sending
-      && !uploading && !importingAttachment
+      && !uploading && !importingAttachment && sharing.here.isEmpty
   }
   var selectedModelOptions: [String: String] {
     get {
@@ -3076,22 +3109,42 @@ private struct CloudLaunch {
     selectedProject = project
     try? await focused?.refreshLists()
   }
-  func attach(_ data: Data, name: String, mimeType: String) async {
+  func attach(_ file: ComposerFile) async {
+    let generation = sessionGeneration
+    do { _ = try await upload(file) } catch {
+      if generation == sessionGeneration { self.error = error.localizedDescription }
+    }
+  }
+  /// Puts a file into the open chat's message. False when the chat can't take it now, or was left
+  /// before all of it was there.
+  func upload(
+    _ file: ComposerFile, progress: @escaping @MainActor (Double) -> Void = { _ in }
+  ) async throws -> Bool {
     guard composerEditable, !uploading, let rpc, let session = selectedSession,
       connectionState == "Connected"
-    else {
-      return
+    else { return false }
+    guard !isCloudChat || file.data.count <= CloudLaunchFiles.maximumBytes else {
+      throw ClientError("\(file.name) is too large. Cloud chats take files up to 20 MB.")
     }
-    guard let lease = sessionActivity.begin(.upload) else { return }
+    guard let lease = sessionActivity.begin(.upload) else { return false }
     let generation = lease.generation
     defer { sessionActivity.end(lease) }
-    do {
-      let ref = try await Attachments.upload(
-        data, name: name, mimeType: mimeType, sessionID: session.id, rpc: rpc)
-      guard generation == sessionGeneration else { return }
-      attachments.append(ref)
-      try await archive?.saveAttachments(attachments, sessionID: session.id)
-    } catch { if generation == sessionGeneration { self.error = error.localizedDescription } }
+    let ref = try await Attachments.upload(
+      file.data, name: file.name, mimeType: file.mimeType, sessionID: session.id, rpc: rpc
+    ) { await progress($0) }
+    guard generation == sessionGeneration else { return false }
+    attachments.append(ref)
+    try await archive?.saveAttachments(attachments, sessionID: session.id)
+    return true
+  }
+  /// Adds shared text to the open chat's message and saves it there. False when the chat can't
+  /// take it now.
+  func addToDraft(_ text: String) async throws -> Bool {
+    guard composerEditable, let session = selectedSession, let archive else { return false }
+    draftTask?.cancel()
+    draft = SharedText.append(text, to: draft)
+    try await archive.saveDraft(draft, sessionID: session.id)
+    return true
   }
   func removeAttachment(_ id: String) {
     guard composerEditable else { return }
@@ -3242,6 +3295,10 @@ private struct CloudLaunch {
       archiveRoot.appendingPathComponent(ArchiveStore.storageID($0))
     }
     let retiredArchives = Array(archives.values)
+    #if os(iOS)
+      await progress.signOut()
+      homeWidgets.signOut()
+    #endif
     await stopOutboxes()
     archives = [:]
     draftTask?.cancel()
@@ -3257,6 +3314,7 @@ private struct CloudLaunch {
     outbox = []
     sent = []
     NewChatDraft.shared.erase()
+    sharing.signedOut()
     cloudChoices = CloudChatChoices()
     computerNames = [:]
     UserDefaults.standard.removeObject(forKey: "computer.names")
@@ -3620,6 +3678,10 @@ private struct CloudLaunch {
       // stays as a retryable notice rather than a one-shot alert.
       for place in places.values { place.drive { $0.cameToForeground() } }
       Task { await refreshCloud(reportErrors: false) }
+      #if os(iOS)
+        progress.refresh()
+        homeWidgets.refresh()
+      #endif
     } else {
       persistDraft(immediate: true)
       finishCheckpoint()

@@ -18,4 +18,5 @@ run_tests() {
     -destination "$destination" -derivedDataPath "${ZUSE_APPLE_DERIVED_DATA:-DerivedData}" \
     "$@" CODE_SIGNING_ALLOWED=YES test
 }
-if [[ -n "${2:-}" ]]; then run_tests -resultBundlePath "$2"; else run_tests; fi
+# Anything after the result bundle goes to xcodebuild, like -only-testing:ZuseUITests/ShareTests.
+if [[ -n "${2:-}" ]]; then run_tests -resultBundlePath "$2" "${@:3}"; else run_tests; fi

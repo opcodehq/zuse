@@ -19,8 +19,7 @@ pub enum PlanCheckout {
     Choosing,
     /// A checkout link was asked for.
     Opening { offer: &'static str },
-    /// Checkout is open in the browser (or a trial is converting); the plan
-    /// is being watched for. `url` reopens an abandoned tab.
+    /// Checkout is open in the browser; the plan is being watched for. `url` reopens an abandoned tab.
     Waiting {
         offer: &'static str,
         url: Option<String>,
@@ -60,12 +59,6 @@ impl PlanCheckout {
             (_, Some(url)) => Self::Waiting {
                 offer,
                 url: Some(url.clone()),
-                polls: 0,
-            },
-            // A trial turned into Cloud: nothing to open, the plan follows.
-            (Ok(value), None) if value["data"]["trialConverted"] == true => Self::Waiting {
-                offer,
-                url: None,
                 polls: 0,
             },
             (Ok(_), None) => Self::Failed {
@@ -298,7 +291,7 @@ mod tests {
     }
 
     #[test]
-    fn only_secure_checkout_links_open_and_trials_convert_in_place() {
+    fn only_secure_checkout_links_open() {
         let mut checkout = PlanCheckout::default();
         checkout.start(plans::CLOUD_OFFER);
         assert_eq!(
@@ -309,12 +302,6 @@ mod tests {
         );
         assert!(checkout.error().is_some());
         checkout.start(plans::CLOUD_OFFER);
-        assert_eq!(
-            checkout.opened(Ok(json!({"data": {"trialConverted": true}}))),
-            None
-        );
-        assert!(checkout.watching());
-        assert_eq!(checkout.url(), None);
         // A stray answer after cancel is ignored.
         checkout.cancel();
         assert_eq!(

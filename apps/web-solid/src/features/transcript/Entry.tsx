@@ -27,6 +27,7 @@ import type { ReferenceCatalog } from "./references";
 import { type AgentIdentity, assistantCopyText, formatElapsed, formatTimestamp, parseAttachments, userNeedsCollapse, userRawText, } from "./model";
 import { AgentSwitch, Attachments, ErrorChip, ForkMarker, GeneratedImage, InputChip, UiBlockNotice } from "./parts";
 import { isOpen, toggleOpen } from "./resources";
+import { EditFromHere } from "./Rewind";
 import { FoldHeader, type GroupContext, ToolGroup } from "./ToolGroup";
 import { UnrunFiles, UnrunReason } from "./Unrun";
 
@@ -120,7 +121,7 @@ function UserEntry(props: { entry: SessionMessageEntry; ctx: EntryContext }) {
       <Show when={reactable() && parsed().text}><ReactionBadge chatId={props.ctx.chatId} entryId={props.entry.id} text={parsed().text} onReply={false} /></Show>
       <Show when={settingsKept(props.ctx.chatId, props.entry.id)}>{said => <div class="t-kept">{said()}</div>}</Show>
       <Show when={unrun()}>{record => <UnrunReason chatId={props.ctx.chatId} record={record()} />}</Show>
-      <MetaStrip entry={props.entry} copy={parsed().text} align="end" react={reactable() ? props.ctx.chatId : undefined}
+      <MetaStrip entry={props.entry} copy={parsed().text} align="end" edit={!attributed()?.sender && !attributed()?.label ? props.ctx.chatId : undefined} react={reactable() ? props.ctx.chatId : undefined}
         promptLink={reactable() || attributed()?.sender || attributed()?.label ? undefined : { more: parsed().attachments.length > 0 }} />
     </div>
   );
@@ -237,7 +238,7 @@ function TextItem(props: { part: Extract<MessagePart, { kind: "text" }>; live: b
 // Metadata strip: timestamp, worked time, copy and fork, revealed on hover or focus
 // ---------------------------------------------------------------------------
 
-function MetaStrip(props: { entry: SessionMessageEntry; copy: string; align: "start" | "end"; fork?: boolean; chatId?: string; /** The Intern conversation a reaction belongs to. */ react?: string; /** A message you sent can become a prompt link; `more` says it also has files a link leaves out. */ promptLink?: { more: boolean } }) {
+function MetaStrip(props: { entry: SessionMessageEntry; copy: string; align: "start" | "end"; fork?: boolean; chatId?: string; /** The chat a message you sent can be edited in. */ edit?: string; /** The Intern conversation a reaction belongs to. */ react?: string; /** A message you sent can become a prompt link; `more` says it also has files a link leaves out. */ promptLink?: { more: boolean } }) {
   const [copied, setCopied] = createSignal(false);
   let reset: ReturnType<typeof setTimeout> | undefined;
   onCleanup(() => clearTimeout(reset));
@@ -267,6 +268,7 @@ function MetaStrip(props: { entry: SessionMessageEntry; copy: string; align: "st
           <Icon name="link" size={14} />
         </button>}
       </Show>
+      <Show when={props.edit}>{chatId => <EditFromHere chatId={chatId()} messageId={props.entry.id} />}</Show>
       <Show when={props.copy && props.react}>{chatId => <ReactButton chatId={chatId()} entryId={props.entry.id} text={props.copy} onReply={props.entry.role === "assistant"} />}</Show>
       <Show when={canFork()}>
         <ForkMenu chatId={props.chatId!} />
