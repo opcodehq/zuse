@@ -261,7 +261,7 @@ impl Slack {
             for index in open {
                 e.files[index].missing = Some(Missing::Unreadable);
             }
-            return Some(0);
+            return None;
         };
         let request: &Event = e;
         let done: Vec<(usize, Result<(String, Option<wire::Asset>), ApiError>)> =

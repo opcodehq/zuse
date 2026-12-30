@@ -355,7 +355,7 @@ async fn a_teammate_without_a_linked_account_asks_as_whoever_connected_slack() {
         "for user-alice"
     );
     // Whoever writes in it, a thread runs on the account it was started on.
-    sqlx::query("INSERT INTO zuse_rust_slack_threads(team_id,channel_id,thread_ts,account_id,actor_id) VALUES('T_WORKSPACE','C_TASKS','2','organization:org-team','user-bob')")
+    sqlx::query("INSERT INTO zuse_rust_slack_threads(team_id,channel_id,thread_ts,account_id,actor_id,workspace_id,session_id) VALUES('T_WORKSPACE','C_TASKS','2','organization:org-team','user-bob','ws-bob','session-bob')")
         .execute(&pool)
         .await
         .unwrap();
