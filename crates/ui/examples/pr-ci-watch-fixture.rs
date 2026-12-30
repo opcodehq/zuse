@@ -226,9 +226,9 @@ fn main() -> anyhow::Result<()> {
                 capture_rpc.edit(|r|{r.draft=false;});
                 capture_rpc.phase(false,3,true);pause(cx,500).await;
                 capture(window.into(),cx,&output,"pr-ci-watch-exhausted").await?;
-                capture_rpc.edit(|r|{r.attempts=0;r.error=Some("Auto-fix paused: checkout must be clean, match the PR branch and commit, and publish to its source repository.".into());});pause(cx,500).await;
-                capture(window.into(),cx,&output,"pr-ci-watch-paused").await?;
-                capture_rpc.edit(|r|{r.error=None;r.enabled=false;r.pr_state=Some("MERGED".into());});pause(cx,500).await;
+                capture_rpc.edit(|r|{r.auto_fix=true;r.attempts=0;r.error=Some("Waiting for uncommitted changes".into());});pause(cx,500).await;
+                capture(window.into(),cx,&output,"pr-ci-watch-waiting").await?;
+                capture_rpc.edit(|r|{r.error=None;r.auto_fix=false;r.enabled=false;r.pr_state=Some("MERGED".into());});pause(cx,500).await;
                 capture(window.into(),cx,&output,"pr-ci-watch-merged").await?;
                 capture_rpc.edit(|r|{r.enabled=true;r.pr_state=Some("OPEN".into());r.auto_fix=true;});
                 cx.update(|cx|appearance::set_mode(appearance::AppearanceMode::Light,cx));pause(cx,500).await;

@@ -129,15 +129,18 @@ impl PullRequestLinks {
             .inner
             .pr_watches
             .set_linked(Arc::new(move |chat: &str, url: &str| {
-                let Some(inner) = weak.upgrade() else {
-                    return false;
-                };
-                lock(&inner.state).owned.iter().any(|pr| {
-                    pr.chat_id() == Some(chat)
-                        && pr.workspace_id.is_none()
-                        && pr.state == "open"
-                        && same_pull_request(url, &pr.repository, pr.number)
-                })
+                let inner = weak.upgrade()?;
+                let state = lock(&inner.state);
+                state
+                    .owned
+                    .iter()
+                    .find(|pr| {
+                        pr.chat_id() == Some(chat)
+                            && pr.workspace_id.is_none()
+                            && pr.state == "open"
+                            && same_pull_request(url, &pr.repository, pr.number)
+                    })
+                    .map(|pr| pr.policy.clone())
             }));
         links
     }
@@ -538,6 +541,13 @@ impl PullRequestLinks {
         for (chat, batch) in plan.deliver {
             match self.deliver(&chat, &batch) {
                 Ok(()) => {
+                    for event in batch.iter().filter(|e| e.kind.is_feedback()) {
+                        let pr = format!(
+                            "https://github.com/{}/pull/{}",
+                            event.repository, event.number
+                        );
+                        self.inner.pr_watches.note_feedback(&chat, &pr, &event.url);
+                    }
                     let mut state = lock(&self.inner.state);
                     for event in &batch {
                         state.delivered.push_back(event.event_id.clone());
@@ -708,21 +718,25 @@ impl PullRequestLinks {
                 continue;
             }
             let mut event = event;
-            // The CI watch's auto-fix switch still decides whether failing
-            // checks and conflicts start a turn; the watch no longer polls
-            // pull requests linked here.
+            // The PR watch alone starts turns for failing checks and
+            // conflicts, with its budget and checkout checks. While auto-fix
+            // is off they are only noted.
             if matches!(
                 event.kind,
                 PullRequestEventKind::ChecksFailed | PullRequestEventKind::Conflict
             ) && event.action == EventAction::Wake
-                && watches.iter().any(|w| {
-                    w.chat_id == chat
-                        && w.enabled
-                        && !w.auto_fix
-                        && same_pull_request(&w.url, &event.repository, event.number)
+                && let Some(watch) = watches.iter().find(|w| {
+                    w.chat_id == chat && same_pull_request(&w.url, &event.repository, event.number)
                 })
             {
-                event.action = EventAction::Context;
+                event.action = if watch.enabled && watch.auto_fix {
+                    EventAction::Ignore
+                } else {
+                    EventAction::Context
+                };
+            }
+            if event.kind.is_feedback() && self.inner.pr_watches.sent_feedback(&chat, &event.url) {
+                event.action = EventAction::Ignore;
             }
             // Delivered before a crash.
             if delivered.contains(&event.event_id) || event.action == EventAction::Ignore {
