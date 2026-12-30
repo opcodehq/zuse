@@ -1,11 +1,123 @@
 # Changelog
 
-## Unreleased
+## 0.31.0 - 2026-12-30
+
+### Added
+
+- Check spelling and Auto-correct for your messages. On desktop, download the English dictionary (1 MB) in Settings → General → Composer to use them; until then nothing changes. Right-click an underlined word for suggestions or to add it to your dictionary.
+- Zuse can compact a long Claude chat around the time Claude stops keeping it cached, so coming back to it is faster and uses less of your plan. By default a Compact button appears in the message box when you return, and asks before it does anything. Settings, General can do it before the cache expires instead, or never.
+- Long chats with Zuse's own agent can be compacted: type `/compact`, or let Zuse offer it or do it once a chat sits idle, as it does for Claude Code. Settings, General decides when.
+- Cloud agents can test your app on their desktop and put the video on the pull request, with chapters and what passed or failed. It needs a cloud computer with the new base image.
+- Dictate without an account, on the desktop and in the web client. Your computer turns speech into text with a speech model you download once, or with Apple's speech recognition on macOS 26, and the audio stays on it. Codex is still a choice in Settings → Voice.
+- Teach dictation your own words. Add a name or term in Settings → Voice, and it is written your way, also when dictation hears a word that sounds the same.
+- Press the microphone once to start dictating and again to stop, or hold it while you talk. The shortcut works the same way.
+- `zuse doctor` checks an installation and says how to fix what is wrong: the version, the engine, the data folder, disk space, each agent and its sign-in, Git and GitHub, remote access, the background service and WSL. It changes nothing, and its report is safe to post in a bug report.
+- Settings → Diagnostics shows what Zuse is running on this computer or a connected one: agents, their commands, MCP servers, terminals and dev servers, with the processor and memory each used in the last five minutes and the chat it belongs to. You can stop any of them there. The page also lists recent errors and runs the same checks as `zuse doctor`. A connected computer needs this version too.
+- Send Zuse's traces and metrics to your own OpenTelemetry collector: turns, tool calls, model time, queue time, tokens and cost, by agent and model. It is off until you set an address in Settings → Diagnostics or with the standard `OTEL_EXPORTER_OTLP_*` variables, and never sends prompts, replies, file contents or file names.
+- Edit from here: go back to a message you sent, change it and continue from there. The agent forgets what came after, and in a worktree Zuse can put your files back too. Undo works until you send something new. On desktop and the web, for chats on your own computers.
+- Hide sensitive text while you share or record your screen. Turn it on in Settings → General, from the palette or with Cmd+Shift+H (Ctrl+Shift+H on Windows and Linux). It covers keys, passwords, email addresses, IP addresses and amounts of money in chats, terminals, files, diffs and settings, and pairing links and their QR codes. Copying, sending and saving still use the real text. A closed eye in the top right corner shows that it's on. Click it to show the text again.
+- Interns can change their own name, character, color, identity and purpose. Your rules and thread rules stay yours to edit.
+- Search an Intern's files, and see when each one was last saved.
+- Zuse updates itself when you installed the DEB or RPM, without asking for your password. The first version with this still has to be installed by hand.
+- When a tool from an MCP server brings its own interactive view, you see and use it in the chat, under the tool call. It works with Claude Code and Codex, on desktop and web. The view runs in a sandbox and asks before it changes something, writes a message, opens a link or saves a file.
+- Mobile: choose which Claude Code or Codex account a chat uses, from the model picker, when you have more than one signed in.
+- Mobile: drag pictures and files from another app onto a chat or a new chat to add them to your message.
+- Mobile: visuals an agent draws show in the chat, with working tabs, sliders, switches and buttons, and charts you can tap for exact values. 3D scenes still open on your computer.
+- Mobile: pictures and web pages in an agent's reply show where the reply mentions them. A picture that is on the web opens in your browser instead of loading by itself.
+- Keep keys in 1Password: enter a reference like op://vault/item/field for a provider key, an agent's environment, an MCP server or a secret an agent asks for. Zuse reads it when an agent needs it and never saves the key.
+- Click an image in an agent's drawing, behind a tab or not, to open it full size and zoom in. Arrow keys step through the images shown together on desktop.
+- Web app: images in agents' drawings now show, instead of a note to open the desktop app.
+- Web app: every image you open can be zoomed and dragged: attachments, generated images, drawings and pictures in the Files panel.
+- Installed from the AUR, Zuse shows the command that updates it instead of a download link. Homebrew, winget and AUR packages are ready and will be published soon.
+- Paste an API key into the message box and it becomes a chip with its name. The key stays out of the chat: the computer that runs the agent keeps it in a private file for 24 hours, and the agent is told where. Choose Paste as text on the chip, or paste with Cmd+Shift+V (Ctrl+Shift+V on Windows and Linux), to send it as text.
+- Share into Zuse: send text, links, pictures and files from any app on your phone to a chat, or start a new one. Nothing is sent until you tap send.
+- Live progress: see how far your agents are on your phone's lock screen and in widgets while Zuse is closed: the steps that are done, the one they are at, and when one needs you. You can hide the names or turn it off. Your computer needs this version too.
+- Widgets from agents: ask for one, such as "a widget with my open pull requests". It shows in the chat, and you can put it on your phone's Home Screen.
+- Prompt links: share a link that opens Zuse with a message already written, in the app or the browser. It opens as a draft and nothing is sent. **Copy prompt link** is in the command palette and on messages you sent.
+- Attach files or paste pictures when you answer an agent's question. Each question keeps its own files, and they stay in the chat with your answer.
+- Review a pull request in Zuse on desktop and web: comment on lines, reply, resolve threads, then approve or request changes. Your comments stay drafts on your computer until you send them, and Viewed files match GitHub.
+- Operator alerts of the hosted server can be sent to one person as a Slack direct message (`ZUSE_OPERATOR_ALERTS_SLACK`). Two new ones: the computer provider's account is nearly full, and an account with a plan has not started a chat for a day.
+- Share a link to a chat that runs on your computer. Choose Share in the chat's header, then let anyone with the link watch, or only people you add, who sign in with their email. They watch live in a browser and can't write. They see messages, file paths, commands, searches and web addresses, never command output, file contents or attachments. The chat is encrypted with a key that is only in the link.
+- See who is watching a shared chat, right on its Share button. A link works for 24 hours unless you pick another time, and you can add more, up to 30 days ahead. While your computer is off, people see the last copy. Stop sharing ends the link and deletes that copy.
+- Zuse updates itself on Windows, as it does on macOS and Linux: it downloads a new version in the background and installs it when you restart or quit. The first version with this still has to be installed by hand.
+- Wrapped 2026: your year with agents as posters and office paperwork, from the tokens they got through and an expense report to your agent style. Post, copy or save any card. Open it from the card in the sidebar until mid January, or any time from the command palette. It counts your connected computers and uploads nothing.
+- Set the price of a model that Usage lists as unpriced, per million input, output and cached tokens, or say it costs the same as another model. Your totals and history use it at once, and you can remove it again. On the desktop and the web.
+- `zuse usage` shows this computer's tokens, estimated cost and plan limits in the terminal. Choose the days with `--since` and `--until`, or get JSON for scripts with `--json`.
+- Let Zuse write the commit message in the Git panel, and the title and description in Create pull request. It follows your template, recent commits and your own instructions, and only fills in the fields. Choose the model in Settings → General → Writing.
+
+### Changed
+
+- An approval can cover a whole kind of action, not just the one command: a command such as `git show`, all commands, files in the project, one folder or anywhere, a tool, all tools of a server, or a website. Pick it on the card, then allow it with one click for this chat or always. Commands, files and websites hold in every worktree and for every agent. It also answers matching prompts that already wait. "Approve for me" remembers your answers too.
+- Approval cards are easier to read. They say what the agent wants, such as "Read this file?", with only the file, command or address below it, not the raw request.
+- A chat an agent creates starts with that agent's own access, not with "Ask for approval". Only a chat with Full access can create one with Full access.
+- Long chats read cleaner. Compactions fold away with the rest of the work instead of piling up as empty lines. The summary says how often the chat compacted, and each one shows in place when you open it.
+- Work that a usage limit or a background task splits up now counts as one turn: its time is added up and shown once, at the end. Copy takes the replies you see, without the folded notes.
+- On the web, a usage limit or an error in a chat is now one quiet line, as in the desktop app, instead of a red box.
+- A compaction in a chat shows how large the chat was before and after. The web client draws it as its own line, like the desktop app.
+- When Zuse's own agent summarizes a long chat, it reads the chat from the provider's cache, which is faster and uses less of your plan or credits.
+- A cloud thread your Intern finished is archived two days later, and its computer is backed up and removed. You can still read it or unarchive it, and it comes back by itself when your Intern sends it more work.
+- After you pay $1 for the first week of Cloud, Zuse says it is paid and until when, with nothing else to press. Paying for the monthly plan early now says $20 on the button and asks on its own page before it charges.
+- Allowed models opens as a palette like the repository picker: search, check single models or a whole provider, and see how many are allowed. Unchecking the last model no longer allows every model.
+- The Intern panel has a new look. Its Overview opens in the Intern's own color, with what needs you and how much is done in big numbers, then what it is working on.
+- Work shows progress at the top and keeps your issues grouped by status.
+- Drive shows what each of an Intern's documents says, the files saved last, and a tile for every folder. A folder opens as its own page, newest files first.
+- Click the cup in the sidebar to see which chats keep the computer awake and how long each has been working, and to choose when Zuse does that. A small icon beside each switch explains it. It used to open the top of Settings, where the choice was out of sight. The cup steams while a computer is kept awake.
+- The help menu and the buttons at the foot of the sidebar use one matching set of solid icons, at one size.
+- The merge queue no longer updates a branch and runs its checks again just because the base branch moved on. A pull request merges once its checks pass and it has no conflicts. Repositories that require up-to-date branches still get them, and stacks are still rebased.
+- A pull request being merged, closed or reopened no longer adds a message to the chat that owns it. You can still turn it on for a pull request from its menu.
+- A pull request shows only the review comments that are still open. Outdated and resolved ones wait behind one line, such as "6 outdated · 1 resolved", and the counts and Fix no longer include them.
+- Reply, Address and Resolve are on every open review comment. Address puts that comment in the message box, and "Add open to chat" adds all the open ones, without sending anything. On phones, outdated comments now start closed.
+- In a Cloud chat, the model menu lists each model once. A model your own account has runs on it, and "Pay with" beside the list switches it to credits. Models only credits pay for come last.
+- When this chat can't run a model on your account, picking it opens a new chat that can.
+- When a model is busy, Zuse waits and asks it again for up to five minutes instead of ending the turn. The chat says "The model is busy. Trying again…" meanwhile.
+- The Git panel puts the changed files, the message and one main button on a single card, and Create pull request shows where the branch goes above the title and description. The panel is open when you open Diff.
+- Diff opens on everything the branch adds, committed or not. Before, it opened on uncommitted changes and looked empty once the work was committed.
+
+### Fixed
+
+- Full access never asks for approval, whoever starts the turn: you, another chat's agent, an automation, a CI repair or a voice call. Before, a turn started by another chat could bring the prompts back, and they stayed for the messages after it.
+- A chat an agent creates on the same computer, for the same agent, uses the account picked for the chat that created it. Before, it ran on the computer's own login.
+- A command or message that only mentions a word like "login" or "credentials" can be allowed for good. Below Full access, reading keys, `.env` files and signing in still ask each time.
+- Long cloud chats on credits cost much less. Text the model already read earlier in the chat is charged at the lower price for it.
+- On Windows and Linux, Ctrl+C copies the text you selected in a Word document or a book.
+- Account limits show your current usage. They could stay days old, with nothing saying so, once a chat had renewed an account's login or the login had expired. A number that can't be updated is dimmed and says why.
+- When a Claude chat reaches its session or weekly limit, the account shows it at once. A limit that has reset since the last check is no longer shown as used.
+- Refresh in the accounts list checks again and shows that it's working. A click could be dropped while the page was loading something else. When the provider asks Zuse to wait, the account says for how long.
+- A spreadsheet no longer opens as an empty grid that only fills in once you move the mouse.
+- In a Word document, lists inside lists are indented and pictures keep their shape. A long title above a table in a spreadsheet no longer makes its column very wide.
+- Files panel: deleting, renaming and moving files and folders works again. Every attempt stopped with "File operation cancelled after switching sessions" and changed nothing.
+- Files panel: a folder can be deleted, renamed or moved right after something inside it changed.
+- If an early payment for Cloud is declined, your first week stays on. If you cancel before the first month was ever paid, it is not collected later.
+- A full refund of the current month ends Cloud right away, and the plan doesn't renew.
+- Replies from open models on credits or the Unlimited add-on, such as Kimi, GLM and Qwen, no longer miss their first word or two.
+- Pages from another computer's `localhost` load again instead of showing an
+  empty response. Update Zuse on the computer that runs the server.
+- Settings → Git & pull requests takes effect. Cloud chats commit and open pull requests as the commit author you chose, and read your settings again as each turn starts. Pull requests open ready or as a draft as set, and those a cloud chat writes a description for link back to it. New branches use your prefix, in the cloud and on your computers; naming them after the chat or at random applies on your computers.
+- Pull requests no longer drop out of the merge queue with “Left the queue · view” on computers with an older GitHub CLI, such as the one Ubuntu ships. If the GitHub CLI is ever too old for something Zuse asks, Zuse says so.
+- iPhone: the message box stays open when you open the model picker while writing.
+- Mobile: pull request comments and descriptions show folding sections, callouts, checkboxes and tables the way GitHub does, instead of stray tags and symbols.
+- iPhone: the chat list shows which chats are working, waiting for your answer or stopped by an error. Android marks them the same way, and no longer shows a chat as working once its computer is out of reach.
+- Mobile: messages from other chats, merge conflict and check briefs, quoted replies, diff comments and GitHub or Slack activity show as small labels above the message, as on desktop, instead of the instructions written for the agent. Tap one to open the chat, the pull request or what the agent was given.
+- Android: pictures you attach show as thumbnails that open full screen, instead of as file names.
+- iPhone: visuals and pictures stay at the place in the reply where the agent put them.
+- A message no longer fails because the list of ChatGPT or SuperGrok models can't be read for a moment, such as right after a cloud computer wakes up. It runs on the model you picked.
+- A GitHub note that only waits for the next turn no longer makes the chat look like the agent is working.
+- Web app: an image an agent links to in its reply opens with a click. Before, most of these links did nothing.
+- Notices in the browser no longer cover the model picker and Send. They show at the top right, as in the app.
+- An Intern's thread whose cloud computer could not start no longer says it is working. It shows as failed, and opening it says why.
+- Stop on a model that runs on Zuse credits ends the answer at the model too. You pay for what was written until then, not for the rest of the answer, and the credits held for the rest are free again at once.
+- After Stop, Zuse's own agent remembers what it had written, so you can ask about it or tell it to go on.
+- A cloud computer that reached its daily limit for Zuse credits says so. It used to say the model was overloaded.
+- Web: a form that opens no longer moves the cursor out of the field you already clicked, so what you type stays in one field.
+- In the web client, Escape closes the dialogs in Settings.
+- Branch changes no longer include other people's work when your local copy of the base branch is out of date. On the base branch itself, they show what isn't pushed yet.
+- On the web, an open menu keeps its highlighted row when its contents refresh, so Enter still chooses it.
+
+## 0.30.3 - 2026-12-28
 
 ### Added
 
 - Zuse keeps your computer awake while a chat works, so a long run is not cut off when you walk away. By default it does so only while plugged in. A cup in the sidebar names the chat, and Settings, General has the choice. On macOS, Windows and Linux, in the app and under `zuse serve`.
-- Cloud agents can test your app on their desktop and put the video on the pull request, with chapters and what passed or failed. It needs a cloud computer with the new base image.
 - Word documents, Excel spreadsheets and EPUB books open in the Files panel, read-only, from any connected computer. A spreadsheet has a tab for each sheet and shows its first 10,000 rows and 256 columns. A book has a list of its chapters.
 - A help button next to Settings: email us, join the Discord, book a call, find us on X or report a bug, with the docs and keyboard shortcuts below. A bug report becomes a GitHub issue without leaving the app, from your own GitHub account. The app log goes along only if you switch it on, and you see exactly what is posted.
 - Connecting Claude Code or Codex links to a guide with every step and pictures.
@@ -33,6 +145,7 @@
 - A cloud Intern shows as working while it or one of its threads runs, also when you haven't opened its chat.
 - A new cloud chat that got no computer tries again by itself, up to three times, and a new message there tries again too. Before, it waited until you pressed Retry.
 - In a team workspace, Import from T3 Code now names the connected computers it leaves out, such as WSL, and says to switch to your personal workspace to import from them. The dialog closes when you switch, so its list is never the other workspace's. The WSL settings say where its projects and chats are too.
+- A connected computer on slow Wi-Fi no longer drops and reconnects every half minute while it's still answering.
 - Small diagrams in chats and pull requests, and small pictures in Markdown files, no longer have a large empty space around them.
 
 ## 0.30.2 - 2026-12-27
@@ -46,10 +159,6 @@
 
 - When a new cloud computer stops answering while it starts, the chat gets another one after a minute and a half and your first message arrives. It used to wait ten minutes and then fail.
 - Antigravity in a cloud chat says when its quota is used up or a request failed, and shows its background agents. A turn that stopped on an error used to look finished.
-
-### Fixed
-
-- A connected computer on slow Wi-Fi no longer drops and reconnects every half minute while it's still answering.
 
 ## 0.30.1 - 2026-12-27
 

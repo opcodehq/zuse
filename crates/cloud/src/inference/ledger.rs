@@ -6,9 +6,6 @@ fn now() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
-/// Every provider keeps a chat's text at least this long after a request.
-const KEPT_MS: i64 = 5 * 60_000;
-
 fn billing_id(id: &str) -> String {
     format!("inference:{id}")
 }
@@ -26,8 +23,8 @@ pub(super) struct Admission<'a> {
 }
 
 /// What one request used and is charged: as the model's provider reported it
-/// at the end of the reply, or, for a reply its reader stopped, as counted
-/// here up to the Stop.
+/// at the end of the reply, or, for a reply its reader stopped, in its bill.
+#[derive(Debug, Default)]
 pub(super) struct Usage {
     pub input_tokens: u64,
     pub output_tokens: u64,
@@ -41,11 +38,6 @@ pub(super) trait Ledger: Send + Sync {
     async fn complete(&self, owner: &str, id: &str, usage: Usage) -> Result<(), ApiError>;
     async fn release(&self, owner: &str, id: &str) -> Result<(), ApiError>;
     async fn reconcile(&self, owner: &str, id: &str) -> Result<(), ApiError>;
-    /// The input tokens of the chat's last request to `model` whose text the
-    /// provider still keeps.
-    async fn kept(&self, _owner: &str, _chat: &str, _model: &str) -> Result<u64, ApiError> {
-        Ok(0)
-    }
     async fn upstream_id(&self, _owner: &str, _id: &str, _upstream: &str) -> Result<(), ApiError> {
         Ok(())
     }
@@ -197,11 +189,6 @@ impl Ledger for Database {
             Some(_) => Err(ApiError::unavailable("inference_usage_exceeds_reservation")),
             None => Err(ApiError::conflict("inference_request_closed")),
         }
-    }
-    async fn kept(&self, owner: &str, chat: &str, model: &str) -> Result<u64, ApiError> {
-        let input: Option<i64> = sqlx::query_scalar("SELECT input_tokens FROM zuse_inference_requests WHERE account_id=$1 AND chat_id=$2 AND model=$3 AND created_at>$4 AND input_tokens IS NOT NULL ORDER BY created_at DESC LIMIT 1")
-            .bind(owner).bind(chat).bind(model).bind(now() - KEPT_MS).fetch_optional(self.0.inference_pool()).await?;
-        Ok(input.and_then(|tokens| tokens.try_into().ok()).unwrap_or(0))
     }
     async fn upstream_id(&self, owner: &str, id: &str, upstream: &str) -> Result<(), ApiError> {
         sqlx::query("UPDATE zuse_inference_requests SET upstream_request_id=$3 WHERE account_id=$1 AND request_id=$2").bind(owner).bind(id).bind(upstream).execute(self.0.inference_pool()).await?;

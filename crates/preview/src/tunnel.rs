@@ -223,7 +223,10 @@ impl RemotePort {
                         ack: 0,
                     },
                 );
-                sent.await.ok()?;
+                if let Err(error) = sent.await {
+                    tracing::warn!(%error, "forwarded port connection dropped");
+                    return None;
+                }
                 if read == 0 {
                     return Some(());
                 }

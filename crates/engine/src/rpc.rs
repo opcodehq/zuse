@@ -1029,6 +1029,11 @@ impl EngineRpc {
         self
     }
 
+    pub(crate) fn with_port_tunnels(mut self, tunnels: zuse_preview::tunnel::Tunnels) -> Self {
+        self.port_tunnels = tunnels;
+        self
+    }
+
     pub(crate) fn with_visuals(mut self, visuals: crate::visuals::Visuals) -> Self {
         self.visuals = visuals;
         self

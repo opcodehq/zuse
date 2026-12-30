@@ -1087,21 +1087,28 @@ fn the_note_of_a_stopped_turn_keeps_its_place_in_every_protocol() {
         ),
     ]);
     let before = stopped.messages.clone();
-    Arc::make_mut(&mut stopped.messages)
-        .extend([Message::called_off(), Message::text(Role::User, "the next")]);
+    Arc::make_mut(&mut stopped.messages).extend([
+        Message::cut("half an ans"),
+        Message::called_off(),
+        Message::text(Role::User, "the next"),
+    ]);
     let note = Message::called_off().plain();
     for (protocol, history, roles) in [
-        (Protocol::Responses, "input", "user - - user user"),
-        (Protocol::Messages, "messages", "user assistant user"),
+        (Protocol::Responses, "input", "user - - assistant user user"),
+        (
+            Protocol::Messages,
+            "messages",
+            "user assistant user assistant user",
+        ),
         (
             Protocol::GenerateContent,
             "contents",
-            "user model user user user",
+            "user model user model user user",
         ),
         (
             Protocol::ChatCompletions,
             "messages",
-            "system user assistant tool user user",
+            "system user assistant tool assistant user user",
         ),
     ] {
         let mut route = Route::subscription("chatgpt").unwrap();
@@ -1120,10 +1127,13 @@ fn the_note_of_a_stopped_turn_keeps_its_place_in_every_protocol() {
             roles,
             "{protocol:?}"
         );
-        assert!(!body.to_string().contains("zuseStopped"), "{protocol:?}");
+        for mark in ["zuseStopped", "zuseCut"] {
+            assert!(!body.to_string().contains(mark), "{protocol:?}");
+        }
         let wire = body[history].to_string();
         let place = |text: &str| wire.find(text).expect(text);
-        assert!(place("the result") < place(&note), "{protocol:?}");
+        assert!(place("the result") < place("half an ans"), "{protocol:?}");
+        assert!(place("half an ans") < place(&note), "{protocol:?}");
         assert!(place(&note) < place("the next"), "{protocol:?}");
         let earlier = ModelInput {
             messages: before.clone(),

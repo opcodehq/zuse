@@ -1,4 +1,5 @@
 //! Zuse-managed inference. The upstream key never reaches a client or a log.
+mod bill;
 mod catalog;
 mod chat;
 mod ledger;
@@ -49,47 +50,31 @@ pub const BODY_LIMIT: usize = zuse_protocol::cloud_gateway::MAX_PAYLOAD;
 struct AdmittedRequest {
     owner: String,
     id: String,
-    chat: String,
     model: Model,
     /// Runs on the account's plan: verified usage is recorded, never charged.
     plan: bool,
     /// The credits held, and so the most it is charged.
     estimate: i64,
-    /// Its input tokens as counted here ([`catalog::likely_input`]).
-    likely_input: u64,
 }
 impl AdmittedRequest {
-    /// What a reply that ends before its last event is charged. Its reader
-    /// stopped it: what the provider bills us for it, the input and what was
-    /// written until then. Nothing (`None`) when nothing was written yet, or
-    /// when the reader was lost.
-    async fn cut(
-        &self,
-        ledger: &dyn Ledger,
-        written: &stream::Accounting,
-        stopped: &Stopped,
-    ) -> Option<Usage> {
-        if !stopped.get() || written.written == 0 {
-            return None;
-        }
-        // Without its last event nobody says what was read from the cache. It
-        // is what the chat's last request sent: this one repeats that.
-        let cached = if self.plan || self.model.cache.is_none() {
-            0
-        } else {
-            let kept = ledger.kept(&self.owner, &self.chat, &self.model.id).await;
-            kept.unwrap_or(0).min(self.likely_input)
-        };
-        self.usage(Tokens {
-            input: self.likely_input,
-            cached,
-            written: 0,
-            output: catalog::likely_tokens(written.written),
-        })
-        .map(|usage| Usage {
+    /// What a reply is charged that a person stopped after `written` bytes:
+    /// what the provider billed us for it. Without its bill only what was
+    /// written is charged, counted low.
+    fn cut(&self, written: u64, bill: Option<Usage>) -> Usage {
+        const BYTES_PER_TOKEN: u64 = 5;
+        let usage = bill.or_else(|| {
+            self.usage(Tokens {
+                input: 0,
+                cached: 0,
+                written: 0,
+                output: written.div_ceil(BYTES_PER_TOKEN),
+            })
+        });
+        let usage = usage.unwrap_or_default();
+        Usage {
             charge_micros: usage.charge_micros.min(self.estimate),
             ..usage
-        })
+        }
     }
     /// A plan request records its usage and charges nothing.
     fn usage(&self, tokens: Tokens) -> Option<Usage> {
@@ -361,7 +346,6 @@ impl Inference {
     ) -> Result<Response, ApiError> {
         self.authorize(&owner)?;
         let (mut body, model, estimate) = catalog::prepare(body, &self.models)?;
-        let pictures = catalog::pictures(&body["input"]);
         let (plan, endpoint, bearer) = match self.route(&owner, &model, placement).await? {
             Route::Credits => {
                 body["model"] = json!(model.upstream());
@@ -388,7 +372,6 @@ impl Inference {
         })?;
         let bytes = serde_json::to_vec(&body)
             .map_err(|_| ApiError::bad_request("invalid_inference_request"))?;
-        let likely_input = catalog::likely_input(bytes.len() as u64, pictures);
         ledger
             .admit(Admission {
                 owner: &owner,
@@ -405,11 +388,9 @@ impl Inference {
         let request = AdmittedRequest {
             owner,
             id,
-            chat,
             model,
             plan,
             estimate,
-            likely_input,
         };
         let stopped = Stopped::default();
         let reader_stopped = stopped.clone();
@@ -535,13 +516,14 @@ impl Inference {
             response = response => response
                 .map_err(|_| ApiError::unavailable("inference_upstream_unreachable"))?,
         };
-        if let Some(upstream) = response
+        let upstream_id = response
             .headers()
             .get("x-request-id")
             .and_then(|v| v.to_str().ok())
             .filter(|s| s.len() <= 256)
-        {
-            ledger.upstream_id(owner, id, upstream).await?;
+            .map(str::to_owned);
+        if let Some(upstream_id) = &upstream_id {
+            ledger.upstream_id(owner, id, upstream_id).await?;
         }
         if !response.status().is_success() {
             tracing::warn!(
@@ -576,13 +558,13 @@ impl Inference {
         let mut stream = response.bytes_stream();
         let mut accounting = stream::Accounting::default();
         let mut reply = over_chat.then(chat::Reply::default);
-        loop {
+        let whole = loop {
             let chunk = tokio::select! { biased;
-                () = sender.closed() => return request.cut(&*ledger, &accounting, stopped).await.ok_or_else(gone).map(Some),
+                () = sender.closed() => break false,
                 chunk = stream.next() => chunk,
             };
             let Some(chunk) = chunk else {
-                break;
+                break true;
             };
             let chunk = chunk.map_err(|_| ApiError::unavailable("inference_stream_interrupted"))?;
             let chunk = match &mut reply {
@@ -595,16 +577,9 @@ impl Inference {
                 // consumer takes chunks, so a slow consumer still gets the whole
                 // reply. A consumer that is gone (disconnected, or idle past
                 // `consumer_idle`) cancels upstream by dropping its stream here.
-                // Nothing it was not sent is charged (`AdmittedRequest::cut`).
                 match tokio::time::timeout(self.consumer_idle, sender.send(Ok(chunk))).await {
                     Ok(Ok(())) => {}
-                    Ok(Err(_)) => {
-                        return request
-                            .cut(&*ledger, &accounting, stopped)
-                            .await
-                            .ok_or_else(gone)
-                            .map(Some);
-                    }
+                    Ok(Err(_)) => break false,
                     Err(_) => {
                         forwarding_failed.store(true, Ordering::Release);
                         return Err(ApiError::unavailable(CONSUMER_IDLE_CODE));
@@ -612,8 +587,21 @@ impl Inference {
                 }
             }
             if accounting.terminal {
-                break;
+                break true;
             }
+        };
+        if !whole {
+            // Cuts the provider's answer, which then bills it.
+            drop(stream);
+            // Only a person's Stop costs anything, and only what was written.
+            if !stopped.get() || accounting.written == 0 {
+                return Err(gone());
+            }
+            let bill = match &upstream_id {
+                Some(id) if !request.plan => bill::read(&self.http, &upstream, id).await,
+                _ => None,
+            };
+            return Ok(Some(request.cut(accounting.written, bill)));
         }
         if !accounting.terminal {
             return Err(ApiError::unavailable("inference_stream_interrupted"));

@@ -19,7 +19,7 @@ fn context<'a>(
     let task = covered.find(|m| m.role == Role::User);
     // Kept word for word, the first task needs the note if its turn was stopped.
     let called_off = covered
-        .find(|m| m.is_called_off() || m.role == Role::Assistant && !m.has_tool_calls())
+        .find(|m| m.is_called_off() || m.is_answer())
         .filter(|m| m.is_called_off());
     let summary = checkpoint.map(|c| {
         Message::text(

@@ -321,6 +321,9 @@ pub struct EngineCore {
     /// Keeps the device's review service open between requests.
     _code_reviews: code_reviews::CodeReviews,
     simulators: zuse_simulator::Simulators,
+    /// Shared by every [`Self::rpc_service`]: one call opens a tunnel, later
+    /// ones write to it.
+    port_tunnels: zuse_preview::tunnel::Tunnels,
     /// Set on cloud computers: phones use the runtime credential, never a sign-in.
     runtime_phones: std::sync::atomic::AtomicBool,
     pub agent_accounts: AgentAccounts,
@@ -1022,6 +1025,7 @@ impl EngineCore {
             simulators: zuse_simulator::Simulators::managed(
                 profile.store_root().join("simulator-tools"),
             ),
+            port_tunnels: Default::default(),
             agent_accounts,
             harness_updates,
             speech: dictation::OnDevice::shared(data_dir),
@@ -1236,6 +1240,7 @@ impl EngineCore {
         .with_desktop_import(self.desktop_import_profile.clone())
         .with_visuals(self.visuals.clone())
         .with_simulators(self.simulators.clone())
+        .with_port_tunnels(self.port_tunnels.clone())
         .with_pairings(self.pairings.clone())
         .with_browser_access(self.browser_access.control())
         .with_relay_access(self.relay_access.control())
