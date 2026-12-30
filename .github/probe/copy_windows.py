@@ -43,7 +43,17 @@ calls = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protoco
          {"jsonrpc": "2.0", "method": "notifications/initialized"},
          {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "create_chat", "arguments": {"kind": "chat", "title": "Harbour", "harness": "mock", "cwd": str(project), "prompt": "hello"}}}]
 mcp = subprocess.Popen([files["zuse-cli.exe"], "mcp"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8")
-for call in calls: mcp.stdin.write(json.dumps(call) + "\n"); mcp.stdin.flush(); time.sleep(1.5)
-time.sleep(6); mcp.stdin.close(); print("mcp:", mcp.stdout.read()[-600:], flush=True)
+import threading, queue
+lines = queue.Queue(); threading.Thread(target=lambda: [lines.put(l) for l in mcp.stdout], daemon=True).start()
+def answer(wanted, seconds=60):
+    until = time.time() + seconds
+    while time.time() < until:
+        try: line = lines.get(timeout=1)
+        except queue.Empty: continue
+        if f'"id":{wanted}' in line.replace(" ", ""): return line.strip()
+    return "no answer"
+for call in calls[:2]: mcp.stdin.write(json.dumps(call) + "\n"); mcp.stdin.flush()
+answer(1)
+mcp.stdin.write(json.dumps(calls[2]) + "\n"); mcp.stdin.flush(); print("mcp:", answer(2)[:600], flush=True); time.sleep(4)
 exec(pathlib.Path(".github/probe/steps.py").read_text())
 app.kill()
