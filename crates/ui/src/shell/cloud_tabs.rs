@@ -1228,6 +1228,21 @@ mod tests {
                         cx,
                     );
                 });
+                // What a new chat can run was read before.
+                let mut context = draft_context();
+                for provider in ["boxd", "e2b"] {
+                    context["providerAgentCatalogs"][provider]["providers"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!({"id":"claude-code","name":"Claude Code",
+                            "defaultModel":"claude-opus-5-6","models":[
+                                {"id":"claude-opus-5-6","label":"Opus 5.6"},
+                                {"id":"claude-sonnet-5-6","label":"Sonnet 5.6"}]}));
+                }
+                let pickers = shell.chat(cx).composer().read(cx).pickers().clone();
+                pickers.update(cx, |pickers, _| {
+                    pickers.seed_cloud_context_for_test(context)
+                });
                 shell.open_new_chat_on_account(
                     crate::pickers::NewChatOnAccount {
                         workspace: "computer".into(),
@@ -1247,8 +1262,9 @@ mod tests {
                     "q"
                 );
                 let pickers = shell.chat(cx).composer().read(cx).pickers().clone();
-                let model = pickers.read(cx).resolved(cx).model;
-                assert_eq!(model.as_deref(), Some("claude-sonnet-5-6"));
+                let run = pickers.read(cx).resolved(cx);
+                assert_eq!(run.harness, Some(zuse_protocol::HarnessId::ClaudeCode));
+                assert_eq!(run.model.as_deref(), Some("claude-sonnet-5-6"));
             })
             .unwrap();
     }
