@@ -248,6 +248,16 @@ pub struct Compaction {
     pub covered: usize,
     pub summary: String,
 }
+/// How much of the older conversation is left out of what the model is sent.
+/// The saved conversation keeps all of it, so both ends only move forward.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Trim {
+    /// Large tool calls, their results and pictures are shortened before here.
+    pub outputs: usize,
+    /// The model's own thinking is gone before here. It is only valid after
+    /// exactly the words it was written after, which just changed.
+    pub thinking: usize,
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Agent {
@@ -266,6 +276,12 @@ pub struct Agent {
     pub completed_delivery: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checkpoint: Option<Compaction>,
+    #[serde(default)]
+    pub trim: Trim,
+    /// Until when the provider still has the conversation at hand, in
+    /// milliseconds. Nothing is known of a conversation without it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cached_until: Option<u64>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -481,6 +497,19 @@ impl Checkpoint {
             .iter_mut()
             .find(|a| a.id == id)
             .ok_or_else(|| Error::Tool("Unknown child".into()))
+    }
+    /// What a tool answered an agent, or the one whose conversation it began
+    /// with.
+    pub fn output(&self, agent_id: &str, call_id: &str) -> Option<&ToolOutput> {
+        let mut agent = Some(agent_id);
+        while let Some(id) = agent {
+            let receipt = self.tools.get(&format!("{id}:{call_id}"));
+            if let Some(output) = receipt.and_then(|r| r.output.as_ref()) {
+                return Some(output);
+            }
+            agent = self.agent(id).ok()?.parent_id.as_deref();
+        }
+        None
     }
     pub fn descendant(&self, id: &str, parent: &str) -> bool {
         let mut current = id;

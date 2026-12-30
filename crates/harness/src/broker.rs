@@ -128,9 +128,7 @@ impl AccountBroker {
                             .iter()
                             .map(|message| {
                                 if requires_portable(message, &connection.id, &input.model) {
-                                    portable_history(std::slice::from_ref(message))
-                                        .pop()
-                                        .unwrap()
+                                    portable(message.clone())
                                 } else {
                                     message.clone()
                                 }
@@ -336,30 +334,28 @@ fn requires_portable(message: &Message, connection: &str, model: &str) -> bool {
             }))
 }
 pub fn portable_history(messages: &[Message]) -> Messages {
-    messages
-        .iter()
-        .cloned()
-        .map(|mut m| {
-            let private_metadata =
-                m.metadata.contains_key("providerOptions") || m.metadata.contains_key("zuseOrigin");
-            let private_content = m.content.as_array().is_some_and(|parts| {
-                parts.iter().any(|part| {
-                    part["type"] == "reasoning" || part.get("providerOptions").is_some()
-                })
-            });
-            if private_metadata {
-                m.metadata.remove("providerOptions");
-                m.metadata.remove("zuseOrigin");
+    messages.iter().cloned().map(portable).collect()
+}
+/// A message without what only its own model and account can read.
+pub(crate) fn portable(mut m: Message) -> Message {
+    let private_metadata =
+        m.metadata.contains_key("providerOptions") || m.metadata.contains_key("zuseOrigin");
+    let private_content = m.content.as_array().is_some_and(|parts| {
+        parts
+            .iter()
+            .any(|part| part["type"] == "reasoning" || part.get("providerOptions").is_some())
+    });
+    if private_metadata {
+        m.metadata.remove("providerOptions");
+        m.metadata.remove("zuseOrigin");
+    }
+    if private_content && let Some(parts) = m.content.as_array_mut() {
+        parts.retain(|p| p["type"] != "reasoning");
+        for part in parts {
+            if let Some(map) = part.as_object_mut() {
+                map.remove("providerOptions");
             }
-            if private_content && let Some(parts) = m.content.as_array_mut() {
-                parts.retain(|p| p["type"] != "reasoning");
-                for part in parts {
-                    if let Some(map) = part.as_object_mut() {
-                        map.remove("providerOptions");
-                    }
-                }
-            }
-            m
-        })
-        .collect()
+        }
+    }
+    m
 }

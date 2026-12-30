@@ -220,9 +220,6 @@ async fn evaluate() -> Result<(), Box<dyn std::error::Error>> {
     // Let the transport report the first denied admission. Its durable ledgers
     // remain the authority for the physical ceiling; no extra request is sent.
     options.max_requests = request_limit + 1;
-    if std::env::args().any(|a| a == "--bounded-context") {
-        options.context_policy = prompt::ContextPolicy::BoundedTools;
-    }
     let capped = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let broker = broker::AccountBroker::new(Arc::new(ConnectionTransport {
         transport: transport.clone(),
