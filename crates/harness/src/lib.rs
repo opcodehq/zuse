@@ -8,6 +8,10 @@ pub mod journal;
 pub mod native;
 #[cfg(unix)]
 pub mod native_tools;
+#[cfg(not(unix))]
+pub mod native_tools {
+    pub mod permission;
+}
 pub mod picture;
 pub mod processes;
 pub mod prompt;
