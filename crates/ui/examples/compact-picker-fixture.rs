@@ -476,8 +476,8 @@ fn main() -> anyhow::Result<()> {
                     capture(window.into(), cx, &output, "model-picker-context-open-dark.png")
                         .await?;
 
-                    // Your own accounts first, then the question before a
-                    // credits copy of a model they have.
+                    // Each model once, on your own account; then the card's
+                    // switch puts one on credits.
                     for (mode, label) in [
                         (appearance::AppearanceMode::Dark, "dark"),
                         (appearance::AppearanceMode::Light, "light"),
@@ -504,17 +504,17 @@ fn main() -> anyhow::Result<()> {
                         for _ in 0..4 {
                             pause(cx).await;
                         }
-                        let name = format!("model-picker-own-first-{label}.png");
+                        let name = format!("model-picker-listed-once-{label}.png");
                         capture(window.into(), cx, &output, &name).await?;
                         window.update(cx, |view, _, cx| {
                             view.composer.update(cx, |composer, cx| {
                                 composer.pickers().update(cx, |pickers, cx| {
-                                    pickers.fixture_click_model("managed/claude-sonnet-5.6", cx)
+                                    pickers.fixture_pay_with_credits("claude-sonnet-5-6", cx)
                                 });
                             });
                         })?;
                         pause(cx).await;
-                        let name = format!("model-picker-credit-question-{label}.png");
+                        let name = format!("model-picker-on-credits-{label}.png");
                         capture(window.into(), cx, &output, &name).await?;
                     }
 
