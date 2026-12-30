@@ -540,19 +540,30 @@ private struct CardLift: ViewModifier {
   func body(content: Content) -> some View {
     // Always attached, so turning it on and off never rebuilds the page underneath.
     #if os(iOS)
-      content.gesture(VerticalPan(enabled: enabled, changed: changed, ended: ended))
+      content.gesture(
+        AxisPan(
+          axis: .vertical, enabled: enabled, changed: { changed(Self.stretched($0)) },
+          ended: { ended(Self.stretched($0), $1) }))
     #else
       content
     #endif
   }
+
+  /// Pulling down only stretches a little.
+  private static func stretched(_ translation: CGFloat) -> CGFloat {
+    translation < 0 ? translation : translation * 0.18
+  }
 }
 
 #if os(iOS)
-  /// A pan that begins only for a mostly vertical drag and makes the scroll view wait for it,
-  /// so lifting a card never also scrolls the row of cards.
-  private struct VerticalPan: UIGestureRecognizerRepresentable {
+  /// A pan that begins only for a drag mostly along its axis and makes the scroll views wait for
+  /// it, so lifting a card never also scrolls the row of cards, and swiping a picture never also
+  /// turns the page or opens it.
+  struct AxisPan: UIGestureRecognizerRepresentable {
+    let axis: Axis
     let enabled: Bool
     let changed: (CGFloat) -> Void
+    /// How far it went, and how fast it was going.
     let ended: (CGFloat, CGFloat) -> Void
 
     func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
@@ -567,25 +578,29 @@ private struct CardLift: ViewModifier {
       pan.isEnabled = enabled
     }
 
-    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator {
+      Coordinator(axis: axis)
+    }
 
     func handleUIGestureRecognizerAction(_ pan: UIPanGestureRecognizer, context: Context) {
-      let translation = pan.translation(in: pan.view).y
-      // Pulling down only stretches a little.
-      let offset = translation < 0 ? translation : translation * 0.18
+      let along = { (point: CGPoint) in axis == .vertical ? point.y : point.x }
+      let offset = along(pan.translation(in: pan.view))
       switch pan.state {
       case .began, .changed: changed(offset)
-      case .ended: ended(offset, pan.velocity(in: pan.view).y)
+      case .ended: ended(offset, along(pan.velocity(in: pan.view)))
       case .cancelled, .failed: ended(0, 0)
       default: break
       }
     }
 
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+      private let axis: Axis
+      init(axis: Axis) { self.axis = axis }
       func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
         guard let pan = gesture as? UIPanGestureRecognizer else { return false }
         let velocity = pan.velocity(in: pan.view)
-        return abs(velocity.y) > abs(velocity.x) * 1.2
+        let (up, across) = (abs(velocity.y), abs(velocity.x))
+        return axis == .vertical ? up > across * 1.2 : across > up * 1.2
       }
       func gestureRecognizer(
         _ gesture: UIGestureRecognizer,

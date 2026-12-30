@@ -373,20 +373,21 @@ private struct LeadCard: View {
     let project = workspace.listedProjects.first { $0.id == chat?.spaceId }?.name
     let age = CompactTime.label(milliseconds: card.stoppedAt)
     let stopped = age == "now" ? "stopped just now" : "stopped \(age) ago"
-    return HStack(spacing: 10) {
+    return HStack(spacing: 8) {
       Button {
         openChat(
           store.session(
             for: card.chatId, fallbackTitle: card.title, known: workspace.listedSessions))
       } label: {
-        HStack(spacing: 11) {
+        HStack(spacing: 10) {
           ProviderMark(providerID: chat?.harness ?? "", model: chat?.model, size: 18)
-            .frame(width: 36, height: 36)
+            .frame(width: 34, height: 34)
             .background(
               Color.primary.opacity(0.07),
               in: RoundedRectangle(cornerRadius: 11, style: .continuous))
           VStack(alignment: .leading, spacing: 1) {
             Text(card.title).font(.system(size: 15, weight: .medium)).foregroundStyle(.primary)
+              .allowsTightening(true)
             Text([project, stopped].compactMap { $0 }.joined(separator: " · "))
               .font(.system(size: 13)).foregroundStyle(.secondary)
           }
@@ -397,7 +398,7 @@ private struct LeadCard: View {
       }
       .buttonStyle(.plain).accessibilityHint("Opens this chat")
       if let pages {
-        Text("\(pages.index + 1) of \(pages.count)").font(.system(size: 13)).monospacedDigit()
+        Text("\(pages.index + 1) of \(pages.count)").font(.system(size: 12)).monospacedDigit()
           .foregroundStyle(.secondary).fixedSize()
         HStack(spacing: 2) {
           turn("chevron.left", "Previous chat", .leading, -1)
@@ -414,7 +415,7 @@ private struct LeadCard: View {
       step(by)
     } label: {
       Image(systemName: symbol).font(.system(size: 12, weight: .semibold))
-        .foregroundStyle(.primary.opacity(0.85)).frame(width: 36, height: 34)
+        .foregroundStyle(.primary.opacity(0.85)).frame(width: 32, height: 34)
         .background(Color.primary.opacity(0.08), in: LeadButton.shape(edge))
         .contentShape(Rectangle())
     }
@@ -541,7 +542,8 @@ private struct LeadPictures: View {
         width = $0
       }
       .contentShape(Rectangle())
-      .simultaneousGesture(swipe, including: images.count > 1 ? .all : .subviews)
+      .modifier(
+        PictureSwipe(enabled: images.count > 1, changed: { drag = $0 }, ended: settle))
       if images.count > 1 && named {
         ViewThatFits(in: .horizontal) {
           names
@@ -569,24 +571,13 @@ private struct LeadPictures: View {
     }
   }
 
-  private var swipe: some Gesture {
-    DragGesture(minimumDistance: 14)
-      .onChanged { value in
-        // Up and down belongs to what the card is in.
-        guard drag != 0 || abs(value.translation.width) > abs(value.translation.height) else {
-          return
-        }
-        drag = value.translation.width
-      }
-      .onEnded { value in
-        guard drag != 0 else { return }
-        let reach = value.predictedEndTranslation.width
-        if abs(reach) > 60 {
-          move(to: (shown + (reach < 0 ? 1 : -1) + images.count) % images.count)
-        } else {
-          withAnimation(.snappy(duration: 0.26)) { drag = 0 }
-        }
-      }
+  /// Lets go of the top one, which was heading for `reach`.
+  private func settle(_ reach: CGFloat) {
+    if abs(reach) > 60 {
+      move(to: (shown + (reach < 0 ? 1 : -1) + images.count) % images.count)
+    } else {
+      withAnimation(.snappy(duration: 0.26)) { drag = 0 }
+    }
   }
 
   private func move(to index: Int) {
@@ -594,6 +585,29 @@ private struct LeadPictures: View {
       drag = 0
       pick(index)
     }
+  }
+}
+
+/// Swiping through a pile. It is the swipe's alone: the picture under it isn't pressed, and the
+/// chat doesn't turn to its next page.
+private struct PictureSwipe: ViewModifier {
+  let enabled: Bool
+  let changed: (CGFloat) -> Void
+  /// Where it was heading when it was let go.
+  let ended: (CGFloat) -> Void
+  func body(content: Content) -> some View {
+    #if os(iOS)
+      content.gesture(
+        AxisPan(
+          axis: .horizontal, enabled: enabled, changed: changed,
+          ended: { ended($0 + $1 * 0.15) }))
+    #else
+      content.highPriorityGesture(
+        DragGesture(minimumDistance: 14)
+          .onChanged { changed($0.translation.width) }
+          .onEnded { ended($0.predictedEndTranslation.width) },
+        including: enabled ? .all : .subviews)
+    #endif
   }
 }
 
@@ -704,6 +718,7 @@ struct ExperimentalSettingsView: View {
         }
       } header: {
         Text("Try features that are still in development.").textCase(nil)
+          .font(.footnote.weight(.regular))
       } footer: {
         Text(
           !workspace.leadReachable
