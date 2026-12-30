@@ -137,6 +137,15 @@ pub fn default_avatar(seed: &str) -> InternAvatar {
     }
 }
 
+/// An Intern's saved avatar, or the one its id gives it.
+pub fn avatar_of(intern: &crate::interns::Intern) -> InternAvatar {
+    intern
+        .config
+        .avatar
+        .clone()
+        .unwrap_or_else(|| default_avatar(&intern.id))
+}
+
 /// The mascot and colour an avatar draws, unknown ids falling back to the
 /// first of each so an Intern saved by a newer client still has a face.
 pub fn resolve(avatar: &InternAvatar) -> (&'static Mascot, &'static MascotColor) {
@@ -197,6 +206,15 @@ impl Mood {
     /// Whether the mood moves all the time rather than in short moments.
     pub fn busy(self) -> bool {
         matches!(self, Mood::Working | Mood::Delegating)
+    }
+
+    /// The mood to show on a surface in the mascot's own color, where only
+    /// its face can be seen: some moods hide it to make a shape of the body.
+    pub fn on_own_color(self) -> Self {
+        match self {
+            Mood::NeedsYou | Mood::Done => Mood::Awake,
+            mood => mood,
+        }
     }
 }
 

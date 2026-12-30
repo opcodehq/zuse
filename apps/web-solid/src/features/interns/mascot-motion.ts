@@ -11,6 +11,8 @@ export const moodLabel: Record<Mood, string> = {
   delegating: "Threads working", needsYou: "Needs you", blocked: "Needs attention", done: "Done",
 };
 export const busy = (mood: Mood) => mood === "working" || mood === "delegating";
+/** The mood to show on a surface in the mascot's own color, where only its face can be seen: some moods hide it to make a shape of the body. */
+export const onOwnColor = (mood: Mood): Mood => mood === "needsYou" || mood === "done" ? "awake" : mood;
 
 /** Something a mascot can be seen doing. */
 export type Act = "idle" | "resting" | "offline" | "thinking" | "replying" | "reading" | "searching" | "editing"

@@ -65,6 +65,14 @@ pub struct InternFace {
 }
 
 impl InternFace {
+    /// This face on a surface in its own color.
+    pub fn on_own_color(self) -> Self {
+        Self {
+            mood: self.mood.on_own_color(),
+            ..self
+        }
+    }
+
     pub fn mascot(avatar: InternAvatar) -> Self {
         Self {
             avatar,
@@ -75,11 +83,7 @@ impl InternFace {
 
     pub fn of(intern: &Intern) -> Self {
         Self {
-            avatar: intern
-                .config
-                .avatar
-                .clone()
-                .unwrap_or_else(|| intern_mascots::default_avatar(&intern.id)),
+            avatar: intern_mascots::avatar_of(intern),
             image: intern.config.avatar_image.clone().map(SharedString::from),
             mood: Mood::Awake,
         }
@@ -106,6 +110,24 @@ pub fn intern_face(face: &InternFace, size: f32) -> Div {
 #[track_caller]
 pub fn active_intern_face(face: &InternFace, size: f32, activity: InternActivity) -> Div {
     render_face(face, size, Some(activity))
+}
+
+/// Whether the Intern shows its own readable picture instead of its mascot.
+pub fn has_picture(face: &InternFace) -> bool {
+    face.image.as_deref().and_then(decoded).is_some()
+}
+
+/// The Intern's own picture as a disc, for a page that opens with it.
+pub fn round_picture(face: &InternFace, size: f32) -> Div {
+    div()
+        .size(px(size))
+        .flex_none()
+        .children(face.image.as_deref().and_then(decoded).map(|image| {
+            img(image)
+                .size(px(size))
+                .rounded(px(size / 2.))
+                .object_fit(ObjectFit::Cover)
+        }))
 }
 
 #[track_caller]

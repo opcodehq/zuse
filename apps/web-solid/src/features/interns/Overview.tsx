@@ -1,116 +1,85 @@
-// The Intern's Overview: who it is, then what needs the person, its work, its live threads and its files, each folding on its own.
-// Mirrors the native Overview in crates/viewport/src/intern_issues.rs.
+// The Intern's Overview: who it is, what needs the person, how far the work is, then what it is working on.
+// Mirrors the native Overview in crates/ui/src/shell/interns/overview.rs.
 import { createSignal, For, Show } from "solid-js";
-import type { JSX } from "@solidjs/web";
 import { state } from "@/core/store";
 import type { Intern } from "@/core/intern-types";
 import { now } from "@/features/sidebar/util";
 import { Icon } from "@/ui/Icon";
-import { Dialog } from "@/ui/primitives";
 import { Automations } from "./Automations";
 import { Avatar, avatarOf, moodOf } from "./Avatar";
+import { onOwnColor } from "./mascot-motion";
 import { computerOf } from "./cloud";
-import { overviewStatus } from "./cloud-model";
-import { Decision } from "./Decision";
+import { needsCount, overviewStatus } from "./cloud-model";
+import { documentPreview } from "./files-model";
 import { IssueEditor } from "./Issue";
-import { overviewFiles, overviewIssues, overviewNeedsYou, overviewThreadShown, toggleSection } from "./issues-model";
-import { showPage } from "./panel";
-import { openThread, resources, setTab, statusLabel, workerLabel, workerMark } from "./state";
+import { overviewIssues, overviewThreadShown, progressOf } from "./issues-model";
+import { Chip, Heading, Progress } from "./panel-parts";
+import { openThread, statusLabel, workerLabel, workerMark } from "./state";
 import { THREAD_LOOKS } from "./thread-model";
 import { ThreadMarkIcon } from "./ThreadMark";
-import { IssueRow } from "./Work";
+import { IssueRow, showWork } from "./Work";
 
 const SHOWN = 5;
-// Folded sections outlive tab switches, like the native panel's.
-const [folded, setFolded] = createSignal<string[]>([]);
 
-function Section(props: { title: string; count: number; action?: JSX.Element; children: JSX.Element }) {
-  const closed = () => folded().includes(props.title);
-  return (
-    <section class="zp-ov-section" data-section={props.title}>
-      <div class="zp-ov-header">
-        <button type="button" class="zp-ov-toggle" aria-expanded={closed() ? "false" : "true"} onClick={() => setFolded(toggleSection(folded(), props.title))}>
-          <span>{props.title}</span>
-          <span class="zp-ov-count">{props.count}</span>
-          <Icon name={closed() ? "alt-arrow-right" : "alt-arrow-down"} size={11} />
-        </button>
-        {props.action}
-      </div>
-      <Show when={!closed()}><div class="zp-ov-rows">{props.children}</div></Show>
-    </section>
-  );
-}
-
-function Hero(props: { intern: Intern }) {
+function Stage(props: { intern: Intern }) {
   const working = () => props.intern.workers.filter(w => w.queuePosition === undefined && state.sessions[w.chatId]?.status === "working").length;
   const line = () => overviewStatus(props.intern, working(), statusLabel(props.intern.status), computerOf(props.intern.id));
   return (
-    <div class="zp-hero">
-      <Avatar avatar={avatarOf(props.intern)} image={props.intern.config.avatarImage} size={64} mood={moodOf(props.intern, now())} />
-      <h2>{props.intern.config.name}</h2>
-      <Show when={line().text}>
-        <span class="zp-overview-status" data-status={props.intern.status} data-danger={line().danger ? "true" : undefined}><Show when={line().dot}><i /></Show>{line().text}</span>
-      </Show>
-      <Show when={props.intern.config.purpose.trim()}><p title={props.intern.config.purpose}>{props.intern.config.purpose}</p></Show>
-      <Show when={props.intern.config.repositories.length}>
-        <div class="zp-repository-chips">
-          <For each={props.intern.config.repositories}>{repo => <span><Icon name="folder" size={13} />{state.spaces[repo.spaceId]?.name ?? state.spaces[repo.spaceId]?.path ?? repo.spaceId}</span>}</For>
-        </div>
-      </Show>
+    <div class="zp-front">
+      <div class="zp-front-face"><Avatar avatar={avatarOf(props.intern)} image={props.intern.config.avatarImage} size={148} mood={onOwnColor(moodOf(props.intern, now()))} /></div>
+      <h2 title={props.intern.config.name}>{props.intern.config.name}</h2>
+      <p>{line().text || documentPreview(props.intern.config.purpose)}</p>
     </div>
   );
 }
 
 export function Overview(props: { intern: Intern; onOpenIssue: (id: string) => void }) {
-  const [decision, setDecision] = createSignal<string | null>(null);
   const [adding, setAdding] = createSignal(false);
-  const needs = () => overviewNeedsYou(props.intern);
+  const needs = () => needsCount(props.intern);
+  const progress = () => progressOf(props.intern.issues);
   const open = () => overviewIssues(props.intern.issues);
   // A thread on open work is already told by its issue.
   const threads = () => props.intern.workers.filter(w => overviewThreadShown(workerMark(props.intern, w.chatId)) && !open().some(i => i.threads.includes(w.chatId)));
-  const files = () => (resources.id === props.intern.id ? overviewFiles(resources.files) : []);
+  const add = () => <Chip icon="plus" label="New task" onClick={() => setAdding(true)} />;
   return (
     <>
-      <Hero intern={props.intern} />
+      <Stage intern={props.intern} />
       <div class="zp-ov">
-        <Show when={needs().length}>
-          <Section title="Needs you" count={needs().length}>
-            <For each={needs()}>
-              {row => row.kind === "issue" ? <IssueRow intern={props.intern} issue={row.issue} onOpen={props.onOpenIssue} /> : (
-                <button type="button" class="zp-line" data-kind="decision" onClick={() => setDecision(row.decision.id)}>
-                  <Icon name="alert-circle-filled" size={13} class="zp-needs-glyph" /><span class="zp-line-title">{row.decision.question}</span>
-                </button>
-              )}
-            </For>
-          </Section>
+        <Show when={needs() || progress().total} fallback={
+          <div class="zp-tile zp-start"><p>Ask in chat or add a task here, and follow it as {props.intern.config.name} works.</p>{add()}</div>
+        }>
+          <div class="zp-two">
+            <button type="button" class="zp-tile zp-needs" data-count={needs()} aria-label={`Needs you, ${needs()}`} onClick={() => showWork(props.intern.id, needs() > 0)}>
+              <span class="zp-tile-label">Needs you</span><b class="zp-huge">{needs()}</b><Show when={needs()}><Icon name="arrow-right" size={18} /></Show>
+            </button>
+            <button type="button" class="zp-tile zp-done" aria-label={`Done, ${progress().done} of ${progress().total}`} onClick={() => showWork(props.intern.id, false)}>
+              <span class="zp-tile-label">Done</span><b class="zp-huge">{progress().done}<small>/{progress().total}</small></b><Progress of={progress()} />
+            </button>
+          </div>
+          <section data-section="Work">
+            <Heading title="Working on">{add()}</Heading>
+            <Show when={open().length} fallback={<p class="zp-hint">No open work.</p>}>
+              <div class="zp-box">
+                <For each={open().slice(0, SHOWN)}>{issue => <IssueRow intern={props.intern} issue={issue} onOpen={props.onOpenIssue} />}</For>
+                <Show when={open().length > SHOWN}><button type="button" class="zp-line zp-more" onClick={() => showWork(props.intern.id, false)}><span class="zp-line-title">{open().length - SHOWN} more</span><Icon name="alt-arrow-right" size={11} /></button></Show>
+              </div>
+            </Show>
+          </section>
         </Show>
-        <Section title="Work" count={open().length} action={<>
-          <button type="button" class="zp-ov-action" onClick={() => setTab("issues")}>View all</button>
-          <button type="button" class="zp-ov-action" aria-label="New task" title="New task" onClick={() => setAdding(true)}><Icon name="plus" size={13} /></button>
-        </>}>
-          <For each={open().slice(0, SHOWN)} fallback={<p class="zp-ov-empty">{props.intern.issues.length ? "No open work." : "Ask in chat or add a task here."}</p>}>
-            {issue => <IssueRow intern={props.intern} issue={issue} onOpen={props.onOpenIssue} />}
-          </For>
-        </Section>
         <Show when={threads().length}>
-          <Section title="Threads" count={threads().length}>
-            <For each={threads()}>{w => {
-              const mark = () => workerMark(props.intern, w.chatId);
-              return <button type="button" class="zp-line" data-mark={mark()} onClick={() => openThread(props.intern, w.chatId)}><ThreadMarkIcon mark={mark()} /><span class="zp-line-title">{workerLabel(props.intern, w.chatId)}</span><small>{THREAD_LOOKS[mark()].label}</small></button>;
-            }}</For>
-          </Section>
+          <section data-section="Threads">
+            <Heading title="Threads" />
+            <div class="zp-box">
+              <For each={threads()}>{w => {
+                const mark = () => workerMark(props.intern, w.chatId);
+                return <button type="button" class="zp-line" data-mark={mark()} onClick={() => openThread(props.intern, w.chatId)}><ThreadMarkIcon mark={mark()} /><span class="zp-line-title">{workerLabel(props.intern, w.chatId)}</span><small>{THREAD_LOOKS[mark()].label}</small></button>;
+              }}</For>
+            </div>
+          </section>
         </Show>
-        <Show when={files().length}>
-          <Section title="Drive" count={files().length}>
-            <For each={files()}>{f => <button type="button" class="zp-line" onClick={() => showPage(props.intern.id, { kind: "file", path: f.path })}><Icon name="document" size={13} /><span class="zp-line-title">{f.path}</span></button>}</For>
-          </Section>
-        </Show>
+        <Automations intern={props.intern} />
       </div>
-      <Automations intern={props.intern} />
       <Show when={adding()}><IssueEditor intern={props.intern} close={() => setAdding(false)} onSave={props.onOpenIssue} /></Show>
-      <Show when={props.intern.decisions.find(item => item.id === decision() && item.answer === null)}>
-        {item => <Dialog open onOpenChange={next => { if (!next) setDecision(null); }} title="Needs your decision"><Decision intern={props.intern} decision={item()} onDone={() => setDecision(null)} /></Dialog>}
-      </Show>
     </>
   );
 }

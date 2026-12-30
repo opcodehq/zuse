@@ -40,6 +40,7 @@ pub(crate) struct ResolvedVersion {
     size: usize,
     sealed: String,
     version: u64,
+    pub(crate) created_at: i64,
 }
 
 struct Row {
@@ -756,7 +757,7 @@ impl<'a> Drive<'a> {
             .map(|v| v as i64)
             .or(chain[0].current_version)
             .ok_or_else(|| ApiError::conflict("drive_item_is_folder"))?;
-        let (object, size, sealed): (String, i64, String) = sqlx::query_as("SELECT object_id,size_bytes,sealed_key FROM zuse_drive_versions WHERE owner_id=$1 AND item_id=$2 AND version=$3")
+        let (object, size, sealed, created_at): (String, i64, String, i64) = sqlx::query_as("SELECT object_id,size_bytes,sealed_key,created_at FROM zuse_drive_versions WHERE owner_id=$1 AND item_id=$2 AND version=$3")
             .bind(&access.owner_id)
             .bind(item)
             .bind(version)
@@ -769,6 +770,7 @@ impl<'a> Drive<'a> {
             size: size as usize,
             sealed,
             version: version as u64,
+            created_at,
         })
     }
 
@@ -782,6 +784,7 @@ impl<'a> Drive<'a> {
             size,
             sealed,
             version,
+            created_at: _,
         } = resolved;
         let key = self
             .master

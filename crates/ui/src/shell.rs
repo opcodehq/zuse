@@ -9685,12 +9685,15 @@ impl Shell {
     /// titlebar. `WindowControlArea` maps these hit targets to HTMINBUTTON,
     /// HTMAXBUTTON, and HTCLOSE, so Windows owns their behavior (including
     /// Snap Layouts) while GPUI renders the system Segoe caption glyphs.
-    fn render_windows_caption_controls(&self, window: &Window, cx: &App) -> Option<AnyElement> {
+    fn render_windows_caption_controls(
+        &self,
+        theme: &Theme,
+        window: &Window,
+    ) -> Option<AnyElement> {
         if !cfg!(target_os = "windows") {
             return None;
         }
 
-        let theme = Theme::of(cx);
         let (maximize_id, maximize_glyph) = if window.is_maximized() {
             ("window-restore", "\u{e923}")
         } else {
@@ -9814,8 +9817,14 @@ impl Shell {
 
     /// Zuse-drawn Linux caption controls, one overlay per populated side.
     /// Shell-level chrome like the Windows cluster: mounted at the root so
-    /// they stay above the splash and every auth/org/error gate.
-    fn render_linux_caption_controls(&self, window: &Window, cx: &App) -> Vec<AnyElement> {
+    /// they stay above the splash and every auth/org/error gate. `right_theme`
+    /// is for the ones on the right, which can sit over an Intern's color.
+    fn render_linux_caption_controls(
+        &self,
+        right_theme: &Theme,
+        window: &Window,
+        cx: &App,
+    ) -> Vec<AnyElement> {
         let Some(layout) = self.linux_captions else {
             return Vec::new();
         };
@@ -9823,7 +9832,7 @@ impl Shell {
         let is_maximized = window.is_maximized();
         // Ids can be per-button (not per-side): the layout parser dedups, so
         // a button never appears on both sides at once.
-        let strip = |buttons: &[Option<gpui::WindowButton>]| {
+        let strip = |buttons: &[Option<gpui::WindowButton>], theme: &Theme| {
             div()
                 .absolute()
                 .top_0()
@@ -9868,10 +9877,14 @@ impl Shell {
         };
         let mut out = Vec::new();
         if layout.left[0].is_some() {
-            out.push(strip(&layout.left).left_0().into_any_element());
+            out.push(strip(&layout.left, theme).left_0().into_any_element());
         }
         if layout.right[0].is_some() {
-            out.push(strip(&layout.right).right_0().into_any_element());
+            out.push(
+                strip(&layout.right, right_theme)
+                    .right_0()
+                    .into_any_element(),
+            );
         }
         out
     }
@@ -17321,8 +17334,8 @@ impl Shell {
         };
         root.children(crate::toast::render_toaster(window, cx))
             .children(self.sensitive_text_indicator(cx))
-            .children(self.render_windows_caption_controls(window, cx))
-            .children(self.render_linux_caption_controls(window, cx))
+            .children(self.render_windows_caption_controls(Theme::of(cx), window))
+            .children(self.render_linux_caption_controls(Theme::of(cx), window, cx))
             .children(Self::render_linux_resize_borders(window))
             .into_any_element()
     }
@@ -18605,10 +18618,16 @@ impl Render for Shell {
                 ),
             )
         };
+        // A gate covers the Intern panel, and its color with it.
+        let caption_theme = if matches!(gate, GatePhase::Ready) && !onboarding {
+            self.intern_top_theme(Theme::of(cx), cx)
+        } else {
+            Theme::of(cx).clone()
+        };
         let root = {
             root.children(self.sensitive_text_indicator(cx))
-                .children(self.render_windows_caption_controls(window, cx))
-                .children(self.render_linux_caption_controls(window, cx))
+                .children(self.render_windows_caption_controls(&caption_theme, window))
+                .children(self.render_linux_caption_controls(&caption_theme, window, cx))
                 // Last so the invisible CSD resize strips sit above every
                 // other element at the window edges.
                 .children(Self::render_linux_resize_borders(window))

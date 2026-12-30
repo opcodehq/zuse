@@ -7,10 +7,14 @@ import { targetForChat, type Target } from "@/features/workspace/store";
 import { Icon } from "@/ui/Icon";
 import { StatusIcon } from "@/ui/StatusIcon";
 import { IconButton, Menu } from "@/ui/primitives";
-import { Drive, driveActions, FileDialogs } from "./Drive";
+import { Drive } from "./Drive";
+import { FileDialogs } from "./FileDialogs";
+import { FilePage, History } from "./FilePage";
+import { fileName, reservedRole } from "./files-model";
 import { InternSettings } from "./InternSettings";
 import { IssuePage } from "./Issue";
 import { Overview } from "./Overview";
+import { ownColor } from "./panel-parts";
 import { closePage, editingIntern, pageKey, panelFor, setEditingIntern, showPage, type PanelPage } from "./panel";
 import { act, dismissError, setInspectorOpen, setTab, tab, workerLabel, type Tab } from "./state";
 import { ThreadPage, Threads } from "./Threads";
@@ -43,7 +47,7 @@ export function InternPanel(props: { intern: Intern; width: number }) {
   const label = (page: PanelPage) => {
     switch (page.kind) {
       case "issue": return `ZAP-${issue(page)?.number ?? "?"}`;
-      case "file": return page.path.split("/").at(-1)!;
+      case "file": return reservedRole(page.path) ?? fileName(page.path);
       case "pr": return `#${page.url.split("/").at(-1)}`;
       case "agent": return page.docId === page.chatId ? workerLabel(props.intern, page.chatId) : page.title ?? "Agent";
       case "diff": return "Changes";
@@ -58,7 +62,8 @@ export function InternPanel(props: { intern: Intern; width: number }) {
   const running = () => props.intern.status === "active";
   const wide = () => !editing() && ["agent", "diff", "pr"].includes(panel().active.kind);
   return (
-    <aside class="zp-inspector" aria-label={`${props.intern.config.name} panel`} style={{ width: narrowLayout() ? undefined : `${props.width}px` }}>
+    <aside class="zp-inspector" aria-label={`${props.intern.config.name} panel`} data-stage={!editing() && tab() === "overview" ? "true" : undefined}
+      style={{ width: narrowLayout() ? undefined : `${props.width}px`, ...ownColor(props.intern) }}>
       <div class="zp-panel-title">
         <Show when={narrowLayout()}><IconButton size="sm" icon="alt-arrow-left" label="Back to conversation" onClick={() => setInspectorOpen(false)} /></Show>
         <span class="zp-panel-cost"><InternCost intern={props.intern} /></span>
@@ -91,10 +96,6 @@ export function InternPanel(props: { intern: Intern; width: number }) {
           </For>
         </nav>
         <div class="zp-panel-actions">
-          <Show when={!editing() && tab() === "drive"}>
-            <IconButton size="sm" icon="document-add" iconSize={14} label="New file" onClick={() => driveActions.newFile(props.intern)} />
-            <IconButton size="sm" icon="folder-add" iconSize={14} label="New folder" onClick={() => driveActions.newFolder(props.intern)} />
-          </Show>
           <Menu
             placement="bottom-end"
             trigger={attrs => <IconButton {...attrs} size="sm" icon="more-horizontal" iconSize={14} label="More" />}
@@ -112,13 +113,13 @@ export function InternPanel(props: { intern: Intern; width: number }) {
           <Show when={tab() === "overview"}><Overview intern={props.intern} onOpenIssue={openIssue} /></Show>
           <Show when={tab() === "issues"}><Work intern={props.intern} onOpen={openIssue} /></Show>
           <Show when={tab() === "threads"}><Threads intern={props.intern} /></Show>
-          <Show when={tab() === "drive"}><Drive intern={props.intern} history={false} onOpen={path => showPage(id(), { kind: "file", path })} /></Show>
+          <Show when={tab() === "drive"}><Drive intern={props.intern} /></Show>
           <For each={panel().open}>
             {page => (
               <section class="zp-page-surface" hidden={!active(page)}>
                 <Show when={page.kind === "issue"}><IssuePage intern={props.intern} id={page.kind === "issue" ? page.id : ""} onOpen={openIssue} onOpenPr={(url, chatId) => showPage(id(), { kind: "pr", url, chatId })} /></Show>
-                <Show when={page.kind === "file"}><Drive intern={props.intern} history={false} path={page.kind === "file" ? page.path : ""} /></Show>
-                <Show when={page.kind === "history"}><Drive intern={props.intern} history /></Show>
+                <Show when={page.kind === "file"}><FilePage intern={props.intern} path={page.kind === "file" ? page.path : ""} /></Show>
+                <Show when={page.kind === "history"}><History intern={props.intern} /></Show>
                 <Show when={page.kind === "agent"}>
                   {page.kind === "agent" && (page.docId === page.chatId
                     ? <ThreadPage intern={props.intern} chatId={page.chatId} active={active(page)} />

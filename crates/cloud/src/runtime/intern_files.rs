@@ -538,11 +538,12 @@ impl RuntimeControl {
                     )
                     .await?;
                 tx.commit().await?;
+                let written = resolved.created_at;
                 let (bytes, version) = drive.read_resolved(resolved).await?;
                 let content = String::from_utf8(bytes)
                     .map_err(|_| ApiError::conflict("zapper_file_not_text"))?;
                 return Ok(
-                    json!({"path": path, "itemId":item.id,"version": version, "content": content}),
+                    json!({"path": path, "itemId":item.id,"version": version, "content": content, "updatedAt": written}),
                 );
             }
             Request::Write {

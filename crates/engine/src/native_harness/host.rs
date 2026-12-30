@@ -302,11 +302,10 @@ fn application_verdict(
                 serde_json::from_value::<InternCommand>(input.clone()).is_ok_and(|command| {
                     match command.action {
                         // Drive writes are versioned and scoped to this Intern.
-                        // Keep changes to standing user and worker rules explicit.
-                        InternAction::WriteFile { path, .. } => !matches!(
-                            path.as_str(),
-                            "AGENTS.md" | "WORKERS.md" | "INSTRUCTIONS.md" | "SOUL.md"
-                        ),
+                        // Keep changes to the owner's standing rules explicit.
+                        InternAction::WriteFile { path, .. } => {
+                            !matches!(path.as_str(), "AGENTS.md" | "WORKERS.md")
+                        }
                         // Delegation is restricted to the board's repositories.
                         // Automatic follow-ups also enforce the board's limit.
                         InternAction::Delegate { .. }
@@ -314,6 +313,7 @@ fn application_verdict(
                             automatic: true, ..
                         }
                         | InternAction::Create { .. }
+                        | InternAction::SetIdentity { .. }
                         | InternAction::CreateFolder { .. }
                         | InternAction::Consult { .. }
                         | InternAction::TrackWork { .. }
@@ -800,6 +800,9 @@ mod simulator_tests {
             json!({"type":"trackWork","requestId":"request-one","outcomes":["Review"]}),
             json!({"type":"writeFile","path":"DIGEST.md","content":"Ready","expectedVersion":2}),
             json!({"type":"writeFile","path":"task.md","content":"x","expectedVersion":0}),
+            json!({"type":"writeFile","path":"SOUL.md","content":"Dry and exact","expectedVersion":1}),
+            json!({"type":"writeFile","path":"INSTRUCTIONS.md","content":"Review","expectedVersion":1}),
+            json!({"type":"setIdentity","name":"Iris","mascot":"hex"}),
             json!({"type":"linkIssueThread","issueId":"a","chatId":"thread"}),
             json!({"type":"unlinkIssueThread","issueId":"a","chatId":"thread"}),
             json!({"type":"linkIssuePullRequest","issueId":"a","url":"https://example.com/pr","title":"Review"}),
@@ -830,8 +833,6 @@ mod simulator_tests {
             }
         }
         for action in [
-            json!({"type":"writeFile","path":"INSTRUCTIONS.md","content":"Review","expectedVersion":1}),
-            json!({"type":"writeFile","path":"SOUL.md","content":"Review","expectedVersion":1}),
             json!({"type":"delete"}),
             json!({"type":"messageWorker","chatId":"a","text":"Start","automatic":false}),
             json!({"type":"deleteFile","path":"task.md","expectedVersion":1}),

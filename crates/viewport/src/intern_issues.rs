@@ -5,6 +5,7 @@ use crate::intern_issue_timeline::{self as timeline, Item, Target};
 use crate::tooltip::TooltipExt as _;
 use crate::{assets::icon, input::TextInput, palette::rgb, privacy::SensitiveText};
 use gpui::{prelude::*, *};
+mod panel;
 use std::collections::{HashMap, HashSet};
 use zuse_protocol::interns::*;
 use zuse_protocol::presentation::intern_panel::{ThreadRank, ordered_intern_threads};
@@ -41,6 +42,8 @@ const TEXT: u32 = 0xe5e5e5;
 const MUTED: u32 = 0x777777;
 const BORDER: u32 = 0x343434;
 const FAINT: u32 = 0x5c5c5c;
+/// Section and group headings.
+const HEADING: u32 = 0xa4a8a3;
 const HOVER: u32 = 0x1f211f;
 const MENU: u32 = 0x1c1d19;
 #[derive(Clone)]
@@ -170,6 +173,7 @@ impl IssuePanel {
             // different Intern drops the open issue here, so "Answer" in
             // the Threads page's Needs you list can open an issue.
             if self.intern.id != intern.id {
+                self.needs_you_only = false;
                 self.selected = None;
                 self.editor = None;
                 self.menu = None;
@@ -577,22 +581,6 @@ impl IssuePanel {
         let assignee = self.owner_name(owner.as_ref());
         // Its thread waits for a slot: show Queued, not a running status.
         let queued = self.intern.issue_queued_worker(issue).is_some();
-        // The desktop row stays a status, a title and an age. It adds only
-        // what is out of the ordinary: high priority, someone else's work,
-        // or a thread that stopped.
-        let raised = matches!(
-            issue.details.priority,
-            InternIssuePriority::Urgent | InternIssuePriority::High
-        );
-        let own = matches!(
-            owner,
-            None | Some(InternIssueOwner::Intern | InternIssueOwner::Thread { .. })
-        );
-        let stopped = self.desktop && !queued && !issue.details.status.terminal() && {
-            issue.threads.iter().any(|thread| {
-                thread_dot(&self.intern, thread, self.thread_state(thread)) == ThreadMark::Failed
-            })
-        };
         row()
             .id(SharedString::from(format!("issue-row-{id}")))
             .debug_selector({
@@ -612,9 +600,7 @@ impl IssuePanel {
             .rounded(px(6.))
             .cursor_pointer()
             .hover(|s| s.bg(rgb(HOVER)))
-            .when(!self.desktop, |d| {
-                d.child(priority_icon(issue.details.priority))
-            })
+            .child(priority_icon(issue.details.priority))
             .child(status_icon(if queued {
                 InternIssueStatus::Todo
             } else {
@@ -636,27 +622,13 @@ impl IssuePanel {
                         .child("Queued"),
                 )
             })
-            .when(stopped, |d| {
-                d.child(
-                    div()
-                        .flex_none()
-                        .text_size(px(11.5))
-                        .text_color(rgb(MUTED))
-                        .child(ThreadMark::Failed.label()),
-                )
-            })
-            .when(self.desktop && raised, |d| {
-                d.child(priority_icon(issue.details.priority))
-            })
             .when_some(issue.pull_requests.first(), |d, pr| d.child(pr_badge(pr)))
-            .when(!self.desktop || !own, |d| {
-                d.child(
-                    div()
-                        .id(SharedString::from(format!("issue-row-assignee-{id}")))
-                        .tip(assignee)
-                        .child(self.owner_avatar(owner.as_ref(), 16.)),
-                )
-            })
+            .child(
+                div()
+                    .id(SharedString::from(format!("issue-row-assignee-{id}")))
+                    .tip(assignee)
+                    .child(self.owner_avatar(owner.as_ref(), 16.)),
+            )
             .child(
                 div()
                     .w(px(30.))
@@ -688,6 +660,13 @@ impl IssuePanel {
     }
     /// The Issues page: filter tabs, then issues grouped by status.
     fn list(&self, cx: &mut Context<Self>) -> AnyElement {
+        if self.desktop {
+            return if self.overview {
+                self.panel_overview(cx)
+            } else {
+                self.panel_work(cx)
+            };
+        }
         if self.overview {
             return self.overview_page(cx);
         }
@@ -741,45 +720,29 @@ impl IssuePanel {
                 .hover(|d| d.bg(rgb(HOVER)).text_color(rgb(TEXT)))
                 .child(icon(glyph).size(px(14.)))
         };
-        body = body.child(
-            row()
-                .pb(px(8.))
-                .child(tabs)
-                .child(div().flex_1())
-                .child(
-                    icon_button(
-                        "issues-search",
-                        if self.desktop {
-                            "Search work"
-                        } else {
-                            "Search issues"
-                        },
-                        "magnifer",
+        body =
+            body.child(
+                row()
+                    .pb(px(8.))
+                    .child(tabs)
+                    .child(div().flex_1())
+                    .child(
+                        icon_button("issues-search", "Search issues", "magnifer")
+                            .when(self.searching, |d| d.bg(rgb(HOVER)).text_color(rgb(TEXT)))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.searching = !this.searching;
+                                if this.searching {
+                                    if let Some(input) = &this.search {
+                                        input.update(cx, |i, cx| i.focus(cx));
+                                    }
+                                }
+                                cx.notify();
+                            })),
                     )
-                    .when(self.searching, |d| d.bg(rgb(HOVER)).text_color(rgb(TEXT)))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.searching = !this.searching;
-                        if this.searching {
-                            if let Some(input) = &this.search {
-                                input.update(cx, |i, cx| i.focus(cx));
-                            }
-                        }
-                        cx.notify();
-                    })),
-                )
-                .child(
-                    icon_button(
-                        "issues-create",
-                        if self.desktop {
-                            "New task"
-                        } else {
-                            "New issue"
-                        },
-                        "plus",
-                    )
-                    .on_click(cx.listener(|this, _, w, cx| this.open(EditorKind::Create, w, cx))),
-                ),
-        );
+                    .child(icon_button("issues-create", "New issue", "plus").on_click(
+                        cx.listener(|this, _, w, cx| this.open(EditorKind::Create, w, cx)),
+                    )),
+            );
         if self.searching {
             if let Some(search) = &self.search {
                 body = body.child(div().pb(px(8.)).child(input_box(search.clone(), 34.)));
@@ -788,8 +751,8 @@ impl IssuePanel {
         if self.intern.issues.is_empty() {
             return body
                 .child(self.empty_state(
-                    if self.desktop {"No tasks yet"}else{"No issues yet"},
-                    if self.desktop {"Ask in chat or add a task here. You can follow each outcome as work progresses."}else{"Write down what needs doing and assign it to this Intern. It starts a thread for each issue and reports back here."},
+                    "No issues yet",
+                    "Write down what needs doing and assign it to this Intern. It starts a thread for each issue and reports back here.",
                     false,
                     cx,
                 ))
@@ -843,32 +806,6 @@ impl IssuePanel {
         with_thread: bool,
         cx: &mut Context<Self>,
     ) -> Div {
-        if self.desktop && with_thread {
-            let action = |id: &'static str, glyph: &'static str, label: &'static str| {
-                button(id, "")
-                    .aria_label(label)
-                    .flex_1()
-                    .justify_center()
-                    .h(px(32.))
-                    .gap(px(6.))
-                    .border_1()
-                    .border_color(rgb(BORDER))
-                    .text_size(px(12.5))
-                    .child(icon(glyph).size(px(13.)))
-                    .child(label)
-            };
-            return row()
-                .gap(px(8.))
-                .child(
-                    action("empty-new-issue", "plus", "New task").on_click(
-                        cx.listener(|this, _, w, cx| this.open(EditorKind::Create, w, cx)),
-                    ),
-                )
-                .child(
-                    action("empty-new-thread", "chat-round-line", "New thread")
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(IssueEvent::NewThread))),
-                );
-        }
         column()
             .items_center()
             .gap(px(6.))
@@ -901,11 +838,7 @@ impl IssuePanel {
                     .pt(px(10.))
                     .child(
                         plain_button("empty-new-issue", "")
-                            .aria_label(if self.desktop {
-                                "New task"
-                            } else {
-                                "New issue"
-                            })
+                            .aria_label("New issue")
                             .h(px(28.))
                             .px(px(12.))
                             .py(px(0.))
@@ -916,11 +849,7 @@ impl IssuePanel {
                             .text_size(px(12.5))
                             .font_weight(FontWeight::MEDIUM)
                             .child(icon("plus").size(px(12.)).text_color(rgb(0x111111)))
-                            .child(if self.desktop {
-                                "New task"
-                            } else {
-                                "New issue"
-                            })
+                            .child("New issue")
                             .on_click(
                                 cx.listener(|this, _, w, cx| this.open(EditorKind::Create, w, cx)),
                             ),
@@ -976,10 +905,10 @@ impl IssuePanel {
         let slug = title.to_lowercase().replace(' ', "-");
         let header = row()
             .w_full()
+            .rounded(px(7.))
             .h(px(32.))
             .pr(px(6.))
-            .rounded(px(7.))
-            .when(!self.desktop, |d| d.bg(rgb(0x1c1c1c)))
+            .bg(rgb(0x1c1c1c))
             .child(
                 row()
                     .id(SharedString::from(format!("overview-section-{slug}")))
@@ -992,7 +921,7 @@ impl IssuePanel {
                     .aria_expanded(!closed)
                     .flex_1()
                     .h_full()
-                    .pl(px(if self.desktop { 2. } else { 10. }))
+                    .pl(px(10.))
                     .gap(px(7.))
                     .cursor_pointer()
                     .text_size(px(12.5))
@@ -1019,8 +948,11 @@ impl IssuePanel {
                     ),
             )
             .children(action);
-        let list = column().gap(px(2.)).child(header);
-        if closed { list } else { rows(self, list, cx) }
+        let list = column().gap(px(2.));
+        if closed {
+            return list.child(header);
+        }
+        rows(self, list.child(header), cx)
     }
     /// A Needs you row: its glyph, the title, then `CODE · for <person>`,
     /// with priority and age on the right. Opens the issue or decision.
@@ -1057,20 +989,6 @@ impl IssuePanel {
             Some(InternIssueOwner::User) => self.user_name.clone().unwrap_or_else(|| "you".into()),
             other => self.owner_name(other.as_ref()),
         };
-        // Everything here waits on the reader, so the desktop row shows the
-        // question itself instead of repeating who it is for.
-        let question = match item {
-            NeedsYouRow::Issue(issue) if self.desktop => issue
-                .activity
-                .iter()
-                .rev()
-                .find(|a| a.kind == "question")
-                .map(|a| a.text.split_whitespace().collect::<Vec<_>>().join(" "))
-                .filter(|text| !text.is_empty()),
-            _ => None,
-        };
-        let desktop = self.desktop;
-        let priority = priority.filter(|_| !desktop);
         let selector = format!("overview-needs-you-{key}");
         row()
             .id(SharedString::from(selector.clone()))
@@ -1085,7 +1003,7 @@ impl IssuePanel {
             .rounded(px(6.))
             .cursor_pointer()
             .hover(|s| s.bg(rgb(HOVER)))
-            .child(div().pt(px(3.)).child(glyph))
+            .child(div().pt(px(4.5)).child(glyph))
             .child(
                 column()
                     .flex_1()
@@ -1097,34 +1015,23 @@ impl IssuePanel {
                             .text_color(rgb(TEXT))
                             .child(SensitiveText::new(title)),
                     )
-                    .when_some(question, |d, question| {
-                        d.child(
-                            div()
-                                .truncate()
-                                .text_size(px(11.5))
-                                .text_color(rgb(MUTED))
-                                .child(SensitiveText::new(question)),
-                        )
-                    })
-                    .when(!desktop, |d| {
-                        d.child(
-                            row()
-                                .gap(px(5.))
-                                .min_w_0()
-                                .text_size(px(11.5))
-                                .text_color(rgb(MUTED))
-                                .child(div().flex_none().child(format!("{code} · for")))
-                                .child(self.owner_avatar(owner.as_ref(), 13.).flex_none())
-                                .child(div().truncate().child(SensitiveText::new(person))),
-                        )
-                    }),
+                    .child(
+                        row()
+                            .gap(px(5.))
+                            .min_w_0()
+                            .text_size(px(11.5))
+                            .text_color(rgb(MUTED))
+                            .child(div().flex_none().child(format!("{code} · for")))
+                            .child(self.owner_avatar(owner.as_ref(), 13.).flex_none())
+                            .child(div().truncate().child(SensitiveText::new(person))),
+                    ),
             )
             .child(
                 column()
                     .flex_none()
                     .items_end()
                     .gap(px(4.))
-                    .pt(px(2.))
+                    .pt(px(1.))
                     .children(priority.map(priority_icon))
                     .children(
                         age.map(|age| div().text_size(px(11.5)).text_color(rgb(FAINT)).child(age)),
@@ -1165,18 +1072,11 @@ impl IssuePanel {
             .count();
         let threads = ordered_intern_threads(
             self.intern.workers.iter().filter(|w| {
-                // On desktop a thread working on open work is that row above.
-                let listed =
-                    self.desktop
-                        && self.intern.issues.iter().any(|i| {
-                            !i.details.status.terminal() && i.threads.contains(&w.chat_id)
-                        });
-                !listed
-                    && overview_thread_shown(thread_dot(
-                        &self.intern,
-                        &w.chat_id,
-                        self.thread_state(&w.chat_id),
-                    ))
+                overview_thread_shown(thread_dot(
+                    &self.intern,
+                    &w.chat_id,
+                    self.thread_state(&w.chat_id),
+                ))
             }),
             |w| match self.thread_state(&w.chat_id) {
                 ThreadState::Working => ThreadRank::Working,
@@ -1238,16 +1138,8 @@ impl IssuePanel {
                 })
                 .child(
                     plain_button("overview-new-issue", "")
-                        .aria_label(if self.desktop {
-                            "New task"
-                        } else {
-                            "New issue"
-                        })
-                        .tip(if self.desktop {
-                            "New task"
-                        } else {
-                            "New issue"
-                        })
+                        .aria_label("New issue")
+                        .tip("New issue")
                         .size(px(22.))
                         .p(px(0.))
                         .justify_center()
@@ -1261,7 +1153,7 @@ impl IssuePanel {
                 .into_any_element();
             let count = open.len();
             body = body.child(self.block(
-                if self.desktop { "Work" } else { "Open issues" },
+                "Open issues",
                 count,
                 Some(action),
                 cx,
@@ -1317,8 +1209,7 @@ impl IssuePanel {
                 }),
             );
         }
-        // Desktop has a dedicated Drive tab adjacent to the overview.
-        if !self.desktop && !files.is_empty() {
+        if !files.is_empty() {
             let count = files.len();
             body = body.child(self.block("Drive", count, None, cx, |_, mut list, cx| {
                 for file in files {
@@ -1373,15 +1264,11 @@ impl IssuePanel {
     fn overview_thread_row(&self, id: &str, cx: &mut Context<Self>) -> Stateful<Div> {
         let id = id.to_owned();
         let state = self.thread_state(&id);
-        let primary = self
-            .desktop
-            .then(|| zuse_protocol::presentation::intern_threads::thread_issue(&self.intern, &id))
-            .flatten();
         let codes = self
             .intern
             .issues
             .iter()
-            .filter(|i| i.threads.contains(&id) && primary.is_none_or(|p| p.id != i.id))
+            .filter(|i| i.threads.contains(&id))
             .map(InternIssue::code)
             .collect::<Vec<_>>()
             .join(", ");
@@ -2015,7 +1902,7 @@ impl IssuePanel {
             )
         {
             body = body.child(
-                row().child(
+                row().ml(px(-8.)).child(
                     button(
                         "issue-details",
                         if expanded { "Hide details" } else { "Details" },
@@ -2273,7 +2160,7 @@ impl IssuePanel {
                     .py(px(11.))
                     .rounded(px(10.))
                     .border_1()
-                    .border_color(rgb(0x262626))
+                    .border_color(rgb(0x2a2a2a))
                     .text_size(px(12.5))
                     .text_color(rgb(0x6a6a6a))
                     .on_click(cx.listener(move |this, _, w, cx| {
@@ -3100,7 +2987,12 @@ impl IssuePanel {
 impl Render for IssuePanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.search.is_none() {
-            let search = cx.new(|cx| TextInput::new("Search issues…", window, cx));
+            let hint = if self.desktop {
+                "Search work"
+            } else {
+                "Search issues…"
+            };
+            let search = cx.new(|cx| TextInput::new(hint, window, cx));
             cx.observe(&search, |_, _, cx| cx.notify()).detach();
             self.search = Some(search);
         }
@@ -3183,15 +3075,25 @@ pub fn thread_mark_icon(selector: String, mark: ThreadMark) -> Div {
     }
 }
 
-/// The Overview's Open issues, in board order: live work, then queued.
+/// The Overview's Open issues in board order, most urgent first within each.
 /// Issues waiting on the user (Needs you) have their own section above, so
 /// they are left out here.
 pub fn open_issues(issues: &[InternIssue]) -> Vec<&InternIssue> {
     InternIssueStatus::BOARD
         .iter()
         .filter(|s| !s.terminal() && **s != InternIssueStatus::NeedsYou)
-        .flat_map(|s| issues.iter().filter(move |i| i.details.status == *s))
+        .flat_map(|s| with_status(issues, *s))
         .collect()
+}
+
+/// The issues with this status, most urgent first.
+fn with_status(issues: &[InternIssue], status: InternIssueStatus) -> Vec<&InternIssue> {
+    let mut found: Vec<_> = issues
+        .iter()
+        .filter(|i| i.details.status == status)
+        .collect();
+    found.sort_by_key(|i| priority_rank(i.details.priority));
+    found
 }
 
 /// One row of the Overview's Needs you section.
@@ -3215,13 +3117,7 @@ impl NeedsYouRow<'_> {
 /// with the Needs you status, most urgent first, then each decision with no
 /// answer yet. Empty means the section is hidden.
 pub fn overview_needs_you(intern: &Intern) -> Vec<NeedsYouRow<'_>> {
-    let mut issues: Vec<_> = intern
-        .issues
-        .iter()
-        .filter(|i| i.details.status == InternIssueStatus::NeedsYou)
-        .collect();
-    issues.sort_by_key(|i| priority_rank(i.details.priority));
-    issues
+    with_status(&intern.issues, InternIssueStatus::NeedsYou)
         .into_iter()
         .map(NeedsYouRow::Issue)
         .chain(
@@ -3315,7 +3211,7 @@ fn section(
         .cursor_pointer()
         .text_size(px(12.))
         .child(status_icon(status))
-        .child(div().text_color(rgb(0xa4a8a3)).child(status.label()))
+        .child(div().text_color(rgb(HEADING)).child(status.label()))
         .child(div().text_color(rgb(FAINT)).child(count.to_string()))
         .child(div().flex_1())
         .child(
@@ -3426,8 +3322,21 @@ pub fn status_color(status: InternIssueStatus) -> u32 {
         .map(|&(_, dark, day)| if light { day } else { dark })
         .unwrap_or(MUTED)
 }
+/// Done is a solid check, so finished work never looks like work under way.
 pub fn status_icon(status: InternIssueStatus) -> Div {
     let color = status_color(status);
+    if status == InternIssueStatus::Done {
+        return row()
+            .size(px(12.))
+            .justify_center()
+            .rounded_full()
+            .bg(rgb(color))
+            .child(
+                icon("check")
+                    .size(px(9.))
+                    .text_color(crate::palette::tone(black(), white())),
+            );
+    }
     div()
         .size(px(12.))
         .rounded_full()
@@ -3438,7 +3347,6 @@ pub fn status_icon(status: InternIssueStatus) -> Div {
                 status,
                 InternIssueStatus::InProgress
                     | InternIssueStatus::InReview
-                    | InternIssueStatus::Done
                     | InternIssueStatus::NeedsYou
             ),
             |d| d.child(div().size(px(5.)).bg(rgb(color))),
@@ -3860,7 +3768,8 @@ fn priority_icon(priority: InternIssuePriority) -> Div {
     bars
 }
 /// "now", "5m", "3h", "2d": the row's narrow time column.
-fn short_time(millis: i64) -> String {
+/// "now", "5m", "3h", "2d": how long ago `millis` was.
+pub fn short_time(millis: i64) -> String {
     let seconds = (chrono::Utc::now().timestamp_millis() - millis).max(0) / 1000;
     match seconds {
         s if s < 60 => "now".into(),

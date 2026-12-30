@@ -109,6 +109,11 @@ export type InternFile = {
  */
 itemId?: string, path: string, version: number, content: string,
 /**
+ * When this version was written, in milliseconds. Versions saved before
+ * the engine kept dates have none.
+ */
+updatedAt?: number,
+/**
  * This version deleted the file. Only file histories list deletions;
  * restoring an earlier version brings the file back.
  */
@@ -118,7 +123,15 @@ export type InternFileVersion = {
  * Stable Drive identity. Local files omit it.
  */
 itemId?: string, path: string, version: number, };
-export type InternAction = { "type": "create", config: InternConfig, } | { "type": "configure", config: InternConfig, } | { "type": "setStatus", status: InternStatus, } | { "type": "adoptWorker", worker: InternWorker, } | { "type": "delegate",
+export type InternAction = { "type": "create", config: InternConfig, } | { "type": "configure", config: InternConfig, } | { "type": "setIdentity", name?: string,
+/**
+ * A character id from the mascot catalog.
+ */
+mascot?: string,
+/**
+ * A colour id from the mascot catalog.
+ */
+color?: string, } | { "type": "setStatus", status: InternStatus, } | { "type": "adoptWorker", worker: InternWorker, } | { "type": "delegate",
 /**
  * Atomically link the new thread and mark this issue in progress.
  */

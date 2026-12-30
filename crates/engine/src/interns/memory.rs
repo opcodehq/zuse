@@ -403,11 +403,11 @@ mod tests {
     }
 
     #[test]
-    fn agent_cannot_redefine_its_role_or_restore_old_rules() {
+    fn agent_changes_who_it_is_but_not_its_owners_rules() {
         let dir = tempfile::tempdir().unwrap();
         let s = Interns::open(dir.path(), "local").unwrap();
         create(&s, "seo");
-        for path in ["AGENTS.md", "SOUL.md", "INSTRUCTIONS.md", "WORKERS.md"] {
+        for path in ["AGENTS.md", "WORKERS.md"] {
             for action in [
                 InternAction::WriteFile {
                     path: path.into(),
@@ -426,5 +426,37 @@ mod tests {
                 );
             }
         }
+        let before = s.get("seo").unwrap().config;
+        let own = |id: &str, action| s.command_as(command("seo", id, action), Some("agent"), true);
+        let write = |path: &str, content: &str| InternAction::WriteFile {
+            path: path.into(),
+            content: content.into(),
+            expected_version: 1,
+        };
+        own("soul", write("SOUL.md", "Dry and exact.")).unwrap();
+        own("purpose", write("INSTRUCTIONS.md", "Grow signups.")).unwrap();
+        let identity = |name: &str, mascot: &str| InternAction::SetIdentity {
+            name: Some(name.into()),
+            mascot: Some(mascot.into()),
+            color: None,
+        };
+        // A character no client can draw, and no name at all, change nothing.
+        assert!(own("unknown", identity("Iris", "dragon")).is_err());
+        assert!(own("nameless", identity(" ", "hex")).is_err());
+        assert_eq!(s.get("seo").unwrap().config.name, before.name);
+        let after = own("identity", identity("Iris", "hex"))
+            .unwrap()
+            .unwrap()
+            .config;
+        // Nothing but its name, look and purpose moved: not its model,
+        // projects or limits.
+        let expected = InternConfig {
+            name: "Iris".into(),
+            purpose: "Grow signups.".into(),
+            avatar: after.avatar.clone(),
+            ..before
+        };
+        assert_eq!(after, expected);
+        assert_eq!(after.avatar.unwrap().mascot, "hex");
     }
 }

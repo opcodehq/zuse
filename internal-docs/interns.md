@@ -167,11 +167,15 @@ replace the native WebKitGTK/browser build or desktop interaction acceptance.
 
 ## Issues and linked delivery
 
-An Intern owns a durable issue backlog in its home profile. The Overview groups
-issues by status, followed by threads, pull requests and Drive documents. The
-Issues page supports search, assigned-to-Intern and mention filters, grouped/collapsible
-statuses and issue details. Native and browser clients embed the same GPUI
-component for these surfaces and for attributed Intern message headers.
+An Intern owns a durable issue backlog in its home profile. The Overview counts
+what needs the person and how much is done, then lists the work under way, live
+threads no open issue tells about, and automations. Work lists every issue
+under its board status, with unanswered decisions under Needs you, a search and
+a filter for what needs the person. The desktop pages are
+`crates/viewport/src/intern_issues/panel.rs`; the browser's are in
+`apps/web-solid/src/features/interns`. Both draw from the same small set of
+parts (`intern_panel_parts.rs`, `panel-parts.tsx`) and the same progress count
+(`presentation/intern_panel.rs`).
 
 Issues have stable caller-minted IDs, sequential display numbers within their
 Intern, title, description, status, priority, assignment, optional calendar due date,
@@ -192,6 +196,8 @@ The public `InternCommand` actions are:
 - `delegate`: optional `issueId` alongside the existing worker, model and base.
   The issue must be assigned and open. Linking the new thread, moving the issue
   to `inProgress`, worker membership and durable delivery commit together.
+- `setIdentity`: any of `name`, `mascot` and `color`; what the Intern itself uses
+  to change who it is.
 
 These use the same revision preconditions and command receipts as every other
 Intern mutation. Replays preserve the original result and do not duplicate comments,
@@ -332,11 +338,11 @@ they can't be deleted, moved or replaced by a folder:
 | File | Written by | Reaches |
 | --- | --- | --- |
 | `AGENTS.md` | People only; the engine refuses coordinator writes and restores | The coordinator's brief, as "The user's rules for you" |
-| `INSTRUCTIONS.md` | People through settings or Drive | The coordinator's brief, as its Purpose |
+| `INSTRUCTIONS.md` | The coordinator, and people through settings or Drive | The coordinator's brief, as its Purpose |
 | `NOTES.md` | The coordinator and people | The coordinator's turn, after it changes |
-| `WORKERS.md` | People only | Every worker prompt, unchanged |
+| `WORKERS.md` | People only; the engine refuses coordinator writes and restores | Every worker prompt, unchanged |
 | `DIGEST.md` | The coordinator | Nobody's prompt; the user reads it |
-| `SOUL.md` | People only | Identity in the coordinator brief |
+| `SOUL.md` | The coordinator and people | Identity in the coordinator brief |
 | `USER.md` | The coordinator, automatic memory and people | Explicit preferences, refreshed when changed |
 | `MEMORY.md` | The coordinator, automatic memory and people | Short index of knowledge and skill paths |
 
@@ -345,6 +351,15 @@ folders. Interns created earlier keep their files exactly as they were. They
 get no `AGENTS.md` or folders until someone creates them, and Drive shows the
 missing reserved files as "not written" rows. Opening an older profile adds
 the two new tables and changes no file.
+
+**Who the Intern is.** An Intern may change its own name, mascot and colour
+(`setIdentity`), its `SOUL.md` and its `INSTRUCTIONS.md` without asking. Every
+version is kept, so the owner can put an earlier one back. `AGENTS.md` and
+`WORKERS.md` are the limits the owner set, so the engine refuses to let the
+coordinator write or restore them. `configure` stays with people too: it also carries the
+model, access, repositories and the automatic limit. An uploaded picture is the
+owner's; it keeps showing over a mascot the Intern picks, and the result of
+`setIdentity` says so.
 
 **Audiences.** The coordinator gets `AGENTS.md` and `INSTRUCTIONS.md` in its
 brief. The brief rides again only when its hash changes, so an edit applies
@@ -393,7 +408,7 @@ Separately, the coordinator's own harness may load an on-disk `AGENTS.md` or
 the Intern's database `AGENTS.md` nor a repository's rules for workers.
 
 **Reserved names are exact.** Only these eight ASCII root paths are reserved.
-Drive shows their roles beside their names. A
+Drive lists them by role. A
 look-alike name, such as `agents.md`, a Cyrillic `А` or the same name in a
 folder, gets no role and is an ordinary document.
 
@@ -425,29 +440,36 @@ their writes aren't guarded the way this version's are:
 - They show a deleted file as an empty one, and saving it brings it back.
 - They can write a file at a path that is also a folder.
 
-This version doesn't hide such a collision. Both trees show the folder and
-the file side by side. Rows are keyed by kind and path, and the file is
-marked "conflicts with folder". Moving or deleting that file acts on the file
-alone: the folder, its children and their history stay as they are.
+This version doesn't hide such a collision: Drive shows both the folder and
+the file. Moving or deleting that file acts on the file alone: the folder, its
+children and their history stay as they are.
+
+When a version was saved is kept beside `intern_files`, in `intern_file_times`,
+so an older engine still writes the four columns it knows. What it writes, and
+every file saved before dates were kept, has none. A move keeps the date.
+Listings come newest saved first, and `InternFile.updatedAt` is optional.
 
 `Intern.folders` and `InternFile.deleted` are additive and optional on the
 wire. Older clients ignore them: they list current files as before, and a
 history shows a deletion as an empty version.
 
-**Clients.** Native and browser Drive show the files as a tree. Folders come
-first, nesting is drawn with guides, and the open file is quietly selected.
-Folders toggle and files open in their own tab. Both clients create files and
-folders in the selected folder, rename or move, and delete only after a
-confirmation that lists everything the delete removes. Reserved files offer
-no move or delete.
+**Clients.** Native and browser Drive open with what the Intern is and keeps:
+its identity in its own colour, then a card for every other reserved file with
+its role and how it begins (`document_preview`). Below are the four files saved
+last, then a tile for each folder with how many files it holds, then the files
+that are in no folder. A folder opens as its own page, its folders on top and
+its files newest first under Today, This week and Earlier, 50 at a time. Files
+show their own title (`document_title`); a file's page and search know its path
+too. The panel keeps each Intern's open folder, and one that was deleted or
+moved leaves the person in the nearest folder still there.
 
-Both trees work from the keyboard, as the workspace explorer does:
-- Up, Down, Home and End move the selection.
-- Right opens a folder and Left closes it or steps to its parent.
-- Enter or Space opens a file or toggles a folder.
-- F2 renames or moves, and Delete or Backspace deletes, each through its dialog.
-- In the browser, Shift+F10 or the context-menu key opens a row's action menu, which also offers new file and new folder in that folder.
-- The native New file and New folder buttons can be reached with Tab and pressed with Enter or Space. A failed save keeps the draft. On a version conflict the
+New files and folders start in the open folder, and Drive opens where they went.
+Both clients delete only after a confirmation that lists everything the delete
+removes. Reserved files offer no move or delete.
+
+From the keyboard, Tab, Up and Down walk the files and folders, Enter opens one,
+Left goes up a folder, F2 renames or moves and Delete deletes, each through its
+dialog. A failed save keeps the draft. On a version conflict the
 editor rebases onto the current version and says that saving replaces it; the
 browser also shows the latest text beside the draft.
 
@@ -460,8 +482,8 @@ owner's other Interns, and excerpts of their `USER.md`. Nothing else crosses
 between Interns. The agent greets the owner and asks its first question with the
 harness question tool, which renders as tappable choices. The message that
 starts the turn stays out of the desktop transcript. A retried creation reuses
-the saved text and command ID. While `INSTRUCTIONS.md` is empty the Intern may
-write the agreed responsibility there once; later edits belong to the owner.
+the saved text and command ID. The Intern writes the agreed responsibility to
+`INSTRUCTIONS.md`.
 
 Start with the outcome. For “improve Interns” without a target, find out which
 problem the owner wants solved. A research question can end in chat. A precise

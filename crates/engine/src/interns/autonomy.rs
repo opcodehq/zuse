@@ -172,15 +172,17 @@ fn with_fields(heading: &str, input: &Value) -> String {
 
 /// What an Intern asks before it changes itself. Its threads are its own to
 /// start, message, stop and resume, also when its owner just told it to. The
-/// engine keeps every one of these to the Intern's own threads. Every action
-/// is listed, so a new one has to be placed. The engine refuses an Intern's
-/// edits to the owner's rules by itself; asking first adds nothing.
+/// engine keeps every one of these to the Intern's own threads. Its name, look,
+/// identity and purpose are its own too: every version of a file is kept, so
+/// its owner can put one back. Every action is listed, so a new one has to be
+/// placed. The engine refuses an Intern's edits to the owner's rules by
+/// itself; asking first adds nothing.
 fn changes_the_intern(action: &InternAction) -> Option<String> {
     use InternAction::*;
     match action {
         // Can't be undone.
         Delete => Some("Delete this Intern? This can't be undone.".into()),
-        // Could replace the purpose and limits its owner set.
+        // Could replace the model, projects and limits its owner set.
         Configure { config } => Some(format!(
             "Change this Intern's settings?\n\nName: {}\nPurpose: {}\nModel: {}\nThreads at once: {}\nFollow-ups for each request: {}\nProjects: {}\nInterns it works with: {}",
             config.name,
@@ -206,6 +208,7 @@ fn changes_the_intern(action: &InternAction) -> Option<String> {
             .into(),
         ),
         Create { .. }
+        | SetIdentity { .. }
         | FreshConversation
         | MessageWorker { .. }
         | AdoptWorker { .. }
@@ -502,6 +505,9 @@ mod tests {
             // The engine answers this one with a refusal.
             json!({"type":"writeFile","path":"AGENTS.md","content":"x","expectedVersion":1}),
             json!({"type":"unknown"}),
+            // Who it is is its own; its settings are not.
+            json!({"type":"writeFile","path":"SOUL.md","content":"x","expectedVersion":1}),
+            json!({"type":"setIdentity","name":"Iris","mascot":"hex","color":"teal"}),
             // Its threads are its own, whoever asked for it.
             json!({"type":"delegate","worker":{"chatId":"a","deviceId":"d","spaceId":"s","objective":"Fix it","followups":0},"model":{"harness":"mock"},"base":"main"}),
             json!({"type":"messageWorker","chatId":"a","text":"Go on","automatic":false}),

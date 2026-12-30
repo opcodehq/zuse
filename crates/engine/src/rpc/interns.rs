@@ -2356,7 +2356,7 @@ mod tests {
         let wake = intern_message::activity(&bot, "Build passed");
         assert!(prompt(&wake).contains("Automated update"));
 
-        // It records the responsibility the owner settles on, once.
+        // It records its responsibility, and can revise it later.
         let write = |id: &str, version: u32| {
             core.interns.command_as(
                 crate::interns::tests::command(
@@ -2377,7 +2377,7 @@ mod tests {
             core.interns.get("seo").unwrap().config.purpose,
             "Grow organic signups."
         );
-        assert!(write("rewrite", 2).is_err());
+        write("rewrite", 2).unwrap();
     }
 
     #[tokio::test]

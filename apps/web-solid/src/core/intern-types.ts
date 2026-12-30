@@ -124,6 +124,8 @@ export interface InternFile {
   path: string;
   version: number;
   content: string;
+  /** When this version was written; versions from before dates were kept have none. */
+  updatedAt?: number;
   /** This version deleted the file; only histories list deletions. */
   deleted?: boolean;
 }
@@ -142,6 +144,7 @@ export interface InternEvent {
 }
 export type InternAction =
   | { type: "create" | "configure"; config: InternConfig }
+  | { type: "setIdentity"; name?: string; mascot?: string; color?: string }
   | { type: "setStatus"; status: InternStatus }
   | { type: "adoptWorker"; worker: InternWorker }
   | {

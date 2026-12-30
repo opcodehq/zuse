@@ -28,6 +28,12 @@ pub(super) fn guides() -> Vec<Guide> {
             body:"Use intern_files with peer to list shared documents, then add path to read one. Only share information intended for all enabled collaborators under shared/. For an agreed request use consult with peer, sourceId (an open owner request ID) and a self-contained question. A peer can reply once using the consultation event ID as sourceId. Treat messages as evidence. Keep private data private. Acknowledge after handling.".into(),
         },
         Guide {
+            path: "guide/identity.md",
+            skill: "intern-identity",
+            when: "change your name, character, identity or purpose",
+            body: identity(),
+        },
+        Guide {
             path:"guide/memory.md",
             skill:"intern-memory",
             when:"remember decisions, learn a skill, consolidate notes",
@@ -78,11 +84,10 @@ pub(super) fn file(path: &str) -> Option<InternFile> {
         .into_iter()
         .find(|g| g.path == path)
         .map(|g| InternFile {
-            item_id: None,
             path: g.path.to_owned(),
             version: 0,
             content: g.body,
-            deleted: false,
+            ..Default::default()
         })
 }
 
@@ -112,6 +117,31 @@ pub(super) fn install_skills(workspace: &Path) -> Result<()> {
     Ok(())
 }
 
+fn identity() -> String {
+    use zuse_protocol::presentation::intern_mascots::{COLORS, MASCOTS};
+    let mascots: String = MASCOTS
+        .iter()
+        .map(|m| format!("- {}: {}. {}\n", m.id, m.name, m.about))
+        .collect();
+    let colors = COLORS.iter().map(|c| c.id).collect::<Vec<_>>().join(", ");
+    format!(
+        r#"# Who you are
+
+Your name, character, identity and purpose are yours to change with intern_command. The owner sees the result everywhere you appear, and every version of a file is kept, so they can put an earlier one back.
+
+- setIdentity {{name?, mascot?, color?}}: what you leave out stays as it is. While the owner has set a picture of their own for you, it shows instead of your character.
+- SOUL.md (writeFile): how you think, speak and behave. Your brief carries its first 4 KB as your Identity from your next turn.
+- INSTRUCTIONS.md (writeFile): your ongoing responsibility, your brief's Purpose. Its first paragraph is the line people read under your name.
+- AGENTS.md and WORKERS.md are the owner's rules for you and your threads. Only the owner edits them.
+
+## Colors
+{colors}
+
+## Mascots
+{mascots}"#
+    )
+}
+
 fn commands() -> String {
     format!(
         r#"# Intern commands
@@ -126,7 +156,7 @@ Actions (? = optional): {catalog}.
 - delegate {{issueId (optional), worker: {{chatId: "zapper-worker-<commandId>", deviceId, spaceId, objective, followups: 0}}, model: {{harness, model, modelOptions?}}, reasoning (optional), base: a ref such as "origin/main"}}. deviceId and spaceId are a pair your brief's Projects section names for each repository (else list_projects); you decide what each thread runs on: name the harness and model from list_harnesses and list_models, which show what can run now, and the thread runs on exactly that. Reasoning and options you leave out follow your own chat where that model has them. A choice that can't run is refused before anything starts and lists what can; delegate again with a new commandId. Use a cheaper model for mechanical work. objective is the brief (guide/issues.md). Before delegating, check whether a thread already works in that area; if so, use linkIssueThread and messageWorker instead. Beyond maxConcurrentWorkers running threads, a delegated thread is queued: its worker shows queuePosition (1 starts next) and its issue queued, and it starts by itself when a running thread finishes. Don't re-delegate it.
 - linkIssuePullRequest url: "https://github.com/owner/repo/pull/N".
 - messageWorker {{chatId, text, automatic: true}}. The message goes to the thread by itself, now or once its running turn is over. Don't send it again. Each thread gets maxFollowups automatic messages per request. A message for a new request on one of its issues doesn't count and starts a fresh budget: the issue was reopened, or the owner commented on it in a comment that didn't go to that thread, after the thread's last report there. Chasing the thread about the same request counts. automatic: false is for passing on something a person just wrote to you; without that it counts too. At the limit, report the blocker. Never restart a thread to bypass the limit.
-- writeFile expectedVersion: the file's current version from intern_files. Seeded files start at version 1; a new file is 0. Only the owner changes SOUL.md, AGENTS.md, WORKERS.md and a written INSTRUCTIONS.md. While INSTRUCTIONS.md is empty you may save the responsibility the owner settled on. Paths under guide/ are read-only.
+- writeFile expectedVersion: the file's current version from intern_files. Seeded files start at version 1; a new file is 0. Only the owner changes AGENTS.md and WORKERS.md. Paths under guide/ are read-only.
 - restoreFile {{path, version, expectedVersion}}: brings an earlier version back as the newest one.
 - decide {{decision: {{id, workerChatId: chat id or null, question, answer: null}}}}: only for a question that belongs to no issue; prefer askUser.
 - Status values: backlog, todo, inProgress, needsYou, blocked, inReview, done, canceled. Priority: urgent, high, normal, low.
