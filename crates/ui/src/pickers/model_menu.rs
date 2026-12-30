@@ -423,6 +423,9 @@ impl Pickers {
                 }
             }
         }
+        // What your own accounts run comes first; credits pay for the rest.
+        favorites.sort_by_key(|row| own_copy::spends_credits(&row.model));
+        rows.sort_by_key(|row| own_copy::spends_credits(&row.model));
         favorites.append(&mut rows);
         let mut rows = favorites;
         // Catalogs can contain repeated entries for the same model ID. Keep
@@ -457,12 +460,14 @@ impl Pickers {
         let mut heading = 0;
         for (index, row) in rows.iter().enumerate() {
             let group = super::ModelGroup::of(row.harness, &row.model);
+            let credits = own_copy::spends_credits(&row.model);
             if index >= starred
                 && (index == starred
                     // The Zuse agent lists what credits pay beside a plan's.
                     || (row.harness != HarnessId::Zuse
                         && rows[index - 1].account_id != row.account_id)
                     || rows[index - 1].harness != row.harness
+                    || own_copy::spends_credits(&rows[index - 1].model) != credits
                     || previous != Some(group))
             {
                 let family = accounts::family(self.row_agent(row, cx));
@@ -477,7 +482,13 @@ impl Pickers {
                     group,
                     provider,
                     // Claude Code and the Zuse agent both list Claude models.
-                    name: if row.harness == HarnessId::Zuse
+                    name: if credits
+                        && rows.iter().any(|r| {
+                            !own_copy::spends_credits(&r.model)
+                                && super::ModelGroup::of(r.harness, &r.model) == group
+                        }) {
+                        format!("{} · Credits", group.name(&row.harness_name)).into()
+                    } else if row.harness == HarnessId::Zuse
                         && group == super::ModelGroup::Maker(ModelMaker::Claude)
                         && rows.iter().any(|r| r.harness == HarnessId::ClaudeCode)
                     {
@@ -1586,7 +1597,8 @@ impl Pickers {
                                 }),
                         )
                     }),
-            );
+            )
+            .children(self.render_credit_check(cx));
         // Reserve the detail column even for an empty search so the anchored list stays put.
         let available = (f32::from(window.viewport_size().width) - 16.).max(0.);
         let detail_width = DETAIL_GAP + model_detail::CARD_WIDTH;
@@ -1929,10 +1941,9 @@ mod tests {
             };
             picker.model_menu.list.scroll_to(offset);
             let mut refreshed = models;
-            refreshed.insert(
-                0,
-                super::super::tests::bare_model("managed/qwen-new", "Qwen new"),
-            );
+            let mut new = super::super::tests::bare_model("managed/qwen-new", "Qwen new");
+            new.unlimited = true;
+            refreshed.insert(0, new);
             picker.apply_model_catalog(HarnessId::Zuse, Loadable::Ready(refreshed), cx);
             assert_eq!(picker.detail_row(cx).unwrap().model.id, "managed/qwen-3");
             let _ = picker.reference_items(cx);

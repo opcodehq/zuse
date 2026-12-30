@@ -31,6 +31,8 @@ mod import_chat;
 mod linked_run;
 mod model_detail;
 mod model_menu;
+mod own_copy;
+pub(crate) use own_copy::NewChatOnAccount;
 mod run_selection;
 use run_selection::ModelName;
 pub use run_selection::ResolvedRunConfig;
@@ -1078,6 +1080,8 @@ pub struct Pickers {
     /// models in this opening of the menu, after a click on its chip.
     ways_view: HashMap<HarnessId, accounts::Way>,
     model_menu: model_menu::MenuState,
+    /// Your own account also runs the credits model just picked: which one?
+    credit_check: Option<own_copy::CreditCheck>,
     setting_menu: Option<ModelSetting>,
     setting_active: usize,
     setting_on_left: bool,
@@ -1500,6 +1504,7 @@ impl Pickers {
             model_account: None,
             ways_view: HashMap::new(),
             model_menu: Default::default(),
+            credit_check: None,
             setting_menu: None,
             setting_active: 0,
             setting_on_left: false,
@@ -1940,6 +1945,7 @@ impl Pickers {
         self.menu_bar = popover::MenuScrollbarState::default();
         self.model_menu.hover.reset();
         self.model_menu.card_bounds = None;
+        self.credit_check = None;
         if self.open.begin_close() {
             popover::reap_popup(cx, |pickers: &mut Self| &mut pickers.open);
         }
@@ -3205,11 +3211,22 @@ impl Pickers {
     /// search) switches the harness first, exactly like clicking its rail
     /// icon and then the model.
     /// All row and detail controls select through the same billing transition.
+    /// A credits model your own account also runs is asked about first.
     fn pick_model_row(&mut self, row: &ModelRowData, cx: &mut Context<Self>) -> bool {
+        if self.asks_before_credits(row, cx) {
+            return false;
+        }
         // An Unlimited row spends no credits, so it says nothing.
-        let starts_billing = is_billed_by_zuse(&row.model.id)
-            && !row.model.unlimited
+        let starts_billing = own_copy::spends_credits(&row.model)
             && !self.selection(cx).model_id.is_some_and(is_billed_by_zuse);
+        let taken = self.take_model_row(row, cx);
+        if taken && starts_billing {
+            crate::toast::info(cx, BILLED_BY_ZUSE_NOTICE);
+        }
+        taken
+    }
+
+    fn take_model_row(&mut self, row: &ModelRowData, cx: &mut Context<Self>) -> bool {
         if self.selection(cx).harness != Some(row.harness) {
             if self.harness_locked(cx) {
                 return false;
@@ -3218,9 +3235,6 @@ impl Pickers {
         }
         self.pick_row_account(row, cx);
         self.pick_model(row.model.id.clone(), cx);
-        if starts_billing {
-            crate::toast::info(cx, BILLED_BY_ZUSE_NOTICE);
-        }
         true
     }
 
@@ -4128,6 +4142,10 @@ impl Pickers {
                 cx.stop_propagation();
                 return;
             }
+        }
+        if self.credit_check_key(event.keystroke.key.as_str(), cx) {
+            cx.stop_propagation();
+            return;
         }
         if self.setting_menu.is_some() {
             match event.keystroke.key.as_str() {

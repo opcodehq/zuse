@@ -476,6 +476,48 @@ fn main() -> anyhow::Result<()> {
                     capture(window.into(), cx, &output, "model-picker-context-open-dark.png")
                         .await?;
 
+                    // Your own accounts first, then the question before a
+                    // credits copy of a model they have.
+                    for (mode, label) in [
+                        (appearance::AppearanceMode::Dark, "dark"),
+                        (appearance::AppearanceMode::Light, "light"),
+                    ] {
+                        window.update(cx, |view, _, cx| {
+                            appearance::set_mode(mode, cx);
+                            view.title = "Model picker · your accounts and credits";
+                            view.composer.update(cx, |composer, cx| {
+                                composer.pickers().update(cx, |pickers, cx| {
+                                    pickers.fixture_close_model_menu(cx);
+                                    pickers.fixture_cloud_credits(cx);
+                                });
+                            });
+                        })?;
+                        pause(cx).await;
+                        pause(cx).await;
+                        window.update(cx, |view, window, cx| {
+                            view.composer.update(cx, |composer, cx| {
+                                composer
+                                    .pickers()
+                                    .update(cx, |pickers, cx| pickers.open_model_menu(window, cx));
+                            });
+                        })?;
+                        for _ in 0..4 {
+                            pause(cx).await;
+                        }
+                        let name = format!("model-picker-own-first-{label}.png");
+                        capture(window.into(), cx, &output, &name).await?;
+                        window.update(cx, |view, _, cx| {
+                            view.composer.update(cx, |composer, cx| {
+                                composer.pickers().update(cx, |pickers, cx| {
+                                    pickers.fixture_click_model("managed/claude-sonnet-5.6", cx)
+                                });
+                            });
+                        })?;
+                        pause(cx).await;
+                        let name = format!("model-picker-credit-question-{label}.png");
+                        capture(window.into(), cx, &output, &name).await?;
+                    }
+
                     std::fs::write(
                         output.join("result.txt"),
                         "PASS: model picker with rail, favorites and detail card; access menu; dark and light.\n",
