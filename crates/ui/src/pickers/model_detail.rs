@@ -598,11 +598,16 @@ impl Pickers {
                             .child(SensitiveText::new(value)),
                     )
             };
-            if let Some(price) = detail.row.model.description.clone() {
-                body = body.child(line("Price", price.into()));
-            }
-            if detail.pay.is_none() {
-                body = body.child(line("Billing", "Zuse cloud credits".into()));
+            if detail.row.model.unlimited {
+                // The plan includes it: no price, and no credits spent.
+                body = body.child(line("Price", "Unlimited".into()));
+            } else {
+                if let Some(price) = detail.row.model.description.clone() {
+                    body = body.child(line("Price", price.into()));
+                }
+                if detail.pay.is_none() {
+                    body = body.child(line("Billing", "Zuse cloud credits".into()));
+                }
             }
         }
         let selected_automation_row = self.is_automation() && self.row_is_selected(&detail.row, cx);
