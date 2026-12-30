@@ -4,12 +4,15 @@ import XCTest
 final class LeadTests: XCTestCase {
   override func setUp() { continueAfterFailure = false }
 
-  @MainActor private func launch(_ look: String, _ tab: String) -> XCUIApplication {
+  @MainActor private func launch(_ look: String, _ tab: String, _ more: [String] = [])
+    -> XCUIApplication
+  {
     let app = XCUIApplication()
-    app.launchArguments = [
-      "--native-preview", "--home-preview", "--lead-preview", "--store-preview", "--tab=\(tab)",
-      "-native.appearance", look,
-    ]
+    app.launchArguments =
+      [
+        "--native-preview", "--home-preview", "--lead-preview", "--store-preview", "--tab=\(tab)",
+        "-native.appearance", look,
+      ] + more
     app.launch()
     return app
   }
@@ -66,6 +69,27 @@ final class LeadTests: XCTestCase {
       capture("lead-6-modes-\(look)")
       app.terminate()
     }
+  }
+
+  /// The message box lies over the end of a chat, and Lead's cards make it far taller.
+  @MainActor func testAnApprovalStaysAboveTheMessageBox() throws {
+    let lead = launch("dark", "chats", ["--approval-preview"])
+    XCTAssertTrue(lead.buttons["lead-row"].waitForExistence(timeout: 20))
+    lead.buttons["lead-row"].tap()
+    XCTAssertTrue(lead.buttons["lead-send"].waitForExistence(timeout: 10))
+    XCTAssertTrue(lead.buttons["Allow once"].waitForExistence(timeout: 5))
+    sleep(1)
+    capture("approval-lead")
+    XCTAssertTrue(lead.buttons["Allow once"].isHittable)
+    lead.terminate()
+
+    let chat = XCUIApplication()
+    chat.launchArguments = ["--native-preview", "--conversation-preview", "--approval-preview"]
+    chat.launch()
+    XCTAssertTrue(chat.buttons["Allow once"].waitForExistence(timeout: 20))
+    sleep(1)
+    capture("approval-chat")
+    XCTAssertTrue(chat.buttons["Allow once"].isHittable)
   }
 
   @MainActor func testTheLeadIsTurnedOnUnderExperimental() throws {

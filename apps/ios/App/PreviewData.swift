@@ -242,8 +242,22 @@
                         ? PreviewConversation.cloudEntries(finished: true) : [])
           ]))
         transcript = Transcript()
+        // `--approval-preview`: the agent waits to be allowed a command.
+        let approval: [JSONValue] =
+          arguments.contains("--approval-preview")
+          ? [
+            .object([
+              "_tag": .string("Permission"), "id": .string("approval"),
+              "request": .object([
+                "id": .string("approval"),
+                "kind": .object([
+                  "_tag": .string("Bash"), "command": .string("bun run deploy --preview"),
+                ]),
+              ]),
+            ])
+          ] : []
         transcript.replaceCanonical(
-          fold.messages(sessionID: session.id), interactions: fold.interactions)
+          fold.messages(sessionID: session.id), interactions: fold.interactions + approval)
         if running {
           transcript.applyCanonicalRuntime(
             .object([

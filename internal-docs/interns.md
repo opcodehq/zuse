@@ -126,6 +126,12 @@ and turning either off hides the lead everywhere. That first sets its mode to Of
 because a lead nobody can see must not keep answering; if the engine can't be told,
 the switch stays on. Turning it back on sets Ask first, never Auto.
 
+The phone apps have no switch of their own to save: theirs, also under Experimental,
+is the lead's mode on the computer that is open, so off means Off there. They put
+the lead above the chats instead of among the Interns, and hide the messages that
+told it what stopped, which the cards already show. A lead started from a phone
+stays hidden on a desktop whose switch is off.
+
 It opens its chat with what it noticed about how the owner answers their agents.
 The engine reads the owner's newest replies on this computer once for that
 (`lead/habits.rs`), masks what looks like a secret and gives them to the lead's own

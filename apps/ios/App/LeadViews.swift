@@ -249,7 +249,7 @@ private struct LeadDeck: View {
         }
         LeadCard(
           workspace: workspace, card: card, typing: typing, tallest: tallest,
-          pages: cases.count > 1 ? (index, cases.count) : nil,
+          pages: cases.count > 1 ? (index: index, count: cases.count) : nil,
           step: { by in
             picked = cases[(index + by + cases.count) % cases.count].id
           },
@@ -353,7 +353,7 @@ private struct LeadCard: View {
           store.answer(card, reply)
         }
         .disabled(reply.isEmpty)
-        .keyboardShortcut(focused ? .init(.return, modifiers: .command) : nil)
+        .keyboardShortcut(focused ? KeyboardShortcut(.return, modifiers: .command) : nil)
         .accessibilityIdentifier("lead-send")
       }
       .disabled(!workspace.leadReachable)

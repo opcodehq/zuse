@@ -1353,6 +1353,13 @@ struct WorkspaceView: View {
     // It asks with cards, so its chat has only begun once one of the two said something.
     let talked =
       lead == nil || !workspace.sendingMessages.isEmpty || Lead.talked(messages)
+    let held =
+      live
+      && !(workspace.waitingMessages.isEmpty && workspace.messageNotices.isEmpty
+        && workspace.unansweredMessages.isEmpty && workspace.refusedMessages.isEmpty
+        && workspace.heldMessages.isEmpty)
+    let asked =
+      live && workspace.viewOnlyNote == nil && !workspace.transcript.interactions.isEmpty
     let openFile: OpenChatFile = { target, name in
       composerFocused = false
       paneContext(chat).open(.filePreview, target: target.identity, title: name)
@@ -1393,7 +1400,7 @@ struct WorkspaceView: View {
         running: live && workspace.transcript.activeTurnID != nil,
         starting: live ? workspace.startingInChat : nil,
         // Clear of the fade above the composer, so the latest line reads at full strength.
-        bottomInset: composerHeight + 44,
+        bottomInset: held || asked ? 12 : composerHeight + 44,
         hasEarlier: live && workspace.hasEarlierMessages, loadingEarlier: workspace.loadingEarlier,
         front: front,
         loadEarlier: { workspace.loadEarlierMessages() },
@@ -1431,11 +1438,7 @@ struct WorkspaceView: View {
           .allowsHitTesting(false)
         }
       }
-      if live,
-        !workspace.waitingMessages.isEmpty || !workspace.messageNotices.isEmpty
-          || !workspace.unansweredMessages.isEmpty || !workspace.refusedMessages.isEmpty
-          || !workspace.heldMessages.isEmpty
-      {
+      if held {
         ScrollView(.horizontal) {
           HStack {
             ForEach(workspace.messageNotices) { notice in
@@ -1507,7 +1510,7 @@ struct WorkspaceView: View {
           }.padding(.horizontal)
         }.frame(maxHeight: 100)
       }
-      if live, workspace.viewOnlyNote == nil, !workspace.transcript.interactions.isEmpty {
+      if asked {
         ForEach(workspace.transcript.interactions, id: \.interactionIdentity) { interaction in
           if interaction["_tag"].string == "Permission", let id = interaction["id"].string {
             PermissionView(
@@ -1520,6 +1523,8 @@ struct WorkspaceView: View {
           }
         }
       }
+      // The composer lies over the end of the conversation, and these have to be read and pressed.
+      if held || asked { Color.clear.frame(height: composerHeight) }
     }
     .task(id: drawn && !live && workspace.sessionPages[session.id] == nil) {
       if drawn && !live { await workspace.loadSessionPage(session.id) }
