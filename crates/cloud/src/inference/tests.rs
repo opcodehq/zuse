@@ -1238,15 +1238,27 @@ async fn upstream_payment_refusal_releases_hold_with_its_own_code() {
 #[test]
 fn only_refusals_that_admitted_nothing_are_rejections() {
     assert_eq!(
-        super::rejection_code(402),
+        super::rejection_code(402, ""),
         Some(zuse_protocol::cloud_catalog::INFERENCE_PAYMENT_REQUIRED)
     );
+    // Room comes back within a minute or so; a day's quota does not.
+    for status in [429, 503, 529] {
+        assert_eq!(
+            super::rejection_code(status, "rate_limited"),
+            Some("inference_upstream_busy")
+        );
+    }
     assert_eq!(
-        super::rejection_code(429),
+        super::rejection_code(429, "service_quota_exceeded"),
+        Some("inference_upstream_quota")
+    );
+    assert_eq!(
+        super::rejection_code(404, "model_at_capacity"),
         Some("inference_upstream_rejected")
     );
-    assert_eq!(super::rejection_code(500), None);
-    assert_eq!(super::rejection_code(503), None);
+    for status in [500, 502, 504] {
+        assert_eq!(super::rejection_code(status, ""), None);
+    }
 }
 
 #[tokio::test]

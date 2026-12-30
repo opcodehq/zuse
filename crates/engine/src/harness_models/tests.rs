@@ -120,6 +120,7 @@ fn input(root: &str, agent: &str, model: &str, budget: Arc<Budget>) -> ModelInpu
         cancel: CancellationToken::new(),
         text: Arc::new(|_| {}),
         thinking: Arc::new(|_| {}),
+        busy: Arc::new(|| {}),
         budget,
         report: Arc::new(|_| {}),
     }
@@ -616,6 +617,37 @@ async fn a_managed_stream_cut_after_output_is_not_retried() {
         result.err()
     );
     assert_eq!(calls.load(Ordering::SeqCst), 1);
+    models.shutdown().await;
+    server.abort();
+}
+/// INF-26: a computer that reached our own daily limit was told the model is
+/// overloaded (production, 2026-12-30).
+#[tokio::test]
+async fn our_own_daily_limit_is_never_called_an_overload() {
+    use axum::routing::post;
+    use zuse_protocol::failure_class::FailureClass;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let (models, server) = managed_models(post(move || {
+        count.fetch_add(1, Ordering::SeqCst);
+        async {
+            (
+                axum::http::StatusCode::TOO_MANY_REQUESTS,
+                Json(json!({"error":"inference_computer_spend_limit"})),
+            )
+        }
+    }))
+    .await;
+    let request = input(
+        "managed-root",
+        "managed-root",
+        "managed/fixture/model",
+        Arc::new(Budget::default()),
+    );
+    let said = models.request(request).await.err().unwrap().to_string();
+    assert!(said.contains("Zuse credits"), "{said}");
+    assert_ne!(FailureClass::classify(&said), FailureClass::ModelCapacity);
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "asked once");
     models.shutdown().await;
     server.abort();
 }

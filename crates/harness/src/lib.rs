@@ -72,6 +72,8 @@ pub struct ModelInput {
     pub text: Arc<dyn Fn(String) + Send + Sync>,
     /// Provider-visible reasoning summaries, separate from answer text.
     pub thinking: Arc<dyn Fn(String) + Send + Sync>,
+    /// The model is busy and will be asked again shortly.
+    pub busy: Arc<dyn Fn() + Send + Sync>,
     pub budget: Arc<dyn RequestBudget>,
     pub report: Arc<dyn Fn(transport::Attempt) + Send + Sync>,
 }
@@ -160,6 +162,10 @@ pub enum Event {
     RequestAttempt {
         agent_id: String,
         attempt: Box<transport::Attempt>,
+    },
+    /// The model has no room right now; the request is asked again shortly.
+    ModelBusy {
+        agent_id: String,
     },
     Context {
         agent_id: String,

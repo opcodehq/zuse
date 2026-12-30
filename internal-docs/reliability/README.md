@@ -34,9 +34,9 @@ Status counts come from each file's Invariants table:
 | Command sender identity: Slack requests refused, stuck computer | [command-sender-identity.md](command-sender-identity.md) | 7 | 5 | 2 | 0 |
 | Publications: a published link answers "Not found", who may make one public | [publications.md](publications.md) | 9 | 0 | 8 | 1 (PUB-6) |
 | Lost in-flight work: a session restart stops every agent | [lost-in-flight-work.md](lost-in-flight-work.md) | 4 | 0 | 1 | 3 (WORK-1, 3, 4) |
-| Silent turn failures: a turn that never starts, one message failing every later turn, or a model that stops responding | [silent-turn-failures.md](silent-turn-failures.md) | 19 | 0 | 18 | 1 (SILENT-7) |
+| Silent turn failures: a turn that never starts, one message failing every later turn, or a model that stops responding | [silent-turn-failures.md](silent-turn-failures.md) | 19 | 0 | 19 | 0 |
 | Model names: the chip switches to a raw id mid-chat | [model-names.md](model-names.md) | 6 | 0 | 5 | 1 (NAME-5) |
-| Inference relay: replies dropped for being slow, and charged anyway | [inference-relay.md](inference-relay.md) | 22 | 0 | 21 | 1 (INF-5) |
+| Inference relay: replies dropped for being slow, and charged anyway | [inference-relay.md](inference-relay.md) | 24 | 0 | 23 | 1 (INF-5) |
 | Shipped but off on the hosted servers, and nothing says so | [hosted-features-off.md](hosted-features-off.md) | 5 | 0 | 3 | 2 (HOSTED-3, 4) |
 | Prod database connections: a restart crash-loops, or held connections stall the pool | [database-connections.md](database-connections.md) | 9 | 1 | 6 | 2 (DB-1, 2) |
 | Database traffic that grows with time instead of with changes | [database-egress.md](database-egress.md) | 27 | 0 | 27 | 0 |
@@ -45,7 +45,7 @@ Status counts come from each file's Invariants table:
 | Messages lost, blocked or sent twice on the way to a cloud computer | [message-delivery.md](message-delivery.md) | 56 | 0 | 56 | 0 |
 | Failures that take hours to find: no shared id, no code on screen, logs lost on deploy | [untraceable-failures.md](untraceable-failures.md) | 10 | 0 | 8 | 2 (TRACE-8, 9) |
 | Visible reconnects | [reconnect.md](reconnect.md) | see file | | | |
-| **Total (excluding reconnect)** | | **427** | **92** | **292** | **43** |
+| **Total (excluding reconnect)** | | **429** | **92** | **295** | **42** |
 
 Open work that will flip rows from Missing to Tested when it merges:
 

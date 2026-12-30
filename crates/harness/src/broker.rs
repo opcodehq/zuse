@@ -67,7 +67,7 @@ impl AccountBroker {
     pub async fn request(&self, input: ModelInput) -> Result<ModelOutput, Error> {
         let mut attempted = HashSet::new();
         let mut physical = 0;
-        let mut stalls = 0;
+        let mut retries = Retries::default();
         loop {
             if input.cancel.is_cancelled() {
                 return Err(Error::Interrupted);
@@ -106,7 +106,8 @@ impl AccountBroker {
                 self.host
                     .switched(&input.root_id, previous.as_deref(), &connection.id);
             }
-            for retry in 0..=TRANSPORT_RETRIES {
+            retries.transport = 0;
+            loop {
                 if physical > 0 {
                     reserve(input.budget.as_ref()).await?;
                 }
@@ -161,21 +162,14 @@ impl AccountBroker {
                         self.invalidate(connection.id.clone(), Health::Authentication);
                         return Err(error);
                     }
-                    Err(Error::Model { ref code, status })
-                        if !emitted.load(Ordering::Acquire)
-                            && (transport_failure(code, status)
-                                || status == Some(500)
-                                || code == "subscription_sharing_unavailable") =>
-                    {
-                        let stalled = stall(code);
-                        if retry == TRANSPORT_RETRIES || (stalled && stalls >= STALL_RETRIES) {
+                    Err(Error::Model { ref code, status }) if !emitted.load(Ordering::Acquire) => {
+                        let Some(wait) = retries.next(code, status) else {
                             return Err(Error::Model {
                                 code: code.clone(),
                                 status,
                             });
-                        }
-                        stalls += u32::from(stalled);
-                        tokio::select! {biased;_=input.cancel.cancelled()=>return Err(Error::Interrupted),_=tokio::time::sleep(retry_backoff(retry))=>{}}
+                        };
+                        wait.pause(&input).await?;
                     }
                     Err(error) => return Err(error),
                 }
@@ -206,15 +200,37 @@ pub async fn reserve(budget: &dyn crate::RequestBudget) -> Result<(), Error> {
         .reserve("model_budget_timeout", budget.reserve())
         .await
 }
-/// The wait before transport retry `retry` (0-based): 250 ms, then 500 ms.
-pub fn retry_backoff(retry: u32) -> Duration {
-    Duration::from_millis(250 * (1 << retry))
+/// How long a busy model is asked again before the turn ends. Longer than
+/// the minute a provider's rate limit counts over, and than most overloads.
+pub const BUSY_LIMIT: Duration = Duration::from_secs(5 * 60);
+/// The provider, or the credits gateway before it, has no room for the
+/// request right now. Nothing ran and nothing is charged, and waiting is
+/// what fixes it. A plan's or a day's limit is not this: it lasts hours.
+pub fn busy(code: &str) -> bool {
+    matches!(
+        code,
+        "http_503"
+            | "http_529"
+            | "overloaded_error"
+            | "server_is_overloaded"
+            | "slow_down"
+            | "rate_limit_exceeded"
+            | "rate_limit_error"
+            | "throttling_error"
+            // Zuse's credits gateway: the provider was busy, or this account
+            // has several requests open or many in the last minute.
+            | "inference_upstream_busy"
+            | "inference_capacity_exceeded"
+            | "inference_computer_rate_limit"
+            | "inference_owner_active_limit"
+            | "inference_owner_rate_limit"
+    )
 }
 /// The connection or stream to the model failed, not the model or the
 /// account: replaying the request is safe as long as nothing was shown yet.
 /// Refusals (payment, caps, limits, sign-in) never match.
-pub fn transport_failure(code: &str, status: Option<u16>) -> bool {
-    matches!(status, Some(502 | 503 | 504))
+fn transport_failure(code: &str, status: Option<u16>) -> bool {
+    matches!(status, Some(500 | 502 | 503 | 504))
         || matches!(
             code,
             "model_connection_failed"
@@ -222,7 +238,66 @@ pub fn transport_failure(code: &str, status: Option<u16>) -> bool {
                 | "model_stream_timeout"
                 | "model_stalled"
                 | "stream_interrupted"
+                | "subscription_sharing_unavailable"
         )
+}
+/// The one rule for asking a model again, for every way a request is paid.
+/// A failure in transport is asked again quickly and at most
+/// [`TRANSPORT_RETRIES`] times. A busy model is asked again more and more
+/// slowly, for up to [`BUSY_LIMIT`].
+#[derive(Default)]
+pub struct Retries {
+    transport: u32,
+    stalls: u32,
+    busy: u32,
+    waited: Duration,
+}
+/// The wait before a request is asked again.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Wait {
+    pub time: Duration,
+    pub busy: bool,
+}
+impl Retries {
+    /// The wait after this failure, or `None` when it is final. Only for a
+    /// request that has shown nothing yet ([`observe_emission`]).
+    pub fn next(&mut self, code: &str, status: Option<u16>) -> Option<Wait> {
+        if busy(code) {
+            // 1, 2, 4, 8, 16 seconds, then every 30.
+            let time = Duration::from_secs((1 << self.busy.min(5)).min(30));
+            if self.waited + time > BUSY_LIMIT {
+                return None;
+            }
+            self.busy += 1;
+            self.waited += time;
+            return Some(Wait { time, busy: true });
+        }
+        let stalled = stall(code);
+        if !transport_failure(code, status)
+            || self.transport == TRANSPORT_RETRIES
+            || (stalled && self.stalls == STALL_RETRIES)
+        {
+            return None;
+        }
+        let time = Duration::from_millis(250 * (1 << self.transport));
+        self.transport += 1;
+        self.stalls += u32::from(stalled);
+        Some(Wait { time, busy: false })
+    }
+}
+impl Wait {
+    /// Waits, saying so while the model is busy, unless the turn is stopped.
+    pub async fn pause(&self, input: &ModelInput) -> Result<(), Error> {
+        if self.busy {
+            (input.busy)();
+        }
+        // Computers that were refused together don't all come back together.
+        let spread = 75 + (uuid::Uuid::new_v4().as_u128() % 26) as u32;
+        tokio::select! {biased;
+            _ = input.cancel.cancelled() => Err(Error::Interrupted),
+            _ = tokio::time::sleep(self.time * spread / 100) => Ok(()),
+        }
+    }
 }
 /// Wraps `input`'s text and thinking callbacks so `emitted` turns true once
 /// anything visible reached the user. A retry after that would append a
