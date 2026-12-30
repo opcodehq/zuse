@@ -28,6 +28,14 @@ async fn a_thread_asleep() -> Fixture {
             json!({"resource_id":WORKER,"resource_kind":"workspace"}),
         ),
         (
+            "zuse_rust_task_command_policies",
+            json!({"workspace_id":WORKER}),
+        ),
+        (
+            "zuse_rust_task_command_sessions",
+            json!({"workspace_id":WORKER}),
+        ),
+        (
             "zuse_rust_task_command_execution",
             json!({"workspace_id":WORKER}),
         ),
