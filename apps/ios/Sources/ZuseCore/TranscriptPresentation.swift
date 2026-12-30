@@ -530,7 +530,13 @@ public enum ChatTimeline {
     }
   }
 
-  private static func startsTurn(_ message: ChatMessage) -> Bool {
+  /// Whether a message on the owner's side was written by the app, so it draws nothing.
+  static func isUnwritten(_ message: ChatMessage) -> Bool {
+    SentMessage.isIntroduction(message.content["_entryId"].string ?? message.id)
+      || Lead.isNotice(message.content["_source"])
+  }
+
+  static func startsTurn(_ message: ChatMessage) -> Bool {
     switch message.kind {
     case "user", "user_rich": true
     case "text", "image": message.role == "user"
@@ -859,9 +865,7 @@ public enum ChatTimeline {
         attachments += files
       }
     }
-    if SentMessage.isIntroduction(group[0].content["_entryId"].string ?? group[0].id) {
-      return nil
-    }
+    if isUnwritten(group[0]) { return nil }
     let written = texts.filter { !$0.isEmpty }.joined(separator: "\n\n")
     let origin = MessageOrigin(group[0].content["_source"])
     let (words, badges) = MessageBadge.split(origin?.text ?? written)

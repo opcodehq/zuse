@@ -9,6 +9,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.*
 import sh.zuse.core.*
 
@@ -47,8 +49,20 @@ class InternStore(private val workspace: WorkspaceViewModel) {
     var loaded by mutableStateOf(false)
         private set
 
+    /** The Interns people make, without the [lead], which has its own place. */
     var interns by mutableStateOf<List<Intern>>(emptyList())
         internal set
+
+    /** The Intern that answers the owner's own chats, once it was started. */
+    var lead by mutableStateOf<Intern?>(null)
+        private set
+
+    /** Whether the open computer can run a lead. */
+    var leadOffered by mutableStateOf(false)
+        private set
+
+    private val everyone: List<Intern>
+        get() = listOfNotNull(lead) + interns
 
     var members by mutableStateOf<Set<String>>(emptySet())
         private set
@@ -98,10 +112,10 @@ class InternStore(private val workspace: WorkspaceViewModel) {
         }
     }
 
-    fun intern(id: String): Intern? = interns.firstOrNull { it.id == id }
+    fun intern(id: String): Intern? = everyone.firstOrNull { it.id == id }
 
     /** The Intern whose coordinator conversation this chat is. */
-    fun coordinating(chatId: String): Intern? = interns.firstOrNull { it.coordinatorChatId == chatId }
+    fun coordinating(chatId: String): Intern? = everyone.firstOrNull { it.coordinatorChatId == chatId }
 
     /** Whether a chat belongs under an Intern rather than in its project. */
     fun keepsChat(id: String): Boolean = InternMembership.keepsChat(id, members = members)
@@ -192,7 +206,7 @@ class InternStore(private val workspace: WorkspaceViewModel) {
 
     /** The Intern a chat belongs to: its coordinator, a thread, or an earlier conversation. */
     fun owner(chat: String): Intern? =
-        interns.firstOrNull { intern ->
+        everyone.firstOrNull { intern ->
             intern.coordinatorChatId == chat ||
                 intern.workers.any { it.chatId == chat } ||
                 chat in intern.previousCoordinatorChats ||
@@ -219,9 +233,7 @@ class InternStore(private val workspace: WorkspaceViewModel) {
         }
         val hosts =
             try {
-                workspace.browseCall("ControlInfo").array("capabilities").any {
-                    (it as? JsonPrimitive)?.contentOrNull in InternProtocol.capabilities
-                }
+                capabilities("ControlInfo").any { it in InternProtocol.capabilities }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -234,9 +246,22 @@ class InternStore(private val workspace: WorkspaceViewModel) {
         }
         available = true
         coroutineScope {
+            launch {
+                leadOffered =
+                    try {
+                        Lead.CAPABILITY in capabilities("EngineInfo")
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        // The connection is ending; the next one asks again.
+                        false
+                    }
+            }
             watch({ workspace.browseStream(InternProtocol.Legacy.WATCH) }) { value ->
-                interns = Intern.snapshot(value)
-                members = InternMembership.members(interns)
+                val all = Intern.snapshot(value)
+                interns = all.filter { it.lead == null }
+                lead = all.firstOrNull { it.lead != null }
+                members = InternMembership.members(all)
                 loaded = true
             }
             watch({ workspace.browseStream("WatchChats") }) { value ->
@@ -249,10 +274,15 @@ class InternStore(private val workspace: WorkspaceViewModel) {
         }
     }
 
+    private suspend fun capabilities(method: String): List<String> =
+        workspace.browseCall(method).array("capabilities").mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+
     private fun reset() {
         available = false
         loaded = false
         interns = emptyList()
+        lead = null
+        leadOffered = false
         members = emptySet()
         chats = emptyMap()
         runRows = emptyMap()
@@ -348,6 +378,73 @@ class InternStore(private val workspace: WorkspaceViewModel) {
         }
     }
 
+    // Lead
+
+    /** Cards answered or skipped here. An id names one stop of one chat, so it never comes back for another. */
+    private val leadAnswered = mutableStateMapOf<String, Unit>()
+
+    /** What the owner wrote on each card, kept until it is sent. */
+    val leadDrafts = mutableStateMapOf<String, String>()
+
+    val leadMode: LeadMode?
+        get() = lead?.lead?.mode
+
+    /** The chats that wait for the owner, longest waiting first. */
+    val leadCases: List<LeadCase>
+        get() = lead?.lead?.cases.orEmpty().filter { it.id !in leadAnswered }
+
+    var leadChanging by mutableStateOf(false)
+        private set
+
+    /** Cards can be answered faster than a computer confirms them, so they go one after the other. */
+    private val leadTurn = Mutex()
+
+    fun answer(case: LeadCase, text: String) = settle(case, LeadCommand.Send(case.id, text))
+
+    fun skip(case: LeadCase) = settle(case, LeadCommand.Skip(case.id))
+
+    /** The card goes at once, and comes back with its reply when the computer couldn't take it. */
+    private fun settle(case: LeadCase, command: LeadCommand) {
+        if (case.id in leadAnswered) return
+        leadAnswered[case.id] = Unit
+        workspace.viewModelScope.launch {
+            if (tell(command) != null) leadDrafts.remove(case.id) else leadAnswered.remove(case.id)
+        }
+    }
+
+    /** Starts the lead when the computer has none. */
+    fun setLeadMode(mode: LeadMode, done: (Intern) -> Unit = {}) {
+        if (leadChanging) return
+        leadChanging = true
+        workspace.viewModelScope.launch {
+            try {
+                tell(LeadCommand.SetMode(mode))?.let(done)
+            } finally {
+                leadChanging = false
+            }
+        }
+    }
+
+    /** The lead after [command], or null when it wasn't applied; [failure] then says why. */
+    private suspend fun tell(command: LeadCommand): Intern? {
+        val action = InternAction.ToLead(command)
+        if (action.sharesWithAI && !AIConsent.request()) return null
+        return leadTurn.withLock {
+            failure.remove(Lead.INTERN_ID)
+            try {
+                val result = InternCommands.send(InternCommand(Lead.INTERN_ID, null, action), call = ::call)
+                if (result != null && (lead?.revision ?: -1) <= result.revision) {
+                    lead = result
+                    members = InternMembership.members(everyone)
+                }
+                result ?: lead
+            } catch (error: InternCommandError) {
+                failure[Lead.INTERN_ID] = error.message ?: "Couldn’t reach your computer."
+                null
+            }
+        }
+    }
+
     // Commands
 
     /** Runs [action] against the revision on screen. Returns whether it was applied. */
@@ -396,7 +493,7 @@ class InternStore(private val workspace: WorkspaceViewModel) {
             val result = InternCommands.send(command, call = ::call)
             if (result != null && interns.none { it.id == result.id }) {
                 interns = listOf(result) + interns
-                members = InternMembership.members(interns)
+                members = InternMembership.members(everyone)
             }
             return draft.internID
         } catch (error: InternCommandError) {
@@ -421,7 +518,7 @@ class InternStore(private val workspace: WorkspaceViewModel) {
             } else if (result == null && command.action == InternAction.Delete) {
                 interns = interns.filter { it.id != id }
             }
-            members = InternMembership.members(interns)
+            members = InternMembership.members(everyone)
             return true
         } catch (error: InternCommandError) {
             when (error) {

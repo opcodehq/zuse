@@ -714,6 +714,8 @@ internal fun RegularHome(
                         onSignIn,
                         onNewChat,
                         onOpen,
+                        // It has its row in the sidebar.
+                        showLead = false,
                     )
                 ShellSection.PullRequests ->
                     PullRequestListScreen(workspace, onPair, selectedUrl = shell.pullRequest) { shell.pullRequest = it.url }
@@ -864,7 +866,14 @@ internal fun RegularDetail(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     key(page) {
-                        SettingsPage(workspace, openUri, page, onCloud, { shell.section = ShellSection.Computers }) {
+                        SettingsPage(
+                            workspace,
+                            openUri,
+                            page,
+                            onCloud,
+                            { shell.section = ShellSection.Computers },
+                            onOpenLead = { shell.openIntern(workspace, it, overview = shell.inspector) },
+                        ) {
                             shell.settingsPage = "delete-account"
                         }
                     }
@@ -996,6 +1005,11 @@ private fun RegularSidebar(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                }
+            }
+            item("lead") {
+                LeadRow(workspace, selected = openIntern == Lead.INTERN_ID, compact = true) {
+                    shell.openIntern(workspace, it, overview = shell.inspector)
                 }
             }
             item("interns-header") { SidebarHeader("Interns") }

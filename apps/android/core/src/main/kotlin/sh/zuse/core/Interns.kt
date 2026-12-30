@@ -418,6 +418,8 @@ data class Intern(
     val workers: List<InternWorker> = emptyList(),
     val decisions: List<InternDecision> = emptyList(),
     val issues: List<InternIssue> = emptyList(),
+    /** Set on the lead, which has its own place instead of a row among the Interns. */
+    val lead: Lead? = null,
 ) {
     companion object {
         fun from(value: JsonElement): Intern? {
@@ -435,6 +437,9 @@ data class Intern(
                 issues =
                     if (value["issues"] == null || value["issues"] is JsonNull) emptyList()
                     else value.all("issues", InternIssue::from) ?: return null,
+                lead =
+                    if (value["lead"] == null || value["lead"] is JsonNull) null
+                    else Lead.from(value.field("lead")) ?: return null,
             )
         }
 
@@ -535,6 +540,8 @@ sealed interface InternAction {
 
     data class CloseIssue(val issueId: String, val outcome: InternIssueOutcome, val note: String) : InternAction
 
+    data class ToLead(val command: LeadCommand) : InternAction
+
     data object FreshConversation : InternAction
 
     data object Delete : InternAction
@@ -564,6 +571,7 @@ sealed interface InternAction {
                 is CommentIssue -> "commentIssue"
                 is AskUser -> "askUser"
                 is CloseIssue -> "closeIssue"
+                is ToLead -> "lead"
                 FreshConversation -> "freshConversation"
                 Delete -> "delete"
             }
@@ -588,6 +596,7 @@ sealed interface InternAction {
                 is AskUser,
                 is CloseIssue -> true
                 is SetStatus -> status == InternStatus.Active
+                is ToLead -> command !is LeadCommand.Skip && command != LeadCommand.SetMode(LeadMode.Off)
                 else -> false
             }
 
@@ -639,6 +648,7 @@ sealed interface InternAction {
                             "question" to question.json(),
                             "recommendation" to recommendation?.json(),
                         )
+                    is ToLead -> listOf("lead" to command.json)
                     is CloseIssue ->
                         listOf("issueId" to issueId.json(), "outcome" to outcome.wire.json(), "note" to note.json())
                     FreshConversation,

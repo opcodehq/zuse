@@ -65,6 +65,8 @@ extension InternAction {
       .createIssue, .editIssue, .commentIssue, .askUser, .closeIssue:
       return true
     case .setStatus(let status): return status == .active
+    case .lead(.setMode(let mode)): return mode != .off
+    case .lead(.send): return true
     default: return false
     }
   }

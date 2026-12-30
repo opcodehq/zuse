@@ -79,6 +79,20 @@
 
     /// Entries as `WatchDocMessages` sends them. `running` adds a turn still in progress.
     /// `streamed` grows the running reply's text, to simulate a turn streaming in.
+    /// What the Lead says first.
+    static func leadEntries(now: Date = Date()) -> [JSONValue] {
+      let start = Int(now.timeIntervalSince1970 * 1000) - 120_000
+      return [
+        entry(
+          "lead-hello", "assistant", at: start, duration: 9_000,
+          [
+            text(
+              "l0",
+              "Hi, I'm Lead. When one of your chats stops, I write the reply you would.\n\nFrom your recent replies:\n\n- You want it pushed once the checks pass\n- You merge yourself\n- You choose looks from pictures\n\nWhat did I get wrong?"
+            )
+          ])
+      ]
+    }
     static func entries(now: Date = Date(), running: Bool, streamed: String? = nil) -> [JSONValue] {
       let start = Int(now.timeIntervalSince1970 * 1000) - 3_600_000
       var entries: [JSONValue] = [
@@ -415,13 +429,73 @@
     static func image(for path: String) -> NativeImage? {
       guard path.hasPrefix("/preview/") else { return nil }
       let renderer = ImageRenderer(
-        content: SampleScreenshot(width: path.contains("wide") ? 640 : 200))
+        content: Group {
+          if path.contains("pricing") {
+            SamplePricing(version: path)
+          } else {
+            SampleScreenshot(width: path.contains("wide") ? 640 : 200)
+          }
+        })
       renderer.scale = 2
       #if os(macOS)
         return renderer.nsImage
       #else
         return renderer.uiImage
       #endif
+    }
+  }
+
+  /// One of three pricing pages, for the Lead's card that asks which to finish.
+  private struct SamplePricing: View {
+    let version: String
+    var body: some View {
+      let bold = version.contains("bold")
+      let split = version.contains("split")
+      let ink: Color = bold || split ? .white : Color(white: 0.09)
+      Group {
+        if bold {
+          VStack(spacing: 14) {
+            Text("One plan. Everything in it.").font(.system(size: 18))
+            Text("$24").font(.system(size: 110, weight: .heavy))
+              .foregroundStyle(Color(red: 1, green: 0.5, blue: 0.45))
+            Text("a month, for every shop you run").font(.system(size: 16))
+          }
+        } else if split {
+          HStack(spacing: 40) {
+            Text("Sell more,\nworry less").font(.system(size: 44, weight: .bold))
+            VStack(alignment: .leading, spacing: 10) {
+              Text("Growth").font(.system(size: 18, weight: .semibold))
+              Text("$24").font(.system(size: 50, weight: .bold))
+              Text("3 shops · Chat help").font(.system(size: 15))
+            }
+            .padding(26).background(.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 18))
+          }
+        } else {
+          VStack(alignment: .leading, spacing: 22) {
+            Text("Simple pricing").font(.system(size: 30, weight: .bold))
+            HStack(spacing: 14) {
+              ForEach(["$0", "$24", "$60"], id: \.self) { price in
+                VStack(alignment: .leading, spacing: 12) {
+                  Text(price).font(.system(size: 34, weight: .bold))
+                  RoundedRectangle(cornerRadius: 3).fill(ink.opacity(0.15))
+                    .frame(width: 90, height: 8)
+                  RoundedRectangle(cornerRadius: 3).fill(ink.opacity(0.15))
+                    .frame(width: 70, height: 8)
+                }
+                .frame(width: 150, height: 150)
+                .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(ink.opacity(0.12)) }
+              }
+            }
+          }
+        }
+      }
+      .foregroundStyle(ink)
+      .frame(width: 640, height: 400)
+      .background(
+        bold
+          ? Color(red: 0.05, green: 0.05, blue: 0.09)
+          : split
+            ? Color(red: 0.03, green: 0.2, blue: 0.16) : Color(red: 0.98, green: 0.97, blue: 0.95))
     }
   }
 

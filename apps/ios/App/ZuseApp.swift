@@ -438,6 +438,7 @@ struct WorkspaceView: View {
         case "usage": morePath.append(MoreRoute.usage)
         case "tailscale": morePath.append(MoreRoute.tailscale)
         case "appearance": morePath.append(MoreRoute.appearance)
+        case "experimental": morePath.append(MoreRoute.experimental)
         case "account": morePath.append(MoreRoute.account)
         case "workspace": morePath.append(MoreRoute.workspace)
         case "privacy": morePath.append(MoreRoute.privacy)
@@ -975,7 +976,8 @@ struct WorkspaceView: View {
       columnVisibility: $chatsVisibility, preferredCompactColumn: $chatsColumn
     ) {
       ChatsListView(
-        workspace: workspace, selection: $selection, connect: { connectionMethod = .add },
+        workspace: workspace, selection: $selection, openChat: openChat,
+        connect: { connectionMethod = .add },
         newChat: { prompt in openNewChat(cloud: false, prompt: prompt) },
         newCloudChat: { openNewChat(cloud: true) }, addProject: { showProject = true },
         openComputers: { showComputers = true },
@@ -1029,6 +1031,7 @@ struct WorkspaceView: View {
         case .appearance: AppearanceSettingsView()
         case .archived: ArchivedChatsView(workspace: workspace, open: openChat)
         case .privacy: PrivacySettingsView()
+        case .experimental: ExperimentalSettingsView(workspace: workspace, open: openChat)
         #if os(iOS)
           case .progress:
             LiveProgressSettingsView(
@@ -1240,7 +1243,21 @@ struct WorkspaceView: View {
   @ToolbarContentBuilder private func chatToolbar(
     _ session: SessionRow, front: SessionRow, deck: ChatPaneDeck
   ) -> some ToolbarContent {
-    if let intern = coordinatedBy(session) {
+    if let intern = coordinatedBy(session), intern.lead != nil {
+      ToolbarItem(placement: .principal) {
+        VStack(spacing: 3) {
+          LeadTitle(workspace: workspace, lead: intern)
+          if !deck.panes.isEmpty {
+            ChatPageDots(
+              count: deck.panes.count + 1, index: deck.focusIndex,
+              position: { panes.swipePosition(session.id) }
+            ) {
+              togglePaneOverview(session)
+            }
+          }
+        }
+      }
+    } else if let intern = coordinatedBy(session) {
       // An Intern's conversation: its face and name lead to the overview.
       ToolbarItem(placement: .principal) {
         VStack(spacing: 3) {
@@ -1332,8 +1349,29 @@ struct WorkspaceView: View {
       ? workspace.shownMessages : kept
     let settle: ((String, Bool) -> Void)? =
       live ? { id, retry in Task { await workspace.settle(id, retry: retry) } } : nil
+    let lead = coordinatedBy(session).flatMap { $0.lead == nil ? nil : $0 }
+    // It asks with cards, so its chat has only begun once one of the two said something.
+    let talked =
+      lead == nil || !workspace.sendingMessages.isEmpty || Lead.talked(messages)
+    let openFile: OpenChatFile = { target, name in
+      composerFocused = false
+      paneContext(chat).open(.filePreview, target: target.identity, title: name)
+    }
     return ChatColumn {
-      Isolated { if live { composer } else { restingComposer(session) } }
+      Isolated {
+        if live, lead != nil {
+          LeadDock(
+            workspace: workspace, files: ChatFiles(sessionID: session.id, rpc: workspace.rpc),
+            talked: talked, openFile: openFile, openChat: openChat
+          ) {
+            composer
+          }
+        } else if live {
+          composer
+        } else {
+          restingComposer(session)
+        }
+      }
     } conversation: { composerHeight in
       if live, workspace.transcript.olderSequence != nil {
         Button(workspace.paging ? "Loading…" : "Load earlier messages") {
@@ -1350,7 +1388,7 @@ struct WorkspaceView: View {
         }
       #endif
       TranscriptView(
-        messages: messages, sending: live ? workspace.sendingMessages : [],
+        messages: talked ? messages : [], sending: live ? workspace.sendingMessages : [],
         sessionID: session.id, rpc: workspace.rpc,
         running: live && workspace.transcript.activeTurnID != nil,
         starting: live ? workspace.startingInChat : nil,
@@ -1362,10 +1400,7 @@ struct WorkspaceView: View {
         respond: { message, text in try await workspace.respondToUI(message, text: text) },
         openChanges: workspace.rpc != nil && workspace.connectionState == "Connected"
           && !workspace.interns.keepsChat(chat.id) ? { showDiff = true } : nil,
-        openFile: { target, name in
-          composerFocused = false
-          paneContext(chat).open(.filePreview, target: target.identity, title: name)
-        }
+        openFile: openFile
       )
       #if os(iOS)
         .environment(\.conversationAvatar, conversationOwner(chat)?.avatar)
@@ -1379,7 +1414,12 @@ struct WorkspaceView: View {
       // With no rows yet the list has no width of its own.
       .frame(maxWidth: .infinity, maxHeight: .infinity)
       .overlay {
-        if live && messages.isEmpty && workspace.sendingMessages.isEmpty
+        if live, let lead, !talked,
+          !opening || !workspace.lead.leadCases.isEmpty || workspace.lead.preview
+        {
+          LeadGreeting(store: workspace.lead, lead: lead)
+            .padding(.bottom, composerHeight).allowsHitTesting(false)
+        } else if live && messages.isEmpty && workspace.sendingMessages.isEmpty
           && workspace.transcript.activeTurnID == nil
         {
           ChatEmptyState(
@@ -1517,7 +1557,7 @@ struct WorkspaceView: View {
   }
   /// Worker threads and earlier conversations share the Intern's chat presentation.
   private func conversationOwner(_ session: SessionRow) -> Intern? {
-    workspace.interns.interns.first { intern in
+    (workspace.lead.everyone + workspace.interns.interns).first { intern in
       let ids = intern.memberChatIDs
       return ids.contains(session.id) || session.threadId.map(ids.contains) == true
     }
@@ -1525,7 +1565,9 @@ struct WorkspaceView: View {
 
   /// The Intern whose coordinator conversation this is, if any.
   private func coordinatedBy(_ session: SessionRow) -> Intern? {
-    workspace.interns.interns.first { $0.coordinatorChatId == session.id }
+    (workspace.lead.everyone + workspace.interns.interns).first {
+      $0.coordinatorChatId == session.id
+    }
   }
   /// The composer rests on one line and opens while you write.
   private var composerExpanded: Bool {

@@ -150,7 +150,17 @@ fun SettingsSheet(
                     }
                     if (current == "home") SettingsHome(workspace, openUri, onCloud, onComputers, onClose) { page = it }
                     else
-                        SettingsPage(workspace, openUri, current, onCloud, onComputers) { from ->
+                        SettingsPage(
+                            workspace,
+                            openUri,
+                            current,
+                            onCloud,
+                            onComputers,
+                            onOpenLead = {
+                                onClose()
+                                workspace.interns.openConversation(it)
+                            },
+                        ) { from ->
                             deleteFrom = from
                             page = "delete-account"
                         }
@@ -172,6 +182,7 @@ internal fun settingsTitle(page: String): String =
         "progress" -> "Live progress"
         "widgets" -> "Widgets"
         "delete-account" -> "Delete account"
+        "experimental" -> "Experimental"
         else -> "Help"
     }
 
@@ -183,6 +194,7 @@ internal fun SettingsPage(
     page: String,
     onCloud: () -> Unit,
     onComputers: () -> Unit,
+    onOpenLead: (Intern) -> Unit,
     deleteAccount: (from: String) -> Unit,
 ) {
     when (page) {
@@ -194,6 +206,7 @@ internal fun SettingsPage(
         "progress" -> ProgressPage(workspace.progress, workspace.signedIn)
         "widgets" -> WidgetsPage(workspace.homeWidgets)
         "delete-account" -> DeleteAccountPage(workspace)
+        "experimental" -> ExperimentalPage(workspace, onOpenLead)
         else -> HelpPage(openUri, onComputers)
     }
 }
@@ -376,6 +389,7 @@ internal fun SettingsHome(
 
     SectionHeader("About")
     Group {
+        NavRow(ZuseIcons.MagicStick3, "Experimental", "Features still in development") { go("experimental") }
         NavRow(ZuseIcons.AutomationSecurity, "Privacy", "Sharing with AI services") { go("privacy") }
         NavRow(ZuseIcons.StatusQuestion, "Help", "Connecting computers, Tailscale and SSH") { go("help") }
         NavRow(ZuseIcons.AutomationMail, "Contact support", chevron = false) {

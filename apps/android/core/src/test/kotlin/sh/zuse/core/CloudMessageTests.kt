@@ -478,6 +478,18 @@ class CloudMessageTests {
     }
 
     @Test
+    fun `what the lead was told draws nothing, unlike what its owner wrote or it sent to a chat`() {
+        fun row(vararg source: Pair<String, JsonElement>) =
+            Message("m:t0", "s", "user", obj("_tag" to "text".json(), "text" to "2 chats stopped".json(), *source))
+        fun from(id: String, typed: Boolean) =
+            "_source" to obj("_tag" to "zapper".json(), "text" to "2 chats stopped".json(), "typed" to typed.json(), "sender" to obj("zapperId" to id.json()))
+        assertTrue(TranscriptTimeline.isHiddenUserMessage(row(from("lead", typed = false))))
+        assertFalse(TranscriptTimeline.isHiddenUserMessage(row(from("lead", typed = true))))
+        assertFalse(TranscriptTimeline.isHiddenUserMessage(row(from("release", typed = false))))
+        assertFalse(TranscriptTimeline.isHiddenUserMessage(row()))
+    }
+
+    @Test
     fun `a message says its files wherever it is`() {
         val files = listOf(obj("path" to "/u/trace.log".json(), "name" to "1a2b3c4d-trace.log".json()))
         for (state in listOf("accepted", "started", "interrupted")) {

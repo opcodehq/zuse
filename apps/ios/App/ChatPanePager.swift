@@ -53,6 +53,8 @@ private struct PageOutline: Shape {
 struct ChatPanePager<Page: View>: View {
   let store: ChatPaneStore
   let chatID: String
+  /// Whether the picker of further panes comes last.
+  let adds: Bool
   /// The label under a card in the overview.
   let label: (ChatPanePage) -> (title: String, symbol: String)?
   @ViewBuilder let page: (ChatPanePage) -> Page
@@ -72,6 +74,7 @@ struct ChatPanePager<Page: View>: View {
 
   var body: some View {
     let deck = store.deck(chatID)
+    let pages = deck.pages.filter { adds || $0 != .selection }
     let overview = store.isOverview(chatID)
     GeometryReader { proxy in
       let size = proxy.size
@@ -81,7 +84,7 @@ struct ChatPanePager<Page: View>: View {
       let bleed = Self.bleed(proxy.safeAreaInsets)
       ScrollView(.horizontal) {
         HStack(spacing: 18 * progress) {
-          ForEach(deck.pages) { page in
+          ForEach(pages) { page in
             card(
               page, size: size, bleed: bleed, scale: scale, progress: progress, overview: overview
             )
@@ -95,6 +98,7 @@ struct ChatPanePager<Page: View>: View {
       .scrollTargetBehavior(.viewAligned(limitBehavior: overview ? .never : .always))
       .contentMargins(.horizontal, (size.width - size.width * scale) / 2, for: .scrollContent)
       .scrollIndicators(.hidden)
+      .scrollDisabled(pages.count < 2)
       .scrollClipDisabled()
       .background {
         // Pages run under the home indicator; the overview sits on a slightly lifted surface.

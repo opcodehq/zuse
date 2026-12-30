@@ -333,10 +333,13 @@ public struct Intern: Codable, Sendable, Hashable, Identifiable {
   public var workers: [InternWorker]
   public var decisions: [InternDecision]
   public var issues: [InternIssue]
+  /// Set on the one Intern that answers the owner's own chats.
+  public var lead: Lead?
   public init(
     id: String, revision: Int, activityRevision: Int = 0, config: InternConfig,
     status: InternStatus, coordinatorChatId: String, previousCoordinatorChats: [String] = [],
-    workers: [InternWorker] = [], decisions: [InternDecision] = [], issues: [InternIssue] = []
+    workers: [InternWorker] = [], decisions: [InternDecision] = [], issues: [InternIssue] = [],
+    lead: Lead? = nil
   ) {
     self.id = id
     self.revision = revision
@@ -348,10 +351,11 @@ public struct Intern: Codable, Sendable, Hashable, Identifiable {
     self.workers = workers
     self.decisions = decisions
     self.issues = issues
+    self.lead = lead
   }
   private enum Keys: String, CodingKey {
     case id, revision, activityRevision, config, status, coordinatorChatId
-    case previousCoordinatorChats, workers, decisions, issues
+    case previousCoordinatorChats, workers, decisions, issues, lead
   }
   public init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: Keys.self)
@@ -365,6 +369,7 @@ public struct Intern: Codable, Sendable, Hashable, Identifiable {
     workers = try c.decode([InternWorker].self, forKey: .workers)
     decisions = try c.decode([InternDecision].self, forKey: .decisions)
     issues = try c.decodeIfPresent([InternIssue].self, forKey: .issues) ?? []
+    lead = try c.decodeIfPresent(Lead.self, forKey: .lead)
   }
 
   /// Decodes a `WatchInterns` snapshot. An Intern this client cannot read is skipped instead
@@ -456,6 +461,7 @@ public enum InternAction: Sendable, Hashable {
   case askUser(issueId: String, question: String, recommendation: String?)
   case closeIssue(issueId: String, outcome: InternIssueOutcome, note: String)
   case freshConversation
+  case lead(LeadCommand)
   case delete
 
   /// The wire `type`.
@@ -483,6 +489,7 @@ public enum InternAction: Sendable, Hashable {
     case .askUser: return "askUser"
     case .closeIssue: return "closeIssue"
     case .freshConversation: return "freshConversation"
+    case .lead: return "lead"
     case .delete: return "delete"
     }
   }
@@ -531,6 +538,7 @@ public enum InternAction: Sendable, Hashable {
       fields = [
         "issueId": .string(issueId), "outcome": .string(outcome.rawValue), "note": .string(note),
       ]
+    case .lead(let command): fields["lead"] = command.json
     case .freshConversation, .delete: break
     }
     fields["type"] = .string(type)

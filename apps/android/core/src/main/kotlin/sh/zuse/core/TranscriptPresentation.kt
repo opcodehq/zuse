@@ -258,10 +258,11 @@ object TranscriptTimeline {
         )
     }
 
-    /** A message that draws nothing: an image note, empty words with no files, or what asked an Intern to speak first. */
+    /** A message that draws nothing: an image note, empty words with no files, what asked an Intern to speak first, or what the lead was told. */
     fun isHiddenUserMessage(message: Message): Boolean {
         if (!startsTurn(message) || message.kind == "image") return false
         if (SentMessage.isIntroduction(message.content.text("_entryId") ?: message.id)) return true
+        if (Lead.isNotice(message.content.field("_source"))) return true
         val user = userText(message)
         return user.attachments.isEmpty() && user.badges.isEmpty() && user.report == null && (user.text.isBlank() || isImageNote(user.text))
     }
