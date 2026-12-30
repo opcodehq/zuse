@@ -445,6 +445,62 @@ async fn storage_lock_and_existing_database_prevent_capture_or_replacement() {
     );
     drop(db);
 }
+/// Prod 2026-12-30: one link that left its folder, such as a Python
+/// environment's interpreter, made every backup of the computer fail.
+#[tokio::test]
+async fn links_that_leave_their_folder_are_kept_and_never_followed() {
+    use std::os::unix::fs::symlink;
+    let temp = tempfile::tempdir().unwrap();
+    let source = layout(&temp.path().join("source"));
+    let _db = seed(&source);
+    let outside = temp.path().join("outside");
+    put(&outside.join("secret"), b"never in a backup");
+    let bin = source.repositories.join("project/.venv/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let links = [
+        ("python", PathBuf::from("/usr/bin/python3")),
+        ("up", PathBuf::from("../../../../../outside")),
+        ("missing", PathBuf::from("/nowhere/at/all")),
+        ("folder", outside.clone()),
+    ];
+    for (name, target) in &links {
+        symlink(target, bin.join(name)).unwrap();
+    }
+    symlink(&outside, source.data.join("uploads/elsewhere")).unwrap();
+    let objects = Memory::default();
+    let backup = Recovery::acquire(binding(), source, key()).unwrap();
+    backup.backup(&objects).await.unwrap();
+
+    let checker = layout(&temp.path().join("server"));
+    let server = Recovery::acquire(binding(), checker.clone(), key()).unwrap();
+    server.verify(&objects).await.unwrap();
+    let checked = checker.work.join("remote-verification/data/uploads");
+    assert!(checked.join("attachment.bin").is_file());
+    assert!(
+        std::fs::symlink_metadata(checked.join("elsewhere")).is_err(),
+        "our server never holds a link out of a backup"
+    );
+    let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(
+        File::open(checker.work.join("remote-verification.tar.gz")).unwrap(),
+    ));
+    assert!(archive.entries().unwrap().all(|entry| {
+        let entry = entry.unwrap();
+        let path = entry.path().unwrap().into_owned();
+        !path.ends_with("secret")
+    }));
+
+    let target = layout(&temp.path().join("replacement"));
+    let restore = Recovery::acquire(binding(), target.clone(), key()).unwrap();
+    restore.restore(&objects).await.unwrap();
+    let bin = target.repositories.join("project/.venv/bin");
+    for (name, to) in &links {
+        assert_eq!(&std::fs::read_link(bin.join(name)).unwrap(), to);
+    }
+    assert_eq!(
+        std::fs::read(outside.join("secret")).unwrap(),
+        b"never in a backup"
+    );
+}
 #[tokio::test]
 async fn interrupted_install_retries_without_rewinding_installed_or_newer_work() {
     let temp = tempfile::tempdir().unwrap();
