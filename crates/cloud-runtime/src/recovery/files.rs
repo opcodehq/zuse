@@ -193,24 +193,6 @@ fn allowed(root: &str, relative: &Path) -> bool {
     }
     true
 }
-fn link_inside(relative: &Path, target: &Path) -> bool {
-    if target.is_absolute() {
-        return false;
-    }
-    let mut depth = relative
-        .parent()
-        .map(|p| p.components().count())
-        .unwrap_or(0);
-    for c in target.components() {
-        match c {
-            Component::Normal(_) => depth += 1,
-            Component::CurDir => {}
-            Component::ParentDir if depth > 0 => depth -= 1,
-            _ => return false,
-        }
-    }
-    true
-}
 #[derive(PartialEq, Eq)]
 struct Fingerprint(u64, u64, u64, i64, i64, u32);
 fn fingerprint(m: &Metadata) -> Fingerprint {
@@ -411,8 +393,9 @@ pub(super) fn capture(layout: &Layout, path: &Path) -> Result<()> {
                 "recovery_source_changed"
             );
         } else if meta.file_type().is_symlink() {
+            // Kept as it is, wherever it points: a Python environment links to
+            // the system's interpreter. Nothing here ever follows it.
             let target = fs::read_link(&path)?;
-            ensure!(link_inside(relative, &target), "recovery_external_symlink");
             header.set_entry_type(EntryType::Symlink);
             header.set_size(0);
             tar.append_link(&mut header, &name, target)?;
@@ -470,7 +453,8 @@ pub(super) fn extract(archive: &Path, stage: &Path) -> Result<()> {
     extract_roots(archive, stage, None)
 }
 /// Validate every member of `archive`, then unpack only the roots in `only`
-/// (all of them when `None`). Verification needs only what it inspects.
+/// (all of them when `None`). Verification needs only what it inspects, and
+/// runs on our server: it leaves links out, so none can lead it anywhere.
 pub(super) fn extract_roots(archive: &Path, stage: &Path, only: Option<&[&str]>) -> Result<()> {
     let unpacked = |path: &Path| {
         only.is_none_or(|roots| {
@@ -507,10 +491,10 @@ pub(super) fn extract_roots(archive: &Path, stage: &Path, only: Option<&[&str]>)
             "recovery_archive_entry_invalid"
         );
         if kind.is_symlink() {
-            let target = entry
-                .link_name()?
-                .ok_or_else(|| anyhow::anyhow!("recovery_archive_link_invalid"))?;
-            ensure!(link_inside(rel, &target), "recovery_archive_link_invalid");
+            ensure!(
+                entry.link_name()?.is_some(),
+                "recovery_archive_link_invalid"
+            );
         }
         if unpacked(&path) {
             needed = needed.saturating_add(entry.header().size()?);
@@ -547,7 +531,8 @@ pub(super) fn extract_roots(archive: &Path, stage: &Path, only: Option<&[&str]>)
     tar.set_preserve_ownerships(false);
     for entry in tar.entries()? {
         let mut entry = entry?;
-        if !unpacked(&entry.path()?) {
+        let link = entry.header().entry_type().is_symlink();
+        if !unpacked(&entry.path()?) || (link && only.is_some()) {
             continue;
         }
         ensure!(entry.unpack_in(stage)?, "recovery_archive_path_invalid");
