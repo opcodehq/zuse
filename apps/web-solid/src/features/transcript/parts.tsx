@@ -8,6 +8,7 @@ import { PluginConnectCard } from "./PluginConnectCard";
 import type { MessagePart } from "@/core/protocol";
 import { state } from "@/core/store";
 import { view } from "@/core/view";
+import { classifyError, type ErrorKind, providerErrorMessage } from "@/features/composer/failureClass";
 import { pendingInput } from "./Input";
 import { LiveMascot } from "@/features/interns/LiveMascot";
 import { coordinatorOf, selectedIntern } from "@/features/interns/state";
@@ -24,27 +25,28 @@ import { blobState, fetchBlob, imageState, loadImage } from "./resources";
 
 type Part<K extends MessagePart["kind"]> = Extract<MessagePart, { kind: K }>;
 
-/** Desktop `error_chip`: a tinted card whose message wraps, since failures carry exit codes and stderr. */
+const ERROR_ICON: Record<ErrorKind, string> = { usage: "dashboard-speed", signIn: "logout-2", reconnecting: "refresh", generic: "alert-circle" };
+
+/** Desktop `error_chip`: a quiet line, since recovery lives in the composer's tray. The message wraps: failures carry exit codes and stderr. */
 export function ErrorChip(props: { part: Part<"error"> }) {
   const [copied, setCopied] = createSignal(false);
   let reset: ReturnType<typeof setTimeout> | undefined;
   onCleanup(() => clearTimeout(reset));
+  const message = () => providerErrorMessage(props.part.message);
+  const kind = () => classifyError(message());
   const copy = async () => {
-    if (!(await copyText(props.part.message))) return;
+    if (!(await copyText(message()))) return;
     setCopied(true);
     clearTimeout(reset);
     reset = setTimeout(() => setCopied(false), 1500);
   };
   return (
-    <div class="t-error" role="alert">
-      <div class="t-error-head">
-        <span class="t-error-tile"><Icon name="danger-triangle" size={12} /></span>
-        <span class="t-error-label">Error</span>
-        <button type="button" class="t-error-copy" aria-label={copied() ? "Copied" : "Copy message"} title="Copy message" onClick={copy}>
-          <Icon name={copied() ? "check" : "copy"} size={12} />
-        </button>
-      </div>
-      <div class="t-error-message">{props.part.message}</div>
+    <div class="t-error" role="alert" data-kind={kind()}>
+      <span class="t-error-icon"><Icon name={ERROR_ICON[kind()]} size={14} /></span>
+      <div class="t-error-message">{message()}</div>
+      <button type="button" class="t-error-copy" aria-label={copied() ? "Copied" : "Copy message"} title="Copy message" onClick={copy}>
+        <Icon name={copied() ? "check" : "copy"} size={12} />
+      </button>
     </div>
   );
 }
