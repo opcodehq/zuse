@@ -249,18 +249,25 @@ impl Slack {
     }
     /// What people said to each other in this thread since the Intern last
     /// took a request in it: the replies that mention someone and not Zuse,
-    /// which never reached it. One line each, with readable names. Best
-    /// effort and bounded; empty when Slack can't be read.
-    async fn between_people(&self, e: &Event, token: &str, bot: &str) -> String {
+    /// which never reached it. One line each, with readable names. With them,
+    /// the files people attached in that time, from the thread's first
+    /// message on. Best effort and bounded; empty when Slack can't be read.
+    async fn between_people(
+        &self,
+        e: &Event,
+        token: &str,
+        bot: &str,
+    ) -> (String, Vec<super::attachments::Incoming>) {
+        let mut files = vec![];
         if e.thread == e.ts {
-            return String::new();
+            return (String::new(), files);
         }
         let since: Option<String> = sqlx::query_scalar("SELECT max(message_ts) FROM zuse_rust_slack_jobs WHERE team_id=$1 AND channel_id=$2 AND thread_ts=$3 AND event_id<>$4 AND message_ts<$5")
             .bind(&e.team).bind(&e.channel).bind(&e.thread).bind(&e.id).bind(&e.ts)
             .fetch_one(&self.pool).await.ok().flatten();
-        let query = json!({"channel":e.channel,"ts":e.thread,"oldest":since.as_deref().unwrap_or(&e.thread),"latest":e.ts,"inclusive":false,"limit":BETWEEN_LIMIT});
+        let query = json!({"channel":e.channel,"ts":e.thread,"oldest":since.as_deref().unwrap_or(&e.thread),"latest":e.ts,"inclusive":since.is_none(),"limit":BETWEEN_LIMIT});
         let Ok(page) = self.api(token, "conversations.replies", query).await else {
-            return String::new();
+            return (String::new(), files);
         };
         let mut lines: Vec<String> = vec![];
         for message in page["messages"].as_array().into_iter().flatten() {
@@ -271,18 +278,26 @@ impl Slack {
             if user == bot
                 || message["bot_id"].as_str().is_some_and(|id| !id.is_empty())
                 || message["ts"] == e.ts
-                || !super::mentions::addressed_to_others(text, bot)
             {
                 continue;
             }
+            let attached = super::attachments::attached(message);
+            let names = super::attachments::named(&attached);
+            files.extend(attached);
+            if message["ts"] == e.thread || !super::mentions::addressed_to_others(text, bot) {
+                continue;
+            }
             lines.push(
-                self.readable(token, &e.team, &format!("<@{user}>: {text}"))
+                self.readable(token, &e.team, &format!("<@{user}>: {text}{names}"))
                     .await,
             );
         }
         // The most recent ones whole, within a budget; what is left out or
         // cut is said in the text, never dropped silently.
-        super::context::quoted_lines(lines, BETWEEN_BYTES, BETWEEN_LIMIT).join("\n")
+        (
+            super::context::quoted_lines(lines, BETWEEN_BYTES, BETWEEN_LIMIT).join("\n"),
+            files,
+        )
     }
     async fn channel_routes(&self, e: &Event) -> Result<Vec<Route>, ApiError> {
         let rows = sqlx::query("SELECT z.workspace_id,z.zapper_id,z.route_number FROM zuse_rust_slack_zappers z JOIN zuse_rust_slack_installs i USING(team_id) WHERE z.team_id=$1 AND z.channel_id=$2 AND z.account_id=i.scope_owner ORDER BY z.route_number")
@@ -508,14 +523,17 @@ impl Slack {
             e.result = Some("Status delivery timed out. Open Zuse to follow the task.".into());
             return self.save(e, "finish", 0).await;
         }
-        if e.too_large || e.unsupported_files {
-            e.result = Some("Send a shorter text request without attachments.".into());
+        if e.too_large {
+            e.result = Some("This request is too long. Shorten it, or continue in Zuse.".into());
             return self.save(e, "finish", 0).await;
         }
         if phase == "queued" {
             if e.text.trim().is_empty() {
-                e.result = Some("Mention Zuse with a request.".into());
-                return self.save(e, "finish", 0).await;
+                if e.files.is_empty() {
+                    e.result = Some("Mention Zuse with a request.".into());
+                    return self.save(e, "finish", 0).await;
+                }
+                e.text = super::worker::FILES_ONLY.into();
             }
             // While the coordinator waits on a question, a reply in a thread
             // it is working in answers it instead of queueing behind it.
@@ -544,7 +562,7 @@ impl Slack {
                     &intern.coordinator_chat_id,
                     &command,
                     pending,
-                    &e.text,
+                    &super::worker::answer_text(e),
                 )
                 .await?;
                 return self.answered(e, token).await;
@@ -561,7 +579,8 @@ impl Slack {
                         .map(str::to_owned)
                 })
                 .unwrap_or_else(|| e.user.clone());
-            let between = self.between_people(e, token, bot).await;
+            let (between, files) = self.between_people(e, token, bot).await;
+            super::attachments::add(&mut e.files, files);
             let channel_name: Option<String> = sqlx::query_scalar("SELECT channel_name FROM zuse_rust_slack_zappers WHERE team_id=$1 AND channel_id=$2 AND workspace_id=$3 AND zapper_id=$4")
                 .bind(&e.team).bind(&e.channel).bind(&workspace).bind(&intern_id).fetch_optional(&self.pool).await?;
             e.text = zuse_protocol::slack::InternRequest {
@@ -599,6 +618,13 @@ impl Slack {
             .unwrap_or_else(|| format!("{command}-message"));
         let runtime = self.app.runtime.as_ref().ok_or_else(unavailable)?;
         if phase == "enqueue" {
+            let step = super::attachments::Step::Store {
+                access,
+                workspace: &workspace,
+            };
+            if let Some(delay) = self.files_step(e, token, step).await {
+                return self.save(e, "enqueue", delay).await;
+            }
             runtime
                 .accept_message(
                     &workspace,
@@ -607,7 +633,12 @@ impl Slack {
                         session: e.session.clone().ok_or_else(unavailable)?,
                         command: command.clone(),
                         id: message,
-                        input: wire::Input::text(e.text.clone()),
+                        input: wire::Input {
+                            attachments: super::attachments::assets(e),
+                            ..wire::Input::text(
+                                e.text.clone() + &super::attachments::left_behind(&e.files),
+                            )
+                        },
                         origin: Origin::Chat,
                     },
                     now(),

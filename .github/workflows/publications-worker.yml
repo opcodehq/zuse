@@ -1,9 +1,12 @@
+# Our Cloudflare Workers beside the API: published apps, and the copier of files
+# people attach in Slack.
 name: Publications Worker
 
 on:
   pull_request:
     paths:
       - infra/cloud/publications/**
+      - infra/cloud/attachments/**
       - infra/cloud/tests/publications-smoke.py
       - apps/web-solid/package.json
       - apps/web-solid/bun.lock
@@ -12,6 +15,7 @@ on:
     branches: [main]
     paths:
       - infra/cloud/publications/**
+      - infra/cloud/attachments/**
       - infra/cloud/tests/publications-smoke.py
       - apps/web-solid/package.json
       - apps/web-solid/bun.lock
@@ -22,6 +26,11 @@ on:
         description: Deploy the Worker with this environment's Cloudflare credentials and settings
         type: environment
         required: true
+      worker:
+        description: Which Worker to deploy
+        type: choice
+        options: [publications, attachments]
+        default: publications
 
 permissions:
   contents: read
@@ -41,15 +50,16 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.4
-      - run: node --test ../../infra/cloud/publications/worker.test.mjs
+      - run: node --test ../../infra/cloud/publications/worker.test.mjs ../../infra/cloud/attachments/worker.test.mjs
       - run: python3 ../../infra/cloud/tests/publications-smoke.py
       - run: bun install --frozen-lockfile
       - run: bunx wrangler deploy --dry-run --config ../../infra/cloud/publications/wrangler.jsonc --outdir "$RUNNER_TEMP/worker"
+      - run: bunx wrangler deploy --dry-run --config ../../infra/cloud/attachments/wrangler.jsonc --outdir "$RUNNER_TEMP/attachments"
 
   # Credentials reach only this job, which runs only when dispatched.
   deploy:
     needs: build
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && inputs.worker == 'publications'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     environment: ${{ inputs.environment }}
@@ -88,3 +98,36 @@ jobs:
           umask 077
           jq -n '{CONTROL_TOKEN: env.CONTROL_TOKEN}' > "$RUNNER_TEMP/secrets.json"
           bunx wrangler deploy --config "$CONFIG" --env "$DEPLOY_ENV" --var "CONTROL_ORIGIN:$CONTROL_ORIGIN" --var "ACCESS_TEAM_DOMAIN:$ACCESS_TEAM_DOMAIN" --secrets-file "$RUNNER_TEMP/secrets.json"
+
+  # The API finds this Worker at its workers.dev address (ZUSE_ATTACHMENTS_URL),
+  # which the deploy prints. CONTROL_TOKEN is the API's CLOUD_PUBLICATION_EDGE_TOKEN.
+  deploy-attachments:
+    needs: build
+    if: github.event_name == 'workflow_dispatch' && inputs.worker == 'attachments'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: ${{ inputs.environment }}
+    concurrency:
+      group: attachments-worker-deploy-${{ inputs.environment }}
+      cancel-in-progress: false
+    defaults:
+      run:
+        working-directory: apps/web-solid
+    env:
+      DEPLOY_ENV: ${{ inputs.environment }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - run: bun install --frozen-lockfile
+      - name: Deploy
+        env:
+          CONTROL_TOKEN: ${{ secrets.CLOUD_PUBLICATION_EDGE_TOKEN }}
+        run: |
+          : "${CONTROL_TOKEN:?}"
+          umask 077
+          jq -n '{CONTROL_TOKEN: env.CONTROL_TOKEN}' > "$RUNNER_TEMP/secrets.json"
+          bunx wrangler deploy --config ../../infra/cloud/attachments/wrangler.jsonc --env "$DEPLOY_ENV" --secrets-file "$RUNNER_TEMP/secrets.json"

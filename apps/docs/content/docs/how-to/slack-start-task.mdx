@@ -9,7 +9,7 @@ platforms: [desktop]
 providers: []
 prerequisites: [/how-to/cloud-start-chat]
 related: [/how-to/choose-cloud-provider, /how-to/cloud-share-chat]
-lastVerified: "2026-11-27"
+lastVerified: "2026-12-30"
 ---
 
 ## Goal
@@ -18,7 +18,7 @@ Hand a coding task to Zuse from a Slack channel or direct message and get the re
 
 ## Applicability
 
-Slack starts **cloud chats** in your personal or team workspace. An owner or admin installs Slack for a team; members then connect their own Slack user. Each Slack workspace connects to one Zuse workspace. There are no slash commands: you mention Zuse or send it a direct message.
+Slack starts **cloud chats** in your personal or team workspace. An owner or admin connects Slack for a team; everyone in that Slack workspace can then ask Zuse. Each Slack workspace connects to one Zuse workspace. There are no slash commands: you mention Zuse or send it a direct message.
 
 ## Prerequisites
 
@@ -33,9 +33,13 @@ Slack starts **cloud chats** in your personal or team workspace. An owner or adm
 4. Choose **Connect Slack**. Pick your Slack workspace in the browser, then return to Zuse, refresh, and confirm the Slack user and workspace shown. Choose **Decline** if they are not yours.
 5. In Slack, mention **@Zuse** with the task in a channel, or send it a direct message.
 6. Follow progress in the thread. Zuse replies there when the agent finishes.
-7. To continue, reply in the same thread and mention **@Zuse** again. Replies without a mention are ignored.
+7. To continue, reply in the same thread. If someone else started it, mention **@Zuse** in your reply.
 
-Each Slack member connects their own Zuse account; only that member can use it, and existing threads keep the account that started them. Choosing a model in Slack settings does not sign in its agent. Questions and approvals that need a person still have to be answered in Zuse.
+In a team, requests from people who have not connected a Zuse account run on the account of whoever connected Slack, with that person's repository, agent and model, and use the team's plan. Connect your own Slack user to use your own settings. Existing threads keep the account that started them. Guests and people from other companies in shared channels cannot start tasks. If Slack is connected to your **Personal** workspace, only you can use it.
+
+You can attach files. Zuse brings along the files in your message and, when you mention it in an existing thread, the files already there: up to 20 files of 20 MB each. If a file is too large, the agent is told its name and carries on without it.
+
+Choosing a model in Slack settings does not sign in its agent. Questions and approvals that need a person still have to be answered in Zuse.
 
 ## Choose a cloud Intern in a shared channel
 
@@ -58,5 +62,5 @@ You can also mirror a chat into Slack. Right-click the chat in the sidebar, open
 - **Organization cloud runtimes are not available on this deployment yet:** choose **Personal** or your team.
 - **Your workspace changed. Refresh Slack settings.** or **Connection interrupted. Refresh Slack settings.:** choose **Refresh** and connect again.
 - **Slack sign-in declined. Nothing was connected.:** start again with **Connect Slack**.
-- **A follow-up was ignored:** mention **@Zuse** in the thread.
+- **A follow-up was ignored:** mention **@Zuse** in the thread. Only the person who started it can leave the mention out.
 - **You want to stop:** choose **Disconnect** in Slack settings. Work that is already running is not cancelled.

@@ -53,7 +53,8 @@ test('sealing matches the computers', async () => {
   open.setAAD(Buffer.from('zuse-asset-part-v1\nasset_a\n1\n600000'));
   open.setAuthTag(Buffer.from(sealed.subarray(-16)));
   assert.equal(open.update(Buffer.from(sealed.subarray(0, -16))).toString() + open.final().toString(), 'hello');
-  console.log(`vector ${Buffer.from(sealed).toString('hex')}`);
+  // The server's own test asserts these same bytes (crates/cloud/src/slack/tests/attachments.rs).
+  assert.equal(Buffer.from(sealed).toString('hex'), '10ec950024c4aa49a15f74b681cd8131650c38a617');
 });
 test('without an asset only the digest comes back', async () => {
   const w = world();
