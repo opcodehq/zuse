@@ -248,7 +248,7 @@
 .sb-awake-title { display: flex; align-items: center; gap: 8px; padding: 12px 12px 6px; font-weight: 500; color: var(--text-strong); }
 .sb-awake-title:has(+ .sb-awake-setting) { padding-bottom: 10px; }
 .sb-awake-title > [data-icon] { flex: none; color: var(--text-muted); }
-.sb-awake-title[data-awake="true"] > [data-icon] { color: var(--accent); }
+.sb-awake-title > .hot-coffee { color: var(--accent); }
 .sb-awake-why { margin: 0; padding: 0 12px 12px 36px; color: var(--text-muted); font-size: var(--text-xs); }
 /* Five chats and a half, so a longer list shows that it goes on. The fades cover the padding when the list is at rest. */
 .sb-awake-chats {

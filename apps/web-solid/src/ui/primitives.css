@@ -87,6 +87,8 @@
 }
 .tab[aria-selected="true"] { background: var(--control-selected); box-shadow: var(--control-shadow); color: var(--text-strong); }
 /* Desktop loaders (src/ui/loaders.tsx). Canvases are drawn on whole device pixels, so never smooth them. */
+.hot-coffee { position: relative; display: inline-flex; flex: none; }
+.hot-coffee canvas { position: absolute; left: 0; pointer-events: none; image-rendering: pixelated; }
 .loader { display: inline-flex; flex: none; align-items: center; justify-content: center; vertical-align: middle; color: var(--text-muted); }
 .loader canvas { display: block; image-rendering: pixelated; }
 .loader-glyph { width: 14px; height: 14px; }

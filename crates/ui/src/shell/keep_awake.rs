@@ -36,6 +36,19 @@ fn is_awake(computer: &Computer, cx: &App) -> bool {
     status.is_some_and(|status| status.awake())
 }
 
+/// Steaming while a computer is awake, cold when it can sleep.
+fn render_cup(key: &'static str, awake: bool, size: f32, tint: gpui::Hsla) -> AnyElement {
+    if awake {
+        crate::hot_coffee::hot_coffee(key, size, tint).into_any_element()
+    } else {
+        icon(icons::COFFEE)
+            .size(px(size))
+            .flex_none()
+            .text_color(tint)
+            .into_any_element()
+    }
+}
+
 impl Shell {
     /// The computers the setting covers: every one that is connected.
     pub(super) fn keep_awake_computers(&self, cx: &App) -> Vec<Computer> {
@@ -142,15 +155,16 @@ impl Shell {
                 }
                 cx.notify();
             }))
-            .child(
-                icon(icons::COFFEE)
-                    .size(px(if rail { 18.0 } else { 14.0 }))
-                    .text_color(if open {
-                        theme.text
-                    } else {
-                        motion::hover_blend("keep-awake-mark", theme.text_muted, theme.text)
-                    }),
-            );
+            .child(render_cup(
+                "keep-awake-mark-cup",
+                computers.iter().any(|computer| is_awake(computer, cx)),
+                if rail { 18.0 } else { 14.0 },
+                if open {
+                    theme.text
+                } else {
+                    motion::hover_blend("keep-awake-mark", theme.text_muted, theme.text)
+                },
+            ));
         // The card is the button's neighbour, not its child: a click on a row
         // must not count as a click on the button.
         Some(
@@ -184,7 +198,8 @@ impl Shell {
             .position(|computer| computer.key == menu.shown)
             .unwrap_or_default();
         let shown = computers.get(selected)?;
-        let cup = if is_awake(shown, cx) {
+        let awake = is_awake(shown, cx);
+        let cup = if awake {
             theme.accent
         } else {
             theme.text_muted
@@ -214,12 +229,7 @@ impl Shell {
                         .flex()
                         .items_center()
                         .gap(px(8.0))
-                        .child(
-                            icon(icons::COFFEE)
-                                .size(px(16.0))
-                                .flex_none()
-                                .text_color(cup),
-                        )
+                        .child(render_cup("keep-awake-card-cup", awake, 16.0, cup))
                         .child(
                             div()
                                 .flex_1()

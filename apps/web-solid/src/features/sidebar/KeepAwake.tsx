@@ -4,6 +4,7 @@ import { sessionFor, state } from "@/core/store";
 import { message } from "@/features/settings/data";
 import { t } from "@/features/settings/i18n";
 import { chooseKeepAwake, keepAwake, keepAwakeNow, type KeepAwakeWhen, keptAwakeFor } from "@/features/settings/keepAwake";
+import { HotCoffee } from "@/ui/HotCoffee";
 import { Icon } from "@/ui/Icon";
 import { toast, Toggle } from "@/ui/primitives";
 import { Popover } from "@kobalte/core/popover";
@@ -29,12 +30,12 @@ function Cup() {
     <Show when={awake() || open()}>
       <Popover open={open()} onOpenChange={setOpen} placement="top-end" gutter={6}>
         <Popover.Trigger class="sb-fbtn" aria-label={title()} title={title()}>
-          <Icon name="coffee" size={14} />
+          <Show when={awake()} fallback={<Icon name="coffee" size={14} />}><HotCoffee size={14} /></Show>
         </Popover.Trigger>
         <Popover.Portal>
           <Popover.Content class="menu sb-awake" aria-label={title()}>
-            <div class="sb-awake-title" data-awake={awake() ? "true" : undefined}>
-              <Icon name="coffee" size={16} />
+            <div class="sb-awake-title">
+              <Show when={awake()} fallback={<Icon name="coffee" size={16} />}><HotCoffee size={16} /></Show>
               <span role="status">{title()}</span>
             </div>
             <Show when={chats().length} fallback={<Show when={keepAwakeNow()}>{(why) => <p class="sb-awake-why">{why()}</p>}</Show>}>
