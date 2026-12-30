@@ -21,6 +21,7 @@ struct Seen {
     model: String,
     reasoning: Option<String>,
     tools: Vec<String>,
+    purpose: RequestPurpose,
     messages: zuse_harness::Messages,
 }
 struct ModelFixture {
@@ -98,6 +99,7 @@ impl Models for ModelFixture {
             model: input.model.clone(),
             reasoning: input.reasoning.clone(),
             tools: input.tools.keys().cloned().collect(),
+            purpose: input.purpose,
             messages: input.messages.to_vec(),
         });
         if self.block_root.load(Ordering::Acquire) && !child
