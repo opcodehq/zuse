@@ -488,7 +488,6 @@ fn main() -> anyhow::Result<()> {
                             view.composer.update(cx, |composer, cx| {
                                 composer.pickers().update(cx, |pickers, cx| {
                                     pickers.fixture_close_model_menu(cx);
-                                    pickers.fixture_cloud_credits(cx);
                                 });
                             });
                         })?;
@@ -496,9 +495,10 @@ fn main() -> anyhow::Result<()> {
                         pause(cx).await;
                         window.update(cx, |view, window, cx| {
                             view.composer.update(cx, |composer, cx| {
-                                composer
-                                    .pickers()
-                                    .update(cx, |pickers, cx| pickers.open_model_menu(window, cx));
+                                composer.pickers().update(cx, |pickers, cx| {
+                                    pickers.open_model_menu(window, cx);
+                                    pickers.fixture_cloud_credits(cx);
+                                });
                             });
                         })?;
                         for _ in 0..4 {

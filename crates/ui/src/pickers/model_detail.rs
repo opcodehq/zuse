@@ -337,11 +337,15 @@ impl Pickers {
         account_id: Option<&str>,
         cx: &App,
     ) {
-        if let Some(ix) = self.model_rows(cx).iter().position(|row| {
-            row.harness == harness
-                && row.model.id == model
-                && row.account_id.as_deref() == account_id
-        }) {
+        let rows = self.model_rows(cx);
+        let same = |row: &&ModelRowData| row.harness == harness && row.model.id == model;
+        let exact = |row: &ModelRowData| same(&row) && row.account_id.as_deref() == account_id;
+        // A pick can also name the account of a row that had none.
+        if let Some(ix) = rows
+            .iter()
+            .position(exact)
+            .or_else(|| rows.iter().position(|row| same(&row)))
+        {
             self.active = ix;
         }
     }
