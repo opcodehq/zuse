@@ -158,7 +158,9 @@ summary. Between those moments every request begins with exactly the one before.
 A command's result is its exit code and output, nothing else: every byte of it
 is sent again with every later request. A notice that a command ended is sent
 only if no tool call was waiting for it, since the result says so already, and
-`wait_process` returns only output nobody has read yet.
+`wait_process` returns only output nobody has read yet. In the same way a helper
+agent's report reaches its parent once: as the result of `wait_agent`, or as a
+message if nobody waited.
 
 A paid summary follows only if the conversation is still too long. No model or
 reasoning downgrade is applied. Summaries, retries and child requests count

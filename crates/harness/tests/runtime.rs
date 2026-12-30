@@ -342,6 +342,47 @@ async fn a_child_with_a_cut_off_call_goes_on_and_its_parent_answers() {
     assert_eq!(f.executions.load(Ordering::Relaxed), 0);
 }
 
+/// The answer after `wait_agent` is the last one: no message brings the same
+/// report again, and no later list repeats it.
+#[tokio::test]
+async fn a_child_that_was_waited_for_reports_once() {
+    let spawn = call("spawn", "spawn_agent", json!({"message":"look"}));
+    let mut state = asked_for(vec![spawn.clone()]).await;
+    let root = state.agent_mut("root").unwrap();
+    root.history.push(Message::tool(
+        &spawn,
+        &"{\"id\":\"child\"}".to_owned().into(),
+    ));
+    root.pending_calls.clear();
+    let mut child = root.clone();
+    child.id = "child".into();
+    child.name = "child".into();
+    child.parent_id = Some("root".into());
+    child.parent_item_id = Some("spawn".into());
+    child.depth = 1;
+    child.status = Status::Completed;
+    child.summary = "Found it in main.rs".into();
+    child.history = vec![Message::text(Role::User, "look")];
+    state.agents.push(child);
+    let f = Fixture::new(vec![
+        output("", vec![call("wait", "wait_agent", json!({}))]),
+        output("", vec![call("list", "list_agents", json!({}))]),
+        output("It is in main.rs", vec![]),
+        output("Nothing new", vec![]),
+    ]);
+    *lock(&f.store) = Some(state);
+    let e = engine(f.clone()).await;
+    e.send("go on".into(), vec![]).await.unwrap();
+    assert_eq!(
+        e.snapshot().await.agent("root").unwrap().summary,
+        "It is in main.rs"
+    );
+    let requests = lock(&f.requests);
+    assert_eq!(requests.len(), 3);
+    let last = serde_json::to_string(&requests[2].1).unwrap();
+    assert_eq!(last.matches("Found it in main.rs").count(), 1, "{last}");
+}
+
 #[tokio::test]
 async fn interrupted_acknowledgement_repeats_only_with_the_same_signed_input() {
     let f = Fixture::new(vec![output(
