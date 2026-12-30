@@ -66,6 +66,7 @@ FLOWS = {
     25: "flow_25_message_after_stop",
     26: "flow_26_stop_with_a_message_waiting",
     27: "flow_27_database_traffic",
+    28: "flow_28_stop_cuts_the_credit_request",
 }
 # A flow number followed by this runs it on computers that sleep without their
 # memory: asleep, they are off, and wake from their disk.

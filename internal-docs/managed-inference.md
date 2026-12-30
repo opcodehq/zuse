@@ -223,11 +223,16 @@ the whole reply. Nothing on the path drops a reply for being slow: the gateway
 waits on the runtime socket and the relay waits on its consumer for up to two
 minutes (`CONSUMER_IDLE`), and the computer buffers about 8 MiB of reply frames
 per request. A consumer that disconnects, or takes nothing for `CONSUMER_IDLE`,
-is gone: the gateway cancels upstream at once and the request has no terminal
-usage, so it enters reconciliation and its hold is released. A reply the
-consumer never received is never charged. Stop works the same way. There is no
-authoritative partial usage, so a cancelled request charges nothing rather than
-an estimate.
+is gone: the gateway cancels upstream at once, charges nothing and releases the
+hold. A reply the consumer never received is never charged.
+
+A Stop is different. The computer's one connection stays up, so it names the
+request that lost its reader (`inference.cancel`), and the gateway cuts that
+one. The provider bills us for what was written up to there, and so do we: the
+request settles at once for its input and the thinking, words and calls passed
+on so far. The provider reports usage only at a reply's end, so both are counted
+here, at four bytes a token, which is lower than what the provider counts, and
+never above the reservation. Nothing is charged when nothing was written yet.
 
 Known charges and releases are durable before settlement. A 60-second maintenance
 pass retries outcomes once a request can no longer be streaming (16 minutes)
@@ -248,8 +253,8 @@ accounting records are retained through account deletion.
 
 New hosted-model reservations use release-on-expiry with a one-hour billing
 window. The wallet releases unverified holds independently of gateway maintenance;
-estimates never become automatic charges. The gateway retries settlement only
-for persisted, upstream-reported usage at the request's original configured price.
+a reservation never becomes a charge. The gateway retries settlement only
+for persisted usage (upstream-reported, or a stopped reply's) at the request's original configured price.
 If a request's usage cannot be verified and settled before the window closes,
 Zuse absorbs that inference cost. Late usage cannot debit newly available credits.
 An already committed verified debit may be replayed idempotently after the deadline

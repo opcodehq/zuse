@@ -1,7 +1,7 @@
 //! Explicit Rust RPC over the cloud workspace's opaque multiplexed gateway.
 //! Socket lifetimes own RPC subscriptions, never the engine or accepted agent work.
 use crate::{RpcClient, RpcError, RpcService, reconnect::Channel};
-use futures::{SinkExt, StreamExt};
+use futures::{SinkExt, StreamExt, future::BoxFuture, stream::FuturesUnordered};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, sync::Arc, time::Duration};
 use tokio::sync::mpsc;
@@ -888,6 +888,8 @@ pub async fn serve_guest_connected(
         mpsc::Sender<zuse_protocol::cloud_gateway::InferenceReply>,
     >::new()));
     let inference_replies = inference_pending.clone();
+    // One per request sent, until its reader is through with it.
+    let mut inference_readers = FuturesUnordered::<BoxFuture<'static, (String, bool)>>::new();
     let handle_control = |text: &str,
                           peers: &mut HashMap<String, Peer>,
                           refused: &mut std::collections::HashSet<String>|
@@ -986,6 +988,13 @@ pub async fn serve_guest_connected(
                 // holds a socket the gateway has already dropped. Reconnect now.
                 Heartbeat::Reconnect=>return Err(RpcError::Closed),
             },
+            Some((id,whole))=inference_readers.next(), if !inference_readers.is_empty()=> {
+                if !whole {
+                    inference_pending.lock().unwrap().remove(&id);
+                    let text = serde_json::json!({"type":zuse_protocol::cloud_gateway::INFERENCE_CANCEL,"id":id}).to_string();
+                    tokio::time::timeout(SOCKET_WRITE_TIMEOUT,socket.send(Message::Text(text.into()))).await.map_err(|_|RpcError::Closed)?.map_err(|_|RpcError::Closed)?;
+                }
+            }
             incoming=socket.next()=>{liveness.received(std::time::Instant::now());match incoming {
                 Some(Ok(Message::Text(text)))=> {
                     handle_control(&text, &mut peers, &mut refused)?;
@@ -1051,7 +1060,9 @@ pub async fn serve_guest_connected(
                     let _ = pending.replies.try_send(zuse_protocol::cloud_gateway::InferenceReply {id, status:Some(413), data:vec![], done:true});
                     continue;
                 }
-                inference_pending.lock().unwrap().insert(id, pending.replies);
+                inference_pending.lock().unwrap().insert(id.clone(), pending.replies);
+                let reader = pending.reader;
+                inference_readers.push(Box::pin(async move {(id, reader.await.is_ok())}));
                 tokio::time::timeout(SOCKET_WRITE_TIMEOUT,socket.send(Message::Text(text.into()))).await.map_err(|_|RpcError::Closed)?.map_err(|_|RpcError::Closed)?;
             }
             reply=outgoing.recv()=> {
@@ -1249,6 +1260,23 @@ mod control_tests {
             assert_eq!(wire["request"]["token"], "exportable-grant");
             socket.send(Message::Text(serde_json::json!({"type":zuse_protocol::cloud_gateway::INFERENCE_REPLY,"reply":{"id":"relay-request","status":200,"data":[111,107],"done":true}}).to_string().into())).await.unwrap();
             assert_eq!(replies.recv().await.unwrap().data, b"ok");
+            drop(replies);
+
+            // INF-24: a reader that goes away in the middle of its reply (a
+            // Stop) is told to the server, by the request's id. The one above
+            // had its whole reply, so nothing is said about it.
+            let mut replies = crate::cloud_inference::request(workspace, zuse_protocol::cloud_gateway::InferenceRequest {
+                id:"stopped-request".into(), token:"exportable-grant".into(),operation:"responses".into(),headers:Default::default(),body:serde_json::Value::Null,
+            }).await.unwrap();
+            let Message::Text(wire) = socket.next().await.unwrap().unwrap() else {panic!("expected relay request")};
+            let wire: serde_json::Value = serde_json::from_str(&wire).unwrap();
+            assert_eq!((&wire["type"], &wire["request"]["id"]), (&zuse_protocol::cloud_gateway::INFERENCE_REQUEST.into(), &"stopped-request".into()));
+            socket.send(Message::Text(serde_json::json!({"type":zuse_protocol::cloud_gateway::INFERENCE_REPLY,"reply":{"id":"stopped-request","status":200,"data":[111],"done":false}}).to_string().into())).await.unwrap();
+            assert_eq!(replies.recv().await.unwrap().data, b"o");
+            drop(replies);
+            let told = tokio::time::timeout(Duration::from_secs(1), socket.next()).await.expect("the server is told that nobody reads the reply any more");
+            let Message::Text(told) = told.unwrap().unwrap() else {panic!("expected a cancel")};
+            assert_eq!(serde_json::from_str::<serde_json::Value>(&told).unwrap(), serde_json::json!({"type":zuse_protocol::cloud_gateway::INFERENCE_CANCEL,"id":"stopped-request"}));
 
             cancel.cancel();
             guest.await.unwrap().unwrap();

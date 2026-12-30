@@ -4,11 +4,32 @@ use std::{
     collections::HashMap,
     sync::{Mutex, OnceLock},
 };
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use zuse_protocol::cloud_gateway::{InferenceReply, InferenceRequest};
 pub(crate) struct Pending {
     pub request: InferenceRequest,
     pub replies: mpsc::Sender<InferenceReply>,
+    /// Ends when the reader is through: `Ok` once it has the whole reply, an
+    /// error when it went away before that.
+    pub reader: oneshot::Receiver<()>,
+}
+/// The replies to one request. Dropped before the last one, it tells the
+/// server, through the runtime socket, that nobody reads them any more: the
+/// server then cuts the model's request instead of paying for the rest of it.
+pub struct Replies {
+    frames: mpsc::Receiver<InferenceReply>,
+    whole: Option<oneshot::Sender<()>>,
+}
+impl Replies {
+    pub async fn recv(&mut self) -> Option<InferenceReply> {
+        let reply = self.frames.recv().await;
+        if reply.as_ref().is_some_and(|reply| reply.done)
+            && let Some(whole) = self.whole.take()
+        {
+            let _ = whole.send(());
+        }
+        reply
+    }
 }
 static CHANNELS: OnceLock<Mutex<HashMap<String, mpsc::Sender<Pending>>>> = OnceLock::new();
 fn channels() -> &'static Mutex<HashMap<String, mpsc::Sender<Pending>>> {
@@ -60,10 +81,7 @@ impl Drop for Connection {
 /// Sends one inference request over this workspace's runtime socket. When
 /// the socket is not attached yet (or is reattaching), waits up to
 /// [`ATTACH_WAIT`] for it instead of failing the turn at once.
-pub async fn request(
-    workspace: &str,
-    request: InferenceRequest,
-) -> Result<mpsc::Receiver<InferenceReply>, RpcError> {
+pub async fn request(workspace: &str, request: InferenceRequest) -> Result<Replies, RpcError> {
     let mut changes = attached().subscribe();
     let deadline = tokio::time::Instant::now() + ATTACH_WAIT;
     let tx = loop {
@@ -81,10 +99,18 @@ pub async fn request(
             _ => return Err(RpcError::Closed),
         }
     };
-    let (replies, rx) = mpsc::channel(REPLY_FRAMES);
-    tx.try_send(Pending { request, replies })
-        .map_err(|_| RpcError::Closed)?;
-    Ok(rx)
+    let (replies, frames) = mpsc::channel(REPLY_FRAMES);
+    let (whole, reader) = oneshot::channel();
+    tx.try_send(Pending {
+        request,
+        replies,
+        reader,
+    })
+    .map_err(|_| RpcError::Closed)?;
+    Ok(Replies {
+        frames,
+        whole: Some(whole),
+    })
 }
 #[cfg(test)]
 mod tests {

@@ -11,6 +11,7 @@ use zuse_protocol::cloud_lifecycle::{Action, CAPABILITY, Directive, RuntimeReque
 mod admission_intent;
 mod authority_connection;
 pub mod backstop;
+pub(super) mod finished_threads;
 pub mod idle;
 pub mod liveness;
 mod locking;
@@ -29,6 +30,17 @@ mod worker;
 
 pub const MIGRATION: &str = include_str!("../../migrations/0005_lifecycle.sql");
 pub const JOB_KIND: &str = "workspace-lifecycle";
+/// Who asks for a lifecycle action.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum By {
+    /// A person, or an agent acting as one, with their access to the chat.
+    Person,
+    /// A workspace administrator's cleanup.
+    Administrator,
+    /// The server itself, for an Intern's finished thread
+    /// ([`finished_threads`]). It has no access to check.
+    Server,
+}
 /// Internal seam: the only production adapter is
 /// [`crate::runtime::provider::RuntimeProvider`], which translates these calls
 /// onto [`crate::providers::contract::Provider`]. Public only so the crate's
@@ -301,7 +313,7 @@ impl RuntimeControl {
         command: Option<&str>,
         now: i64,
     ) -> Result<Value, ApiError> {
-        self.lifecycle_action_with_retry(id, access, action, command, now, false)
+        self.lifecycle_action_with_retry(id, access, action, command, now, By::Person)
             .await
     }
     /// Administrative cleanup returns no private task projection.
@@ -317,7 +329,7 @@ impl RuntimeControl {
         if !matches!(action, Action::Pause | Action::Archive) {
             return Err(ApiError::forbidden("workspace_cleanup_only"));
         }
-        self.lifecycle_action_authorized(id, access, action, command, now, true)
+        self.lifecycle_action_authorized(id, access, action, command, now, By::Administrator)
             .await?;
         Ok(json!({"resourceId":id,"requestedAction":action.as_str(),"accepted":true}))
     }
@@ -328,25 +340,18 @@ impl RuntimeControl {
         action: Action,
         command: Option<&str>,
         now: i64,
-        administrative: bool,
+        by: By,
     ) -> Result<Value, ApiError> {
         let command = command
             .map(str::to_owned)
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
         match self
-            .lifecycle_action_authorized(id, access, action, Some(&command), now, administrative)
+            .lifecycle_action_authorized(id, access, action, Some(&command), now, by)
             .await
         {
             Err(error) if error.code == super::deletion::ARCHIVE_STATE_CHANGED => {
-                self.lifecycle_action_authorized(
-                    id,
-                    access,
-                    action,
-                    Some(&command),
-                    now,
-                    administrative,
-                )
-                .await
+                self.lifecycle_action_authorized(id, access, action, Some(&command), now, by)
+                    .await
             }
             result => result,
         }
@@ -358,7 +363,7 @@ impl RuntimeControl {
         action: Action,
         command: Option<&str>,
         now: i64,
-        administrative: bool,
+        by: By,
     ) -> Result<Value, ApiError> {
         if command.is_some_and(|s| s.is_empty() || s.len() > 512 || s.chars().any(char::is_control))
         {
@@ -370,7 +375,7 @@ impl RuntimeControl {
         if action == Action::Resume {
             self.require_workspace_plan(&access.owner_id, now).await?;
         }
-        if !administrative {
+        if by == By::Person {
             self.scope_admission(access).await?;
             self.scope_access(id, Some(&access.actor.account_id), true)
                 .await?;
@@ -381,11 +386,11 @@ impl RuntimeControl {
         if row["account_id"] != access.owner_id {
             return Err(ApiError::not_found("cloud_workspace_not_found"));
         }
-        if administrative {
+        if by == By::Administrator {
             crate::access::WorkspaceChat::from_row(&row)?
                 .authorize(access, crate::access::ChatOperation::AdminCleanup)?;
         }
-        if !administrative
+        if by == By::Person
             && access.workspace_permission(&access.owner_id, &row["request_config"])?
                 != crate::access::Permission::Edit
         {
@@ -393,16 +398,23 @@ impl RuntimeControl {
         }
         // Sleep and wake follow Edit so a teammate can continue a shared chat;
         // archiving a shared chat stays with its creator.
-        if !administrative && matches!(action, Action::Archive | Action::Unarchive) {
+        if by == By::Person && matches!(action, Action::Archive | Action::Unarchive) {
             access.require_workspace_creator(&access.owner_id, &row["request_config"])?;
         }
         // An Intern's computer lives and goes with its Intern: it sleeps and
         // wakes, and deleting the Intern deletes it, but it is no chat to archive.
-        if !administrative && action == Action::Archive && archive_refused(&row) {
+        if by != By::Administrator && action == Action::Archive && archive_refused(&row) {
             return Err(ApiError::conflict("zapper_computer_not_archivable"));
         }
         if super::recreation::leases_blocked(&row) {
             return Err(ApiError::conflict("computer_recreation_in_progress"));
+        }
+        // Something may have woken the thread since the server looked.
+        if by == By::Server
+            && action == Action::Archive
+            && !finished_threads::finished_tx(&mut tx, id, now).await?
+        {
+            return Err(ApiError::conflict(finished_threads::IN_USE));
         }
         // A computer whose storage never committed (a first start, stuck or
         // failed, or one that enrolled but never connected) has nothing to
@@ -420,7 +432,7 @@ impl RuntimeControl {
                         Some(&command),
                         now,
                         super::deletion::Retire::Archive,
-                        administrative,
+                        by != By::Person,
                     )
                     .await;
             }
@@ -437,7 +449,7 @@ impl RuntimeControl {
                         Some(&command),
                         now,
                         super::deletion::Retire::Archive,
-                        administrative,
+                        by != By::Person,
                     )
                     .await;
             }
@@ -574,7 +586,10 @@ impl RuntimeControl {
                 .as_i64()
                 .filter(|_| action != Action::Unarchive)
         };
-        let deadline = if action == Action::Archive {
+        let deadline = if action == Action::Archive && by == By::Server {
+            // It has rested long enough: backed up and deleted right away.
+            Some(now)
+        } else if action == Action::Archive {
             Some(now.saturating_add(zuse_protocol::cloud::ARCHIVE_RETENTION_MS))
         } else {
             row["archive_delete_at"]

@@ -692,7 +692,9 @@ async fn checkout_reuses_identities_recovers_customers_and_activates_subscriptio
         .unwrap()
         .1
         .into_owned();
-    assert!(store.checkout_was_first_week(&ticket, now));
+    // Read the clock again: the ticket was issued after `now`.
+    let read = chrono::Utc::now().timestamp_millis();
+    assert!(store.checkout_was_first_week(&ticket, read));
     // Once: a team that had one is told so.
     sqlx::query("INSERT INTO api_cloud_trials VALUES('sub-team','organization:org-team',NULL,'ended',$1,$1)")
         .bind(now)

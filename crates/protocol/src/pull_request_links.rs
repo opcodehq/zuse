@@ -97,7 +97,8 @@ impl PullRequestEventKind {
     pub fn is_feedback(self) -> bool {
         matches!(self, Self::Comment | Self::Review | Self::ReviewComment)
     }
-    /// Conversation-ending changes, which only wake a recently used chat.
+    /// Changes to the pull request itself. Off by default; where someone turns
+    /// them on, they only wake a recently used chat.
     pub fn is_state_change(self) -> bool {
         matches!(self, Self::Merged | Self::Closed | Self::Reopened)
     }
@@ -128,9 +129,9 @@ pub struct EventPolicy {
 impl EventPolicy {
     pub fn default_for(kind: PullRequestEventKind) -> EventAction {
         match kind {
-            PullRequestEventKind::Merged
-            | PullRequestEventKind::Closed
-            | PullRequestEventKind::Reopened => EventAction::Context,
+            // The pull request itself shows these, and they ask nothing of
+            // the agent.
+            kind if kind.is_state_change() => EventAction::Ignore,
             _ => EventAction::Wake,
         }
     }
@@ -377,4 +378,30 @@ pub fn valid_chat_key(key: &str) -> bool {
             && id.len() <= 200
             && !id.chars().any(|c| c.is_control() || c.is_whitespace())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A merge, a close or a reopen reaches a chat only where someone asked
+    /// for it; everything that may need work still starts a turn.
+    #[test]
+    fn state_changes_stay_out_of_chats_unless_asked_for() {
+        let mut policy = EventPolicy::default();
+        for kind in PullRequestEventKind::ALL {
+            let expected = match kind.is_state_change() {
+                true => EventAction::Ignore,
+                false => EventAction::Wake,
+            };
+            assert_eq!(policy.action(kind, false), expected, "{}", kind.as_str());
+        }
+        policy
+            .actions
+            .insert(PullRequestEventKind::Merged, EventAction::Context);
+        assert_eq!(
+            policy.action(PullRequestEventKind::Merged, false),
+            EventAction::Context
+        );
+    }
 }
