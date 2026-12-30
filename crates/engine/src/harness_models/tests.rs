@@ -150,6 +150,8 @@ struct Fixture {
     wire: Arc<MockWire>,
     http_calls: Arc<AtomicUsize>,
     gate: Arc<AtomicBool>,
+    /// Every ChatGPT list read fails while set.
+    down: Arc<AtomicBool>,
     started: Arc<tokio::sync::Notify>,
     release: Arc<tokio::sync::Notify>,
     server: tokio::task::JoinHandle<()>,
@@ -178,16 +180,19 @@ impl Fixture {
         let started = Arc::new(tokio::sync::Notify::new());
         let release = Arc::new(tokio::sync::Notify::new());
         let gated = gate.clone();
+        let down = Arc::new(AtomicBool::new(false));
+        let failing = down.clone();
         let entered = started.clone();
         let resume = release.clone();
         let router=Router::new().route("/openai",get(move |headers:HeaderMap|{
-            let calls=calls.clone();let gate=gated.clone();let started=entered.clone();let release=resume.clone();
+            let calls=calls.clone();let down=failing.clone();let gate=gated.clone();let started=entered.clone();let release=resume.clone();
             async move {
                 let token=headers.get("authorization").unwrap().to_str().unwrap();assert!(matches!(token,"Bearer token-a"|"Bearer token-b"|"Bearer token-limited"));
                 calls.fetch_add(1,Ordering::SeqCst);started.notify_one();if gate.load(Ordering::Acquire){release.notified().await;}
+                if down.load(Ordering::Acquire) {return Err(axum::http::StatusCode::SERVICE_UNAVAILABLE);}
                 let mut rows=vec![json!({"slug":"beta","visibility":"list"}),json!({"slug":"hidden","visibility":"hide"}),json!({"slug":"bad/id","visibility":"list"})];
                 if token!="Bearer token-limited" {rows.push(json!({"slug":"alpha","display_name":"Alpha","visibility":"list","context_window":32000,"auto_compact_token_limit":24000,"effective_context_window_percent":95.5}));}
-                Json(json!({"models":rows}))
+                Ok(Json(json!({"models":rows})))
             }
         })).route("/xai",get({let calls=http_calls.clone();move |headers:HeaderMap|{let calls=calls.clone();async move {
             assert_eq!(headers.get("authorization").unwrap(),"Bearer token-g");calls.fetch_add(1,Ordering::SeqCst);
@@ -213,6 +218,7 @@ impl Fixture {
             wire,
             http_calls,
             gate,
+            down,
             started,
             release,
             server,
@@ -951,6 +957,56 @@ async fn a_failed_provider_list_is_named_not_masked_by_another_provider() {
     assert_eq!(models.catalog_failure("chatgpt/alpha"), None);
     models.shutdown().await;
     server.abort();
+}
+/// ROLL-14: a list that can't be read (here every read fails, as on a
+/// computer whose network is not back yet) never decides that a model may
+/// not run: the request goes out and the provider answers. A connection that
+/// does list the model still goes first, and a list read before stays good.
+#[tokio::test]
+async fn an_unread_list_never_stops_a_request() {
+    let fixture = Fixture::new().await;
+    let ask = |models: &HarnessModels| {
+        let models = models.clone();
+        async move {
+            let input = input("root", "root", "chatgpt/alpha", Arc::new(Budget::default()));
+            models.request(input).await
+        }
+    };
+    let expire = |id: &str| {
+        let slot = fixture.models.transport.slot(id).unwrap();
+        async move {
+            let mut cache = slot.lock().await;
+            cache.loaded = None;
+            cache.error_until = None;
+        }
+    };
+    let used = || {
+        lock(&fixture.wire.calls)
+            .drain(..)
+            .map(|(id, _)| id)
+            .collect::<Vec<_>>()
+    };
+    let cancel = CancellationToken::new();
+    // Read once, then no read works any more.
+    let before = fixture.models.models(false, &cancel).await.unwrap();
+    fixture.down.store(true, Ordering::Release);
+    expire("a").await;
+    expire("b").await;
+    let after = fixture.models.models(false, &cancel).await.unwrap();
+    assert_eq!(
+        before.iter().map(|m| &m.id).collect::<Vec<_>>(),
+        after.iter().map(|m| &m.id).collect::<Vec<_>>(),
+        "the list read before stays"
+    );
+    // Only the second connection has a list: it goes first.
+    lock(&fixture.models.transport.caches).remove("a");
+    ask(&fixture.models).await.expect("the listed one runs");
+    assert_eq!(used(), ["b"]);
+    fixture.models.remove_root("root");
+    // No list at all: the request still goes out, on the preferred one.
+    fixture.models.invalidate_catalog();
+    ask(&fixture.models).await.expect("the request goes out");
+    assert_eq!(used(), ["a"]);
 }
 /// A sign-in the provider no longer accepts (2026-12-17: the ChatGPT plan
 /// changed and the stored login died): the list's 401 renews the sign-in

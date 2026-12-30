@@ -742,7 +742,10 @@ pub async fn discover(
         .headers(access.headers.clone())
         .send()
         .await
-        .map_err(|_| failure("model_inventory_unavailable", None))?;
+        .map_err(|error| {
+            tracing::warn!(error = ?error.without_url(), "Model list request failed");
+            failure("model_inventory_unavailable", None)
+        })?;
     if !response.status().is_success() {
         return Err(failure(
             "model_inventory_unavailable",

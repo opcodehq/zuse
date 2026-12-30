@@ -2584,27 +2584,55 @@ impl Models for FailedList {
     }
 }
 
-/// ROLL-13: a model missing because its provider's list failed to load says
-/// so, with the reason, instead of "model unavailable"; a provider with no
-/// sign-in on the computer says that.
+/// Every list failed, none for a reason only the person can fix.
+struct NoListLoads;
+#[async_trait]
+impl Models for NoListLoads {
+    async fn inventory(&self, _: bool, _: &CancellationToken) -> Result<Vec<HarnessModel>, Error> {
+        Err(Error::Model {
+            code: "model_inventory_unavailable".into(),
+            status: None,
+        })
+    }
+    async fn request(&self, _: ModelInput) -> Result<ModelOutput, Error> {
+        unreachable!("selection never calls the model")
+    }
+    fn remove_root(&self, _: &str) {}
+    fn catalog_failure(&self, _: &str) -> Option<String> {
+        Some("model_inventory_unavailable".into())
+    }
+}
+
+/// ROLL-14: a list that could not be read says nothing about the chosen
+/// model, so its turn runs, on the limits the model is known to have
+/// (2026-12-30: the network of a computer that had just woken was not back
+/// for a second, and the message that woke it failed).
+#[tokio::test]
+async fn an_unread_model_list_never_stops_the_turn() {
+    let root = tempfile::tempdir().unwrap();
+    let others: [Arc<dyn Models>; 2] = [Arc::new(FailedList), Arc::new(NoListLoads)];
+    for models in others {
+        let unread = NativeHarness {
+            models,
+            ..harness(root.path(), ModelFixture::new(vec![]))
+        };
+        let options = unread
+            .options(&request(root.path()), &CancellationToken::new())
+            .await
+            .expect("the turn runs");
+        assert_eq!(options.model, "chatgpt/fixture");
+        assert_eq!(
+            options.window_tokens,
+            Options::new("chatgpt/fixture").window_tokens
+        );
+    }
+}
+
+/// ROLL-13: a model whose provider has no sign-in on the computer says so,
+/// instead of "model unavailable".
 #[tokio::test]
 async fn a_missing_model_names_why_it_is_missing() {
     let root = tempfile::tempdir().unwrap();
-    let failed = NativeHarness {
-        models: Arc::new(FailedList),
-        ..harness(root.path(), ModelFixture::new(vec![]))
-    };
-    let error = failed
-        .options(&request(root.path()), &CancellationToken::new())
-        .await
-        .err()
-        .unwrap()
-        .to_string();
-    assert!(
-        error.contains("ChatGPT model list couldn't be loaded"),
-        "{error}"
-    );
-    assert!(error.contains("HTTP 503"), "{error}");
     let signed_out = NativeHarness {
         models: Arc::new(StaleUntilRefreshed {
             model: None,
