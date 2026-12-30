@@ -802,6 +802,18 @@ impl Mailbox {
 
         let mut pacer = pacing::Pacer::new(self.push.clone());
         let mut reclaimed = std::collections::BTreeSet::new();
+        let watched = cancel.clone();
+        tokio::spawn(async move {
+            let mut last = std::time::Instant::now();
+            while !watched.is_cancelled() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                let late = last.elapsed().as_millis();
+                if late > 120 {
+                    tracing::info!(late_ms = late as u64, "STOPWATCH stall");
+                }
+                last = std::time::Instant::now();
+            }
+        });
         loop {
             if cancel.is_cancelled() {
                 return Ok(());
@@ -860,6 +872,7 @@ impl Mailbox {
             pacer.leased(page.leases.len());
             pacer.swap_retry(page.swap_retry_after_ms);
             for lease in page.leases {
+                tracing::info!(kind = %lease.command.kind, command = %lease.command.command_id, "STOPWATCH leased");
                 if cancel.is_cancelled() {
                     return Ok(());
                 }

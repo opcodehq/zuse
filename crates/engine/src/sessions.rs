@@ -3535,6 +3535,7 @@ impl SessionsEngine {
             let _ = tx.send(Vec::new());
         }
         // Harness-level interrupt (protocol + child teardown) …
+        tracing::info!("STOPWATCH cancel sent");
         token.cancel();
         Some(cancel)
     }
@@ -6826,6 +6827,7 @@ async fn drive_run(
                         break SessionStatus::AwaitingInput;
                     }
                     interrupted = true;
+                    tracing::info!("STOPWATCH session saw cancel");
                     by_person = !inner.stopping();
                     interrupt_deadline = Some(
                         tokio::time::Instant::now() + std::time::Duration::from_secs(3),
