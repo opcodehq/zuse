@@ -3,7 +3,7 @@ title: "AI interns with shared team memory"
 seoTitle: "AI interns with shared team memory in Zuse"
 description: "How Zuse AI Interns track issues, delegate code changes to worker threads, and share workspace-wide memory across your team without overwriting each other."
 date: "2026-12-21"
-updated: "2026-12-21"
+updated: "2026-12-31"
 category: "Guide"
 related: ["share-a-coding-agent-with-your-team", "best-ai-coding-agents-for-slack", "slack-bug-report-to-pull-request"]
 timeToRead: "6 min read"
@@ -79,6 +79,8 @@ Zuse separates what belongs to one Intern from what belongs to the whole team.
 
 - **Private Intern memory** (`intern_files`) stays with that single Intern. It holds `INSTRUCTIONS.md` (its job), `SOUL.md` (its persona), `AGENTS.md` (your rules for it), `USER.md` (your personal preferences), `MEMORY.md`, `NOTES.md`, and `DIGEST.md`.
 - **Shared team memory** (`team_memory`) is workspace-wide. Every Intern and workspace chat can read and search the same store.
+
+If your repository already keeps agent rules in files such as `AGENTS.md` or `CLAUDE.md`, an Intern can copy them into shared team memory with the `seed` action of its `team_memory` tool. It reads `AGENTS.md`, `CLAUDE.md`, `.cursorrules` and `README.md` in that order and adds them to `TEAM.md`, without overwriting what is already there.
 
 Inside shared team memory, Interns organize knowledge into three places:
 
