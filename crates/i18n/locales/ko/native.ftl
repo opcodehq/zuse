@@ -1620,9 +1620,9 @@ native-window_covered = 민감한 텍스트를 숨기는 동안 이 창은 가�
 
 native-compact_idle_group = 긴 채팅
 
-native-compact_idle = 긴 Claude 채팅 압축
+native-compact_idle = 긴 채팅 압축
 
-native-compact_idle_detail = 한동안 쉬었다 돌아오면 Claude가 긴 채팅을 다시 읽어야 해서 느리고 요금제 사용량도 늘어납니다. 압축하면 채팅이 요약으로 바뀌며, 압축에도 요금제 사용량이 조금 듭니다.
+native-compact_idle_detail = 한동안 쉬었다 돌아오면 모델이 긴 채팅을 다시 읽어야 해서 느리고 요금제나 크레딧 사용량도 늘어납니다. 압축하면 채팅이 요약으로 바뀌며, 압축에도 사용량이 조금 듭니다.
 
 native-compact_idle_on_return = 돌아왔을 때
 
@@ -1630,9 +1630,9 @@ native-compact_idle_before_expiry = 캐시가 만료되기 전
 
 native-compact_idle_never = 안 함
 
-native-compact_idle_on_return_detail = Claude의 캐시에서 채팅이 사라지면 메시지 입력란에 압축 버튼이 나타납니다.
+native-compact_idle_on_return_detail = 채팅이 캐시에서 사라지면 메시지 입력란에 압축 버튼이 나타납니다.
 
-native-compact_idle_before_expiry_detail = 캐시가 만료되기 직전에 Zuse가 쉬고 있는 채팅을 압축합니다. 마지막 턴 이후 구독은 약 1시간, API 키는 5분입니다.
+native-compact_idle_before_expiry_detail = 캐시가 만료되기 직전에 Zuse가 쉬고 있는 채팅을 압축합니다. 모델과 계정에 따라 마지막 턴 이후 5분에서 1시간입니다.
 
 native-compact_offer = 압축
 

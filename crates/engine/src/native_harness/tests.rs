@@ -2425,6 +2425,48 @@ async fn a_long_intern_conversation_is_summarized_after_the_reply() {
     }
 }
 
+/// What compacts a long chat before its time in the cache runs out sends the
+/// command as a message, so the whole turn is the summary.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_compact_message_is_a_turn_that_only_summarizes() {
+    let root = tempfile::tempdir().unwrap();
+    let fixture = ModelFixture::new(vec![
+        output(&"word ".repeat(30_000), vec![]),
+        output("What was said so far.", vec![]),
+    ]);
+    let harness = harness(root.path(), fixture.clone());
+    let commands = harness.commands().await.unwrap();
+    assert!(commands.iter().any(|command| command.name == "compact"));
+    let (controls, steering, _) = run_controls();
+    let mut stream = harness.run(request(root.path()), controls).await.unwrap();
+    turn(&mut stream).await;
+    steering
+        .send(SteerMessage::text("/compact".into()))
+        .await
+        .unwrap();
+    let events = turn(&mut stream).await;
+    let smaller = |event: &AgentEvent| matches!(event, AgentEvent::ContextUsage { tokens: Some(tokens), .. } if *tokens < 20_000);
+    assert!(events.iter().any(smaller), "{events:?}");
+    assert!(
+        matches!(
+            events.last(),
+            Some(AgentEvent::Done {
+                status: DoneStatus::Completed,
+                ..
+            })
+        ),
+        "{events:?}"
+    );
+    {
+        let seen = lock(&fixture.seen);
+        assert_eq!(seen.len(), 2);
+        assert_eq!(seen[1].purpose, RequestPurpose::Summary);
+        assert_eq!(seen[1].tools.len(), seen[0].tools.len());
+    }
+    drop(stream);
+    retired(&fixture).await;
+}
+
 #[tokio::test]
 async fn an_isolated_request_has_no_tools_and_leaves_no_session() {
     let root = tempfile::tempdir().unwrap();

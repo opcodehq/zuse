@@ -241,6 +241,10 @@ pub struct Attempt {
     pub timing: Timing,
     #[serde(default)]
     pub cache: CacheDiagnostic,
+    /// Until when the provider keeps what this request sent, in Unix
+    /// milliseconds. `None` when it kept nothing, or never says how long.
+    #[serde(default)]
+    pub cached_until: Option<i64>,
 }
 impl NativeTransport {
     pub fn with_budget(mut self, budget: Arc<dyn RequestBudget>) -> Self {
@@ -584,6 +588,8 @@ struct AttemptGuard {
     probe: Option<diagnostics::Probe>,
     diagnostics: Arc<diagnostics::Monitor>,
     started: std::time::Instant,
+    /// How long the provider keeps what it reads.
+    keeps: Option<std::time::Duration>,
     dispatched: std::sync::atomic::AtomicBool,
     partial: std::sync::Mutex<Option<Usage>>,
     observer: Arc<dyn Fn(Attempt) + Send + Sync>,
@@ -636,7 +642,9 @@ impl AttemptGuard {
                 prefix_fingerprint: fingerprint,
                 timing: Timing::default(),
                 cache: CacheDiagnostic::default(),
+                cached_until: None,
             },
+            keeps: diagnostics::keeps(&credential.route, &input.model),
         }
     }
 }
@@ -666,6 +674,11 @@ impl Drop for AttemptGuard {
         if let Some(probe) = self.probe.take() {
             self.diagnostics.finish(probe, &mut self.attempt);
         }
+        self.attempt.cached_until = diagnostics::cached_until(
+            &self.attempt,
+            self.keeps,
+            std::time::SystemTime::now() - self.started.elapsed(),
+        );
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             (self.observer)(self.attempt.clone())
         }));
