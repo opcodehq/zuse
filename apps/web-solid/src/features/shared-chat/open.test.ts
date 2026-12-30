@@ -2,7 +2,7 @@ import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { gzipSync } from "node:zlib";
 import { follows, joiner, opener, parseLink, type Frame } from "./open";
-import { away, note } from "./situation";
+import { away, note, steady } from "./situation";
 
 // The same secret and token as crates/engine/src/shared_chats/seal.rs.
 const SECRET = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8";
@@ -70,5 +70,25 @@ describe("chat links", () => {
     assert.equal(note({ ...base, current: false, asOf: 1 }).label, "Catching up…");
     assert.equal(note({ ...base, connected: false }).live, false);
     assert.equal(note({ ...base, over: { type: "ended" } }).heading, "This link doesn't work");
+  });
+
+  test("a short gap goes unsaid, a longer one doesn't", async () => {
+    const live = { connected: true, online: true, current: true, shown: true };
+    const lost = { ...live, connected: false, online: false, current: false };
+    const said: string[] = [];
+    const told = steady(now => { said.push(note(now).label); }, 30);
+    told.update(live);
+    told.update(lost);
+    told.update({ ...lost, connected: true });
+    told.update(live);
+    await new Promise(done => setTimeout(done, 60));
+    assert.deepEqual(said, ["Live", "Live"]);
+    told.update(lost);
+    await new Promise(done => setTimeout(done, 60));
+    assert.deepEqual(said, ["Live", "Live", "Reconnecting…"]);
+    // The end of the link is said at once.
+    told.update(live);
+    told.update({ ...lost, over: { type: "ended" } });
+    assert.equal(said.at(-1), "Not shared");
   });
 });
