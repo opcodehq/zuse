@@ -109,6 +109,9 @@ struct Inner {
     stage_tools: Arc<Mutex<HashMap<String, (u64, u64)>>>,
     storage_us: Arc<AtomicU64>,
     runners: Mutex<HashMap<String, Runner>>,
+    /// What each agent has said of the answer it is writing. A Stop that cuts
+    /// it leaves this much in the conversation ([`Engine::call_off`]).
+    saying: Mutex<HashMap<String, String>>,
     mode: Mutex<PermissionMode>,
     stopping: AtomicBool,
     active: AtomicBool,
@@ -331,6 +334,7 @@ impl Engine {
             stage_tools: Arc::new(Mutex::new(HashMap::new())),
             storage_us: Arc::new(AtomicU64::new(0)),
             runners: Mutex::new(HashMap::new()),
+            saying: Mutex::new(HashMap::new()),
             mode: Mutex::new(PermissionMode::Default),
             stopping: AtomicBool::new(recovered),
             active: AtomicBool::new(false),
@@ -839,6 +843,12 @@ impl Engine {
             self.cut_off(&mut state, &id, true)?;
             let calls = std::mem::take(&mut state.agent_mut(&id)?.pending_calls);
             let mut rest = vec![];
+            // The person has read it, and may ask about it or to go on.
+            let said = lock(&self.0.saying).remove(&id).unwrap_or_default();
+            let cut = !said.trim().is_empty();
+            if cut {
+                rest.push(Message::cut(&said));
+            }
             for call in calls {
                 let receipt = state.tools.get(&format!("{id}:{}", call.id));
                 let output = receipt.and_then(|receipt| receipt.output.as_ref());
@@ -860,7 +870,7 @@ impl Engine {
             let open = agent.history.last().is_some_and(|last| match last.role {
                 Role::System => false,
                 Role::User => !last.is_called_off(),
-                Role::Assistant => root && children,
+                Role::Assistant => cut || root && children,
                 Role::Tool => true,
             });
             if open {
@@ -1087,6 +1097,8 @@ impl Engine {
             let thinking_host = host.clone();
             let thinking_agent = agent_id.to_owned();
             let agent = agent_id.to_owned();
+            lock(&self.0.saying).remove(agent_id);
+            let engine = self.downgrade();
             let response = self
                 .request(
                     agent_id,
@@ -1095,6 +1107,10 @@ impl Engine {
                     RequestPurpose::Agent,
                     cancel,
                     Arc::new(move |text| {
+                        if let Some(engine) = engine.upgrade() {
+                            let mut saying = lock(&engine.0.saying);
+                            saying.entry(agent.clone()).or_default().push_str(&text);
+                        }
                         host.notify(Event::Text {
                             agent_id: agent.clone(),
                             item_id: item_id.clone(),
@@ -1136,6 +1152,7 @@ impl Engine {
                 if !has_calls && !silent {
                     agent.summary = response.text;
                 }
+                lock(&self.0.saying).remove(agent_id);
                 self.persist(&state).await?;
             }
             self.0.host.notify(Event::ModelCompleted {

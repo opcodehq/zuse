@@ -34,8 +34,6 @@ struct FakeLedger {
     outcomes: Mutex<Vec<Option<i64>>>,
     plans: Mutex<Vec<bool>>,
     states: Mutex<Vec<String>>,
-    /// What [`Ledger::kept`] answers.
-    kept: u64,
     refuse: bool,
     complete_delay: Duration,
     reconcile_delay: Duration,
@@ -81,9 +79,6 @@ impl Ledger for FakeLedger {
     async fn release(&self, _: &str, _: &str) -> Result<(), ApiError> {
         self.outcomes.lock().unwrap().push(None);
         Ok(())
-    }
-    async fn kept(&self, _: &str, _: &str, _: &str) -> Result<u64, ApiError> {
-        Ok(self.kept)
     }
 }
 async fn fixture(
@@ -845,16 +840,6 @@ async fn postgres_execution_fence_limits_and_unadmitted_recovery() {
     );
     let row:(String,i64,i64)=sqlx::query_as("SELECT state,input_tokens,actual_micros FROM zuse_inference_requests WHERE request_id='receipt'").fetch_one(&pool).await.unwrap();
     assert_eq!(row, ("reconciliation".into(), 50, 101));
-    // Its text is what the provider keeps for this chat and model, for a while.
-    for (chat, model, kept) in [
-        ("chat", "fixture", 50),
-        ("another", "fixture", 0),
-        ("chat", "other", 0),
-    ] {
-        assert_eq!(ledger.kept("account", chat, model).await.unwrap(), kept);
-    }
-    sqlx::query("UPDATE zuse_inference_requests SET created_at=created_at-360000 WHERE request_id='receipt'").execute(&pool).await.unwrap();
-    assert_eq!(ledger.kept("account", "chat", "fixture").await.unwrap(), 0);
     pool.close().await;
     sqlx::raw_sql(&format!("DROP SCHEMA {schema} CASCADE"))
         .execute(&admin)
@@ -934,7 +919,7 @@ async fn client_streams_close_before_slow_settlement_or_reconciliation() {
 
 /// An upstream that streams `events` text deltas, one every `pace`, then a
 /// completed frame with usage, counting the frames it produced. Dropping the
-/// relay's upstream request stops it.
+/// relay's upstream request stops it, and a moment later there is its bill.
 async fn paced_upstream(
     events: usize,
     pace: Duration,
@@ -945,7 +930,19 @@ async fn paced_upstream(
 ) {
     let produced = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let counter = produced.clone();
-    let router = Router::new().route(
+    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let bill = axum::routing::get(move |headers: HeaderMap| {
+        let first = asked.fetch_add(1, Ordering::SeqCst) == 0;
+        async move {
+            assert_eq!(headers["authorization"], "Bearer fixture-key");
+            if first {
+                return Err(StatusCode::NOT_FOUND);
+            }
+            let bill = json!({"currency": "usd", "cost": 0.0000125, "input_tokens": 7, "output_tokens": 3});
+            Ok(Json(bill))
+        }
+    });
+    let router = Router::new().route("/requests/paced-1", bill).route(
         "/responses",
         post(move || {
             let counter = counter.clone();
@@ -969,7 +966,10 @@ async fn paced_upstream(
                         ))
                     }
                 });
-                ([("content-type", "text/event-stream")], Body::from_stream(stream))
+                (
+                    [("content-type", "text/event-stream"), ("x-request-id", "paced-1")],
+                    Body::from_stream(stream),
+                )
             }
         }),
     );
@@ -1169,87 +1169,47 @@ async fn a_cancel_from_the_computer_or_its_connections_end_stops_upstream() {
         assert!(stopped_at < 400, "upstream ran to the end");
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert_eq!(produced.load(Ordering::SeqCst), stopped_at);
-        if by_id {
-            let whole = model()
-                .cost(tokens(body().to_string().len() as u64, 100))
-                .unwrap();
-            assert!(
-                charged.is_some_and(|it| 0 < it && it < whole),
-                "{charged:?}"
-            );
-        } else {
-            assert_eq!(charged, None);
-        }
+        assert_eq!(charged, by_id.then_some(13));
         server.abort();
     }
 }
 
-/// INF-24: a stopped reply is charged its input and what was written, never
-/// more than was held; nothing when nothing was written, and never on the plan.
-#[tokio::test]
-async fn a_stopped_reply_costs_its_input_and_what_was_written() {
+/// INF-24: a stopped reply is charged what the provider billed for it; without
+/// the bill, what was written. Never more than was held, and never on the plan.
+#[test]
+fn a_stopped_reply_costs_what_the_provider_billed() {
     let request = |plan, estimate| AdmittedRequest {
         owner: "account".into(),
         id: "stopped".into(),
-        chat: "chat".into(),
         model: model(),
         plan,
         estimate,
-        likely_input: catalog::likely_input(4_400, (1, 400)),
     };
-    let ledger = FakeLedger::default();
-    let mut written = stream::Accounting::default();
-    let stopped = Stopped::default();
-    stopped.set();
-    assert!(
-        request(false, 10_000)
-            .cut(&ledger, &written, &stopped)
-            .await
-            .is_none()
+    // A real one: a chat of 15,700 tokens, stopped after 6,252 bytes.
+    let bill = json!({"id": "r", "currency": "usd", "cost": 0.0006789,
+        "input_tokens": 819, "output_tokens": 1194, "cached_tokens": null});
+    let used = |usage: Usage| (usage.input_tokens, usage.output_tokens, usage.charge_micros);
+    let billed = || bill::usage(&bill);
+    assert_eq!(
+        used(request(false, 10_000).cut(6_252, billed())),
+        (819, 1_194, 679)
     );
-    for event in [
-        json!({"type": "response.created", "response": {"id": "r"}}),
-        json!({"type": "response.reasoning_summary_text.delta", "delta": "x".repeat(20)}),
-        json!({"type": "response.output_text.delta", "delta": "x".repeat(12)}),
-        json!({"type": "response.function_call_arguments.delta", "delta": "x".repeat(8)}),
+    assert_eq!(
+        used(request(false, 500).cut(6_252, billed())),
+        (819, 1_194, 500)
+    );
+    assert_eq!(used(request(false, 10_000).cut(41, None)), (0, 9, 18));
+    assert_eq!(used(request(true, 10_000).cut(41, None)), (0, 9, 0));
+    for (field, value) in [
+        ("cost", json!(null)),
+        ("cost", json!(-0.1)),
+        ("currency", json!("eur")),
+        ("output_tokens", json!(null)),
     ] {
-        written
-            .push(format!("data: {event}\n\n").as_bytes())
-            .unwrap();
+        let mut other = bill.clone();
+        other[field] = value;
+        assert!(bill::usage(&other).is_none(), "{field}");
     }
-    let usage = request(false, 10_000)
-        .cut(&ledger, &written, &stopped)
-        .await
-        .unwrap();
-    // 4000 bytes of text and a picture; 40 bytes written.
-    assert_eq!((usage.input_tokens, usage.output_tokens), (2_000, 10));
-    assert_eq!(usage.charge_micros, 2_020);
-    let held = request(false, 1_500)
-        .cut(&ledger, &written, &stopped)
-        .await
-        .unwrap();
-    assert_eq!(held.charge_micros, 1_500);
-    let plan = request(true, 10_000)
-        .cut(&ledger, &written, &stopped)
-        .await
-        .unwrap();
-    assert_eq!(plan.charge_micros, 0);
-    let lost = Stopped::default();
-    assert!(
-        request(false, 10_000)
-            .cut(&ledger, &written, &lost)
-            .await
-            .is_none()
-    );
-    // Its chat's last request sent 1500 of these tokens a moment ago.
-    let ledger = FakeLedger {
-        kept: 1_500,
-        ..FakeLedger::default()
-    };
-    let mut request = request(false, 10_000);
-    request.model.cache = CACHE;
-    let usage = request.cut(&ledger, &written, &stopped).await.unwrap();
-    assert_eq!((usage.input_tokens, usage.charge_micros), (2_000, 670));
 }
 
 const CACHE: Option<catalog::CachePrice> = Some(catalog::CachePrice {

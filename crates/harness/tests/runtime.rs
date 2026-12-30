@@ -1303,6 +1303,7 @@ async fn stop(engine: &Engine) {
 
 /// INVARIANT SILENT-17: wherever a person's Stop ends a turn, the conversation
 /// says so behind everything the turn had, once, and the next message follows.
+/// What was written of an answer is part of that: the person has read it.
 /// That models obey the note is seen in the real app.
 #[tokio::test]
 async fn a_stopped_turn_is_called_off_for_the_next_message() {
@@ -1335,6 +1336,9 @@ async fn a_stopped_turn_is_called_off_for_the_next_message() {
             expected.push(
                 "This call did not run: the call before it was cut off. Make it again if it is still needed.",
             );
+        }
+        if mode == IN_THE_TEXT {
+            expected.push("One, two, thr");
         }
         expected.push("STOPPED");
         let saved = lock(&f.store).clone().unwrap();
@@ -1398,8 +1402,9 @@ async fn nothing_else_is_called_off() {
         ["first", "Durable context summary:\nshort"]
     );
 
-    // The computer goes away in the middle: the turn goes on.
-    f.mode.store(3, Ordering::Relaxed);
+    // The computer goes away in the middle: the turn goes on, and says its
+    // answer from the start.
+    f.mode.store(16, Ordering::Relaxed);
     let turn = {
         let e = e.clone();
         tokio::spawn(async move { e.send("second".into(), vec![]).await })

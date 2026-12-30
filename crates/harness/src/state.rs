@@ -58,6 +58,8 @@ const CALLED_OFF: &str = "[This note is not from the person. The turn was stoppe
 /// Marks that note in a saved conversation, whatever its words. No provider is
 /// sent it.
 const STOPPED: &str = "zuseStopped";
+/// Marks an answer that a Stop cut in the middle, likewise.
+const CUT: &str = "zuseCut";
 impl Message {
     pub(crate) fn called_off() -> Self {
         Self {
@@ -69,6 +71,18 @@ impl Message {
     /// of theirs.
     pub fn is_called_off(&self) -> bool {
         self.metadata.contains_key(STOPPED)
+    }
+    /// What an agent had said of an answer when a person stopped it.
+    pub(crate) fn cut(said: &str) -> Self {
+        Self {
+            role: Role::Assistant,
+            content: json!([{"type":"text","text":said}]).into(),
+            metadata: BTreeMap::from([(CUT.into(), Value::Bool(true))]).into(),
+        }
+    }
+    /// Whether this is an answer: it asks for no tool, and nobody cut it.
+    pub(crate) fn is_answer(&self) -> bool {
+        self.role == Role::Assistant && !self.has_tool_calls() && !self.metadata.contains_key(CUT)
     }
     pub fn text(role: Role, text: impl Into<String>) -> Self {
         Self {

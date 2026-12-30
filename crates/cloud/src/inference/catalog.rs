@@ -209,21 +209,6 @@ pub(super) fn pictures(value: &Value) -> (u64, u64) {
         _ => (0, 0),
     }
 }
-/// Text of this many bytes is about one token, counted low: the providers
-/// report more tokens than this for the same text.
-const BYTES_PER_TOKEN: u64 = 4;
-/// What a picture takes, counted low.
-const LIKELY_PICTURE_TOKENS: u64 = 1_000;
-pub(super) fn likely_tokens(bytes: u64) -> u64 {
-    bytes.div_ceil(BYTES_PER_TOKEN)
-}
-/// The input tokens of a request of `bytes`, whose [`pictures`] are given.
-/// Unlike the bound that `prepare` holds credits for, this is what the request
-/// likely takes: a stopped reply is charged by it, as the provider reports
-/// usage only at a reply's end.
-pub(super) fn likely_input(bytes: u64, (count, picture_bytes): (u64, u64)) -> u64 {
-    likely_tokens(bytes.saturating_sub(picture_bytes)) + count * LIKELY_PICTURE_TOKENS
-}
 pub(super) fn prepare(mut body: Value, models: &[Model]) -> Result<(Value, Model, i64), ApiError> {
     let object = body
         .as_object()
