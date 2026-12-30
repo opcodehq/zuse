@@ -253,6 +253,8 @@ public struct PullRequestReviewThread: Sendable, Hashable, Identifiable, Decodab
     diffSide = c.lenient(String.self, .diffSide) ?? ""
     comments = c.lenient([PullRequestComment].self, .comments) ?? []
   }
+  /// Unresolved, and about code that is still there (`ReviewThreadState` in crates/protocol).
+  public var isOpen: Bool { !isResolved && !isOutdated }
   /// The line people see: the current one, else where it was when written.
   public var displayLine: Int? { line ?? originalLine }
   public var displayStartLine: Int? { startLine ?? originalStartLine }

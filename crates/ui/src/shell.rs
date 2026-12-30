@@ -17960,12 +17960,6 @@ impl Render for Shell {
                 },
             ))
             .on_action(cx.listener(
-                |this, action: &crate::pull_request_detail::AddPullRequestContext, _, cx| {
-                    this.set_route(Route::Chat, cx);
-                    stage_prompt(this.chat(cx).composer().clone(), action.0.clone(), None, cx);
-                },
-            ))
-            .on_action(cx.listener(
                 |this, action: &crate::pull_request_detail::StagePullRequestContext, _, cx| {
                     this.set_route(Route::Chat, cx);
                     // An archived chat's footer has no chip row: the brief
@@ -19099,8 +19093,12 @@ mod exit_regressions {
         window
             .update(cx, |_, window, cx| {
                 window.dispatch_action(
-                    Box::new(crate::pull_request_detail::AddPullRequestContext(
-                        "Review feedback snapshot".into(),
+                    Box::new(crate::pull_request_detail::StagePullRequestContext(
+                        crate::context_items::ContextItem::new(
+                            "feedback",
+                            "2 open comments",
+                            "Review feedback snapshot",
+                        ),
                     )),
                     cx,
                 )
@@ -19124,9 +19122,12 @@ mod exit_regressions {
                 let composer = shell.chat(cx).composer().read(cx);
                 assert_eq!(
                     composer.input.read(cx).text(),
-                    "half-written reply\n\nReview feedback snapshot",
-                    "a draft already on the canvas stays above the prompt"
+                    "half-written reply",
+                    "a draft already on the canvas stays"
                 );
+                let staged = shell.state.read(cx).context_items(&composer.current_key);
+                assert_eq!(staged.len(), 1);
+                assert_eq!(staged[0].body, "Review feedback snapshot");
                 assert!(composer.focus_pending);
             })
             .unwrap();

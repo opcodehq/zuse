@@ -145,3 +145,38 @@ review-sent_count_plural =
     }
 
 review-write_another = 再写一次
+
+review-address = 交给智能体
+
+review-address_detail = 将此评论添加到你的消息，由智能体处理
+
+review-outdated = 已过时
+
+review-comment_on = { $place } 的评论
+
+review-comment_from = { $author } 的评论
+
+review-open_plural =
+    { $count ->
+       *[other] { $count } 条未解决
+    }
+
+review-open_comments_plural =
+    { $count ->
+       *[other] { $count } 条未解决的评论
+    }
+
+review-add_open_plural =
+    { $count ->
+       *[other] 将 { $count } 条未解决的评论添加到聊天
+    }
+
+review-outdated_plural =
+    { $count ->
+       *[other] { $count } 条已过时
+    }
+
+review-resolved_plural =
+    { $count ->
+       *[other] { $count } 条已解决
+    }

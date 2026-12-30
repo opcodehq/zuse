@@ -155,21 +155,36 @@ const item = (comment: ChangeRequestComment, kind: FeedbackItem["kind"], extra: 
   ...extra,
 });
 
+type ReviewThread = NonNullable<ChangeRequestDetail["reviewThreads"]>[number];
+
+/** A review thread as feedback; `resolved` counts a press GitHub hasn't shown yet. */
+export function threadFeedback(thread: ReviewThread, resolved = thread.isResolved): FeedbackItem | null {
+  const root = thread.comments[0];
+  return root ? item(root, "thread", { id: thread.id || root.id, path: thread.path || null, line: thread.line ?? null, replies: thread.comments.length - 1, resolved, outdated: thread.isOutdated }) : null;
+}
+
+/** Where a thread stands, as `ReviewThreadState` in crates/protocol: outdated ones are about lines that changed since. */
+export type ThreadState = "open" | "outdated" | "resolved";
+export const threadState = (thread: { resolved: boolean; outdated: boolean }): ThreadState => (thread.resolved ? "resolved" : thread.outdated ? "outdated" : "open");
+
+/** "6 outdated, 2 resolved": what is folded away, in words. */
+export function closedSummary(entries: readonly FeedbackItem[]) {
+  const outdated = entries.filter((entry) => threadState(entry) === "outdated").length;
+  const resolved = entries.length - outdated;
+  return [outdated && `${outdated} outdated`, resolved && `${resolved} resolved`].filter(Boolean).join(" · ");
+}
+
 /**
  * Actionable review feedback, oldest first: inline review threads and review bodies that request changes.
  * Conversation comments (deploy previews, CI and coverage summaries, review-bot walkthroughs) stay in Activity.
  * Open items need action; resolved and outdated threads sit apart.
  */
-export function groupFeedback(detail: ChangeRequestDetail) {
+export function groupFeedback(detail: ChangeRequestDetail, resolved: (thread: ReviewThread) => boolean = (thread) => thread.isResolved) {
   const all: FeedbackItem[] = [
-    ...(detail.reviewThreads ?? []).flatMap((thread) => {
-      const root = thread.comments[0];
-      if (!root) return [];
-      return [item(root, "thread", { id: thread.id || root.id, path: thread.path || null, line: thread.line ?? null, replies: thread.comments.length - 1, resolved: thread.isResolved, outdated: thread.isOutdated })];
-    }),
+    ...(detail.reviewThreads ?? []).flatMap((thread) => threadFeedback(thread, resolved(thread)) ?? []),
     ...detail.reviews.filter((review) => review.body.trim() && review.state.toUpperCase() === "CHANGES_REQUESTED").map((review) => item(review, "review")),
   ].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
-  return { open: all.filter((entry) => !entry.resolved && !entry.outdated), closed: all.filter((entry) => entry.resolved || entry.outdated) };
+  return { open: all.filter((entry) => threadState(entry) === "open"), closed: all.filter((entry) => threadState(entry) !== "open") };
 }
 
 const where = (entry: FeedbackItem) => (entry.path ? (entry.line ? `${entry.path}:${entry.line}` : entry.path) : null);

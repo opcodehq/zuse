@@ -84,6 +84,14 @@ pub(super) fn small_button(id: String, label: String, theme: &Theme) -> gpui::St
         .child(label)
 }
 
+/// A button with a face of its own, for what a thread can be asked to do.
+pub(super) fn soft_button(id: String, label: String, theme: &Theme) -> gpui::Stateful<gpui::Div> {
+    let face = widgets::action_button(theme, widgets::ActionTone::Filled);
+    button(face, id, label.clone(), theme)
+        .px(px(12.0))
+        .child(label)
+}
+
 /// A small button that is only an icon, and says what it does when pointed at.
 pub(super) fn glyph_button(
     id: String,

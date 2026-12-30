@@ -642,7 +642,7 @@ private fun PullRequestCommitEvent(commit: PullRequestCommit) {
 @Composable
 private fun PullRequestThreadCard(thread: PullRequestReviewThread) {
     var expanded by rememberSaveable(thread.id) { mutableStateOf<Boolean?>(null) }
-    val open = expanded ?: !thread.isResolved
+    val open = expanded ?: thread.isOpen
     val location = buildList {
             add(thread.path)
             val line = thread.displayLine

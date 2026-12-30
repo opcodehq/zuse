@@ -145,3 +145,38 @@ review-sent_count_plural =
     }
 
 review-write_another = もう一つ書く
+
+review-address = 対応を依頼
+
+review-address_detail = エージェントが対応できるよう、このコメントをメッセージに追加します
+
+review-outdated = 古い変更
+
+review-comment_on = { $place } へのコメント
+
+review-comment_from = { $author } のコメント
+
+review-open_plural =
+    { $count ->
+       *[other] 未解決 { $count } 件
+    }
+
+review-open_comments_plural =
+    { $count ->
+       *[other] 未解決のコメント { $count } 件
+    }
+
+review-add_open_plural =
+    { $count ->
+       *[other] 未解決の { $count } 件をチャットに追加
+    }
+
+review-outdated_plural =
+    { $count ->
+       *[other] 古い変更 { $count } 件
+    }
+
+review-resolved_plural =
+    { $count ->
+       *[other] 解決済み { $count } 件
+    }
