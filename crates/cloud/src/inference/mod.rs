@@ -514,7 +514,8 @@ impl Inference {
             // Only explicit request/auth/payment rejection proves no
             // generation was admitted. Provider billing details never reach
             // the chat: a 402 is its own code, nothing more.
-            if let Some(code) = rejection_code(response.status().as_u16()) {
+            let status = response.status().as_u16();
+            if let Some(code) = rejection_code(status, &refusal(response).await) {
                 ledger.release(owner, id).await?;
                 let event = format!(
                     "event: error\ndata: {{\"type\":\"error\",\"error\":{{\"code\":\"{code}\"}}}}\n\n"
@@ -712,12 +713,35 @@ pub async fn responses(
 ) -> Result<Response, ApiError> {
     responses_relay(state.store, state.runtime.as_deref(), headers, body, None).await
 }
+/// The code an upstream refusal names, or nothing. Only compared with known
+/// codes: the rest of the answer never leaves this function.
+async fn refusal(response: reqwest::Response) -> String {
+    let mut body = Vec::new();
+    let mut stream = response.bytes_stream();
+    let read = async {
+        while let Some(Ok(chunk)) = stream.next().await {
+            body.extend_from_slice(&chunk);
+            if body.len() > 64 * 1024 {
+                break;
+            }
+        }
+    };
+    let _ = tokio::time::timeout(Duration::from_secs(5), read).await;
+    let body: Value = serde_json::from_slice(&body).unwrap_or_default();
+    body["error"]["code"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned()
+}
 /// The chat-visible code for an upstream answer that admitted no
-/// generation, or `None` when one may have been admitted.
-pub(crate) fn rejection_code(status: u16) -> Option<&'static str> {
+/// generation, or `None` when one may have been admitted. `busy` is the only
+/// one the computer waits out (`busy` in the harness broker).
+pub(crate) fn rejection_code(status: u16, code: &str) -> Option<&'static str> {
     match status {
         402 => Some(zuse_protocol::cloud_catalog::INFERENCE_PAYMENT_REQUIRED),
-        400 | 401 | 403 | 404 | 422 | 429 => Some("inference_upstream_rejected"),
+        429 if code == "service_quota_exceeded" => Some("inference_upstream_quota"),
+        429 | 503 | 529 => Some("inference_upstream_busy"),
+        400 | 401 | 403 | 404 | 422 => Some("inference_upstream_rejected"),
         _ => None,
     }
 }

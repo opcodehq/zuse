@@ -678,8 +678,15 @@ fn provider_error(event: &Value) -> Error {
         .or_else(|| error["type"].as_str())
         .unwrap_or("");
     let (code, status) = match code {
-        "server_error" | "internal_server_error" | "overloaded_error" => (code, Some(503)),
-        "rate_limit_exceeded" | "rate_limit_error" => (code, Some(429)),
+        "server_error" | "internal_server_error" | "overloaded_error" | "server_is_overloaded"
+        | "slow_down" => (code, Some(503)),
+        "rate_limit_exceeded" | "rate_limit_error" | "throttling_error" => (code, Some(429)),
+        // Zuse's credits gateway: the provider was busy, or answered with an
+        // error or not at all. Nothing is charged for it (SILENT-7).
+        "inference_upstream_busy" => (code, Some(503)),
+        "inference_upstream_failed" | "inference_upstream_unreachable" | "upstream_unavailable" => {
+            (code, Some(502))
+        }
         "invalid_api_key" | "authentication_error" => (code, Some(401)),
         "insufficient_quota"
         | "context_length_exceeded"
@@ -687,7 +694,8 @@ fn provider_error(event: &Value) -> Error {
         | "invalid_request"
         | "permission_error"
         // Zuse's credits gateway: the provider refused payment, nothing ran.
-        | "inference_upstream_payment_required" => (code, None),
+        | "inference_upstream_payment_required"
+        | "inference_upstream_quota" => (code, None),
         _ => ("provider_stream_error", None),
     };
     Error::Model {
@@ -773,6 +781,30 @@ fn append(value: &mut Value, key: &str, next: &str, code: &str) -> Result<(), Er
 mod provider_error_tests {
     use super::*;
 
+    #[test]
+    fn the_credits_gateway_failures_are_asked_again() {
+        for (code, busy) in [
+            ("inference_upstream_busy", true),
+            ("overloaded_error", true),
+            ("inference_upstream_failed", false),
+            ("inference_upstream_unreachable", false),
+        ] {
+            let event = serde_json::json!({"type":"error","error":{"code":code}});
+            let Error::Model { code, status } = provider_error(&event) else {
+                panic!("{code} is a model error");
+            };
+            let wait = crate::broker::Retries::default().next(&code, status);
+            assert_eq!(wait.map(|wait| wait.busy), Some(busy), "{code}");
+        }
+        for code in ["inference_upstream_quota", "inference_upstream_rejected"] {
+            let event = serde_json::json!({"type":"error","error":{"code":code}});
+            let Error::Model { code, status } = provider_error(&event) else {
+                panic!("{code} is a model error");
+            };
+            let wait = crate::broker::Retries::default().next(&code, status);
+            assert_eq!(wait, None, "{code}");
+        }
+    }
     #[test]
     fn a_credits_payment_refusal_keeps_its_code() {
         let event = serde_json::json!({"type":"error","error":{"code":"inference_upstream_payment_required"}});

@@ -378,6 +378,7 @@ impl Harness for NativeHarness {
                 cancel,
                 text: Arc::new(|_| {}),
                 thinking: Arc::new(|_| {}),
+                busy: Arc::new(|| {}),
                 budget: Arc::new(OneRequest),
                 report: Arc::new(|_| {}),
             })
