@@ -290,6 +290,31 @@ async fn asking_first_nothing_leaves_without_the_owner() {
 }
 
 #[tokio::test]
+async fn phones_hear_of_a_card_while_it_is_news() {
+    let f = Fixture::new(LeadMode::Ask);
+    f.chat("a", "Run the tests?");
+    assert_eq!(f.list(&[f.stopped("a", 5)], f.now), 1);
+    let on_phones = |after: i64| {
+        let now = crate::now_ms() + after;
+        f.core.interns.lead_on_phones(now).unwrap()
+    };
+    assert!(on_phones(0).cards.is_empty(), "listed, but no card yet");
+    f.lead(answer("a")).unwrap();
+    assert!(on_phones(0).cards.contains_key("a"));
+    assert_eq!(
+        on_phones(0).coordinator,
+        Some(f.intern().coordinator_chat_id)
+    );
+    assert!(on_phones(ON_PHONES_MS + 1000).cards.is_empty());
+    f.owner(set_mode(LeadMode::Off)).unwrap();
+    assert!(on_phones(0).cards.is_empty(), "off is off");
+    f.owner(set_mode(LeadMode::Ask)).unwrap();
+    f.owner(send("a")).unwrap();
+    assert!(on_phones(0).cards.is_empty());
+    f.core.shutdown().await;
+}
+
+#[tokio::test]
 async fn auto_leaves_the_owners_choices_to_the_owner() {
     let f = Fixture::new(LeadMode::Auto);
     let shot = f.dir.path().join("shot.png");

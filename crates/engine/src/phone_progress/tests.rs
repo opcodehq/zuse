@@ -273,3 +273,29 @@ async fn a_phone_is_kept_once_and_can_leave() {
     assert!(kept().is_empty());
     fixture.core.shutdown().await;
 }
+
+#[test]
+fn a_chat_with_a_card_needs_the_person_and_the_lead_itself_works_unseen() {
+    let now = Utc::now();
+    let session = |chat: &str, status: &str| -> Session {
+        serde_json::from_value(serde_json::json!({
+            "chatId": chat, "deviceId": "here", "status": status, "updatedAt": now,
+            "startedAt": now, "lastCompletedTurnAt": now,
+        }))
+        .unwrap()
+    };
+    let shown = now.timestamp_millis() - 1;
+    let lead = LeadOnPhones {
+        coordinator: Some("lead".into()),
+        cards: [(CHAT.to_owned(), shown)].into(),
+    };
+    let state = |chat, status| {
+        let state = shown_state(&session(chat, status), &lead, now)?;
+        Some((state.0, state.1.timestamp_millis()))
+    };
+    assert_eq!(state(CHAT, "idle"), Some((ProgressState::Waiting, shown)));
+    // It went on, whatever the card still says.
+    assert_eq!(state(CHAT, "working").unwrap().0, ProgressState::Working);
+    assert_eq!(state("other", "idle").unwrap().0, ProgressState::Done);
+    assert_eq!(state("lead", "working"), None);
+}

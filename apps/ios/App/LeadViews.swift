@@ -228,12 +228,11 @@ private struct LeadDeck: View {
   let openFile: OpenChatFile
   let openChat: (SessionRow) -> Void
   @Binding var replying: String?
-  @State private var picked: String?
   @State private var height: CGFloat = 0
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {
-    let index = cases.firstIndex { $0.id == picked } ?? 0
+    let index = cases.firstIndex { $0.id == workspace.lead.leadPicked } ?? 0
     let card = cases[index]
     let behind = min(2, cases.count - 1)
     ScrollView {
@@ -251,12 +250,12 @@ private struct LeadDeck: View {
           workspace: workspace, card: card, typing: typing, tallest: tallest,
           pages: cases.count > 1 ? (index: index, count: cases.count) : nil,
           step: { by in
-            picked = cases[(index + by + cases.count) % cases.count].id
+            workspace.lead.leadPicked = cases[(index + by + cases.count) % cases.count].id
           },
           openFile: openFile, openChat: openChat
         ) { focused in
           if focused {
-            picked = card.id
+            workspace.lead.leadPicked = card.id
             replying = card.id
           } else if replying == card.id {
             replying = nil

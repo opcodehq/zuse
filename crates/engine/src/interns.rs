@@ -30,6 +30,7 @@ mod team_memory;
 mod turn_prompt;
 mod turns;
 
+pub(crate) use lead::LeadOnPhones;
 pub use remote_files::{MigrationRejected, RemoteFile, RemoteFiles, RemoteListing};
 pub use remote_threads::{
     CloudThread, RemoteThread, RemoteThreads, ThreadMessage, ThreadTranscript,

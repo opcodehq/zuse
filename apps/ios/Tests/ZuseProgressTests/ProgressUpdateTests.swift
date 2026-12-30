@@ -113,7 +113,9 @@ private func update(_ chats: ProgressChat...) -> ProgressUpdate {
 }
 
 @Test func linksNameTheirChat() {
-  #expect(ChatLink.chat(in: chat("s_1:a-b", .working).link) == "s_1:a-b")
+  let (working, waiting) = (chat("s_1:a-b", .working).link, chat("s_1:a-b", .waiting).link)
+  #expect(ChatLink.chat(in: working) == "s_1:a-b" && !ChatLink.waits(in: working))
+  #expect(ChatLink.chat(in: waiting) == "s_1:a-b" && ChatLink.waits(in: waiting))
   #expect(ChatLink.chat(in: URL(string: "zuse://share")!) == nil)
   #expect(ChatLink.chat(in: URL(string: "https://chat/a")!) == nil)
 }

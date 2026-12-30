@@ -149,6 +149,50 @@ pub(super) fn hydrate(db: &Connection, intern: &mut Intern) -> Result<()> {
     Ok(())
 }
 
+/// A card stays on the owner's phone this long. The question it asks isn't
+/// urgent, and it waits in the lead's chat for as long as it takes.
+const ON_PHONES_MS: i64 = 60 * 60_000;
+
+/// What phones hear of the lead.
+#[derive(Default)]
+pub(crate) struct LeadOnPhones {
+    /// Its own chat.
+    pub coordinator: Option<String>,
+    /// The chats with a card that is still news, and since when.
+    pub cards: std::collections::HashMap<String, i64>,
+}
+
+impl Interns {
+    pub(crate) fn lead_on_phones(&self, now: i64) -> Result<LeadOnPhones> {
+        let db = self
+            .inner
+            .db
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Intern storage unavailable"))?;
+        let state: Option<String> = db
+            .prepare_cached("SELECT state FROM interns WHERE id=?1")?
+            .query_row([INTERN_ID], |row| row.get(0))
+            .optional()?;
+        let Some(state) = state else {
+            return Ok(LeadOnPhones::default());
+        };
+        let intern: Intern = serde_json::from_str(&state)?;
+        let cards = if leading(&intern).is_none_or(|mode| mode == LeadMode::Off) {
+            Default::default()
+        } else {
+            db.prepare_cached(
+                "SELECT chat,shown FROM intern_lead_cases WHERE state='waiting' AND shown>?1",
+            )?
+            .query_map([now - ON_PHONES_MS], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?
+        };
+        Ok(LeadOnPhones {
+            coordinator: Some(intern.coordinator_chat_id),
+            cards,
+        })
+    }
+}
+
 /// What other Interns may do and the lead may not, unless its owner does it.
 pub(super) fn check_allowed(intern: &Intern, action: &InternAction, owner: bool) -> Result<()> {
     if owner || intern.lead.is_none() {

@@ -55,6 +55,8 @@ struct WorkspaceView: View {
   @State private var linkedInvitation: String?
   /// A chat opened from the lock screen or a widget, until the lists have it.
   @State private var linkedChat: String?
+  /// It was opened to answer it.
+  @State private var linkedChatWaits = false
   @State private var addingToMessage = false
   @State private var choosingModel = false
   @State private var choosingReasoning = false
@@ -201,6 +203,14 @@ struct WorkspaceView: View {
       workspace.openCloud(chat)
     }
   }
+  /// Where a link leads once that is known. A chat that waits for an answer the lead has ready
+  /// opens on the lead's card.
+  private func linkedPlace(_ id: String) -> Sharing.Chat.Place? {
+    guard let place = workspace.linkedChat(id) else { return nil }
+    guard linkedChatWaits, case .computer = place else { return place }
+    if workspace.leadCard(for: id) != nil { return workspace.leadChat.map { .computer($0) } }
+    return workspace.lead.loaded ? place : nil
+  }
   private func closeSheets() {
     addingToMessage = false
     connectionMethod = nil
@@ -251,7 +261,11 @@ struct WorkspaceView: View {
       }
       .onOpenURL { url in
         if url == ShareInbox.link { return workspace.sharing.refresh() }
-        if let chat = ChatLink.chat(in: url) { return linkedChat = chat }
+        if let chat = ChatLink.chat(in: url) {
+          linkedChatWaits = ChatLink.waits(in: url)
+          linkedChat = chat
+          return
+        }
         #if os(iOS)
           if let link = workspace.homeWidgets.link(in: url) { return openURL(link) }
         #endif
@@ -628,12 +642,18 @@ struct WorkspaceView: View {
   private var observedWorkspace: some View {
     navigatedWorkspace
       .task(id: linkedChat) {
+        guard linkedChat != nil, (try? await Task.sleep(for: .seconds(4))) != nil else { return }
+        // A computer that can't say whether its lead has a card doesn't keep the chat closed.
+        linkedChatWaits = false
         // By then something else is being done.
-        guard linkedChat != nil, (try? await Task.sleep(for: .seconds(20))) != nil else { return }
+        guard (try? await Task.sleep(for: .seconds(16))) != nil else { return }
         linkedChat = nil
       }
-      .onChange(of: linkedChat.flatMap(workspace.linkedChat) != nil) { _, listed in
-        guard listed, let id = linkedChat, let place = workspace.linkedChat(id) else { return }
+      .onChange(of: linkedChat.flatMap(linkedPlace) != nil) { _, listed in
+        guard listed, let id = linkedChat, let place = linkedPlace(id) else { return }
+        if linkedChatWaits, let card = workspace.leadCard(for: id) {
+          workspace.lead.leadPicked = card.id
+        }
         linkedChat = nil
         closeSheets()
         open(place)

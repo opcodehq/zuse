@@ -393,6 +393,9 @@ class InternStore(private val workspace: WorkspaceViewModel) {
     val leadCases: List<LeadCase>
         get() = lead?.lead?.cases.orEmpty().filter { it.id !in leadAnswered }
 
+    /** The card on top; without one, the chat that waits longest. */
+    var leadPicked by mutableStateOf<String?>(null)
+
     var leadChanging by mutableStateOf(false)
         private set
 

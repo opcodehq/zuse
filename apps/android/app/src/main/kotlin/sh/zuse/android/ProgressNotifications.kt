@@ -24,7 +24,7 @@ import sh.zuse.core.ProgressUpdate
 /** Opens a chat, or Zuse when there is none to open. */
 internal fun openChatIntent(context: Context, chat: ProgressChat?): PendingIntent {
     val intent = Intent(context, MainActivity::class.java).setAction(Intent.ACTION_VIEW)
-    if (chat != null) intent.data = chatLink(chat.id)
+    if (chat != null) intent.data = chatLink(chat.id, waits = chat.state == ProgressState.Waiting)
     return PendingIntent.getActivity(
         context,
         0,

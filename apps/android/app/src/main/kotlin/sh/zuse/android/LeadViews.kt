@@ -221,9 +221,9 @@ private fun LeadDeck(
     tallest: Dp,
     onReplying: (Boolean) -> Unit,
 ) {
-    var picked by rememberSaveable { mutableStateOf<String?>(null) }
-    val index = maxOf(0, cases.indexOfFirst { it.id == picked })
-    val step = { by: Int -> picked = cases[(index + by + cases.size) % cases.size].id }
+    val store = workspace.interns
+    val index = maxOf(0, cases.indexOfFirst { it.id == store.leadPicked })
+    val step = { by: Int -> store.leadPicked = cases[(index + by + cases.size) % cases.size].id }
     val behind = minOf(2, cases.size - 1)
     val base = MaterialTheme.colorScheme.background
     val edge = MaterialTheme.colorScheme.outlineVariant
@@ -279,7 +279,7 @@ private fun LeadDeck(
                         },
                     onReplying = {
                         // A card that leaves takes its own focus with it; it must not end the next one's.
-                        if (it) picked = case.id
+                        if (it) store.leadPicked = case.id
                         onReplying(it)
                     },
                 )

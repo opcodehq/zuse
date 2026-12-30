@@ -9,7 +9,9 @@ import androidx.core.graphics.drawable.IconCompat
 import sh.zuse.core.ChatRow
 
 /** The link that opens a chat, from a shortcut or a share. */
-fun chatLink(chatId: String): Uri = Uri.Builder().scheme("zuse").authority("chat").appendPath(chatId).build()
+/** [waits]: it is opened to answer it, which may be done from a card of the lead's. */
+fun chatLink(chatId: String, waits: Boolean = false): Uri =
+    Uri.Builder().scheme("zuse").authority("chat").appendPath(chatId).apply { if (waits) encodedQuery("waits") }.build()
 
 /** Recent chats offered by Android itself: in the share sheet and under the app's icon. */
 object ShareShortcuts {

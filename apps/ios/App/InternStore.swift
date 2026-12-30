@@ -308,6 +308,8 @@ struct UnconfirmedInternCommand: Identifiable, Equatable {
   private var leadAnswered: Set<String> = []
   /// What the owner wrote on each card, kept until it is sent.
   var leadDrafts: [String: String] = [:]
+  /// The card on top; without one, the chat that waits longest.
+  var leadPicked: String?
   private(set) var leadChanging = false
   /// Cards can be answered faster than a computer confirms them, so they go one after the other.
   @ObservationIgnored private var leadTurn: Task<Intern?, Never>?

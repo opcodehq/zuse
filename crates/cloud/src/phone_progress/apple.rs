@@ -197,7 +197,9 @@ fn requests<'a>(phone: &'a Phone, push: &Push, now: i64) -> Vec<Request<'a>> {
             // Apple hands the app a token to update it with.
             payload["aps"]["input-push-token"] = json!(1);
             // Apple asks for an alert with a start.
-            payload["aps"]["alert"] = json!({"title": "Zuse", "body": "Working"});
+            if push.buzz.is_none() {
+                payload["aps"]["alert"] = json!({"title": "Zuse", "body": "Working"});
+            }
             activity(Target::Start, token, payload);
         }
         // The phone shows no Live Activity.
@@ -366,6 +368,13 @@ mod tests {
         assert_eq!(aps["event"], "start");
         assert_eq!(aps["attributes-type"], ATTRIBUTES);
         assert_eq!(aps["content-state"]["working"], 1);
+        assert_eq!(aps["alert"]["body"], "Working");
+        let needed = push(Step::Start, Some(ProgressState::Waiting));
+        let sent = requests(&on, &needed, NOW);
+        assert_eq!(
+            sent[0].payload["aps"]["alert"]["body"],
+            "Waiting on your input"
+        );
 
         let shown = phone(true, true);
         let update = push(Step::Update, Some(ProgressState::Waiting));

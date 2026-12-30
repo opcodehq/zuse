@@ -947,6 +947,7 @@ impl EngineCore {
             ),
             workspace.clone(),
             sessions.clone(),
+            interns.clone(),
         );
         let shared_chats = shared_chats::SharedChats::open(
             profile.store_root(),

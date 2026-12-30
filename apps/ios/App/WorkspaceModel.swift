@@ -105,6 +105,9 @@ private struct CloudLaunch {
     return listed.first { $0.connected && $0.interns.lead != nil } ?? primary
   }
   var lead: InternStore { leadComputer?.interns ?? noInterns }
+  func leadCard(for chat: String) -> LeadCase? {
+    lead.leadCases.first { $0.chatId == chat }
+  }
   /// The Lead's conversation.
   var leadChat: SessionRow? {
     lead.lead.map {
