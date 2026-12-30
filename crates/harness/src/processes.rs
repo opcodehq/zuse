@@ -780,8 +780,9 @@ impl Processes {
     }
     pub async fn stop(&self, id: &str, agent: &str) -> Result<(), Error> {
         let entry = self.own(id, agent)?;
+        let _waiting = Waiting::on(&entry);
         mark_stop(&entry, ProcessStatus::Cancelled);
-        await_done(entry).await;
+        await_done(entry.clone()).await;
         Ok(())
     }
     pub async fn interrupt_agents(&self, ids: &[String]) {
