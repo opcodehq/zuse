@@ -4,7 +4,7 @@ use super::{approval_payload, operands, shell};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use url::Url;
-use zuse_harness::native_tools::permission::sensitive;
+use zuse_harness::sensitive_path::sensitive;
 use zuse_protocol::permission::{
     FileAccess, FileScope, GrantChoice, PermissionGrant, RuleEffect, ToolApproval,
 };
