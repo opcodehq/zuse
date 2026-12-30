@@ -326,6 +326,75 @@ async fn model_usage_shares_the_plan_allowance_and_stops_at_the_cap() {
 
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_credited_request_gives_its_charge_back_once() {
+    let pool = database().await;
+    sqlx::query("INSERT INTO zuse_rust_control_owners VALUES('billing',$1,'rust',1,0)")
+        .bind(CLOUD)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let control = BillingControl::from_pool(pool.clone(), vec![CLOUD.into()])
+        .with_model_usage_rate(DEFAULT_RATE);
+    let now = chrono::Utc::now().timestamp_millis();
+    subscribe(&control, CLOUD, now - DAY).await;
+    let period_id = period(&pool, CLOUD).await["period_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for (id, cost) in [("mistake", 700_000), ("wanted", 200_000)] {
+        let one = request(id, 1_000_000);
+        control.reserve_model_usage(CLOUD, &one, now).await.unwrap();
+        control
+            .settle_model_usage(CLOUD, &one.request_id, cost, now)
+            .await
+            .unwrap();
+    }
+    let used = async || {
+        let mut conn = pool.acquire().await.unwrap();
+        plans::usage_totals(&mut conn, &period_id).await.unwrap().0
+    };
+    let credit = async |requests: &[String], apply| {
+        control
+            .credit_model_usage(CLOUD, "give-back", "test-credit", requests, apply, now)
+            .await
+    };
+    let mistake = ["inference:mistake".to_owned()];
+
+    // The plan shows the amount and writes nothing.
+    let planned = credit(&mistake, false).await.unwrap();
+    assert_eq!((planned.applied, planned.credit_micros), (false, 700_000));
+    assert_eq!(used().await, 900_000);
+    assert_eq!(ledger(&pool, CLOUD, "included-allowance").await, 900_000);
+
+    // One unknown request refuses the whole run.
+    let unknown = [mistake[0].clone(), "inference:missing".to_owned()];
+    assert_eq!(
+        credit(&unknown, true).await.unwrap_err().code,
+        "billing_credit_entry_not_found"
+    );
+    assert_eq!(used().await, 900_000);
+
+    // Applied: the charge is back in the allowance, our own cost stays.
+    assert!(credit(&mistake, true).await.unwrap().applied);
+    assert_eq!(used().await, 200_000);
+    assert_eq!(ledger(&pool, CLOUD, MODEL_USAGE).await, 200_000);
+    assert_eq!(ledger(&pool, CLOUD, "included-allowance").await, 200_000);
+    assert_eq!(ledger(&pool, CLOUD, "provider-cost").await, 900_000);
+
+    // Never twice, and a late repeat of the settlement charges nothing.
+    assert_eq!(
+        credit(&mistake, true).await.unwrap_err().code,
+        "billing_credit_entry_already_corrected"
+    );
+    control
+        .settle_model_usage(CLOUD, &mistake[0], 700_000, now)
+        .await
+        .unwrap();
+    assert_eq!(used().await, 200_000);
+}
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
 async fn a_member_limit_caps_that_members_model_spend() {
     const ORG: &str = "organization:acme";
     let pool = database().await;
