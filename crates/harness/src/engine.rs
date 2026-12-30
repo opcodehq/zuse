@@ -45,14 +45,14 @@ fn child_result(text: &str) -> bool {
     let line = text.lines().next().unwrap_or_default();
     line.starts_with("Child ") && (line.ends_with(") Completed:") || line.ends_with(") Error:"))
 }
+fn ended(child: &Agent) -> bool {
+    matches!(child.status, Status::Completed | Status::Error)
+}
 /// What the children finished and their parent has not heard yet.
 fn finished_children(state: &mut Checkpoint) -> Vec<Message> {
     let mut messages = Vec::new();
     for child in &mut state.agents {
-        if child.parent_id.is_some()
-            && !child.completed_delivery
-            && matches!(child.status, Status::Completed | Status::Error)
-        {
+        if child.parent_id.is_some() && !child.completed_delivery && ended(child) {
             messages.push(Message::text(
                 Role::User,
                 format!(
@@ -1465,7 +1465,14 @@ impl Engine {
                     completion(done, cancel).await?;
                 }
             }
-            return Ok(self.agent_list(Some(agent_id)).await.into());
+            let list = self.agent_list(Some(agent_id)).await;
+            // Read here, so no message brings it again. Saved with the result.
+            for child in &mut self.0.state.lock().await.agents {
+                if ids.contains(&child.id) && ended(child) {
+                    child.completed_delivery = true;
+                }
+            }
+            return Ok(list.into());
         }
         if call.name == "spawn_agent" {
             let message = field("message")?;
@@ -1575,7 +1582,23 @@ impl Engine {
     }
     async fn agent_list(&self, parent: Option<&str>) -> String {
         let state = self.0.state.lock().await;
-        let list=state.agents.iter().filter(|a|parent.is_none_or(|p|state.descendant(&a.id,p))).map(|a|json!({"id":a.id,"parentId":a.parent_id,"name":a.name,"status":a.status,"summary":a.summary})).collect::<Vec<_>>();
+        let mut list = vec![];
+        for agent in &state.agents {
+            if parent.is_some_and(|parent| !state.descendant(&agent.id, parent)) {
+                continue;
+            }
+            let mut entry = json!({
+                "id": agent.id,
+                "parentId": agent.parent_id,
+                "name": agent.name,
+                "status": agent.status,
+            });
+            // Its parent has read what it reported.
+            if !agent.completed_delivery && !agent.summary.is_empty() {
+                entry["summary"] = json!(agent.summary);
+            }
+            list.push(entry);
+        }
         json!(list).to_string()
     }
     /// End root generation while retaining independent child runners and
