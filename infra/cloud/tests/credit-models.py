@@ -37,6 +37,10 @@ class CreditModels(unittest.TestCase):
             "closed": {"readMicrosPerMillion": 10_000, "writeMicrosPerMillion": 125_000},
             "open": {"readMicrosPerMillion": 20_000, "writeMicrosPerMillion": 100_000},
         })
+        # A key that pays twice the public rate pays twice for kept text too.
+        served["data"][1]["pricing"] = {"input": 0.2}
+        self.assertEqual(credit_models.cache_prices({"data": rates}, served)["open"],
+                         {"readMicrosPerMillion": 40_000, "writeMicrosPerMillion": 200_000})
 
 
 if __name__ == "__main__":

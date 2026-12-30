@@ -64,12 +64,13 @@ def cache_prices(rates, models):
     out = {}
     for rate in rates["data"]:
         model, read = listed.get(rate["id"]), rate.get("cachedInputPerMillionTokens")
-        if model is None or read is None:
+        if model is None or read is None or not rate["inputPerMillionTokens"]:
             continue
         price = model["inputMicrosPerMillion"]
         closed = rate["id"].startswith(("anthropic/", "openai/"))
         out[model["id"]] = {
-            "readMicrosPerMillion": min(round(read * 1_000_000), price),
+            # A key with its own rate gets the same share off.
+            "readMicrosPerMillion": min(round(price * read / rate["inputPerMillionTokens"]), price),
             "writeMicrosPerMillion": round(price * 1.25) if closed else price,
         }
     return out

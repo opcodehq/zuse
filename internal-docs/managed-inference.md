@@ -133,7 +133,10 @@ itself and reads it again for a tenth to a fiftieth of the price; nothing needs
 to be asked for. A usage names three parts of `input_tokens`: `cached_tokens`
 were read, `cache_write_tokens` are kept from now on, and the rest is new.
 `Model::cost` prices each. Write the prices with
-`infra/cloud/credit_models.py rates.json models.json cache`.
+`infra/cloud/credit_models.py rates.json models.json cache`. The price for
+text that is kept from now on is not in the provider's list and differs by key
+(2026-12-30: a quarter more than new text for GPT models on the production key,
+the same as new text on the staging key), so check it against the log below.
 
 The hold assumes that nothing was kept, as nobody can know before the reply. A
 stopped reply has no usage: what the chat's last request to the model sent
