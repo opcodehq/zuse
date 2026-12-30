@@ -16,6 +16,7 @@ import { FindBar, type FindHost } from "./Find";
 import { InputDock, pendingInput } from "./Input";
 import { TurnStatus, WorkingTrailer } from "./parts";
 import { Rail, RAIL_MIN_WIDTH, railTicks } from "./Rail";
+import { RewindQuestion } from "./Rewind";
 import { ActivityGroup } from "./Activity";
 import { activityEvents, slotEvents } from "./events";
 import { chatReferences, ownerIntern, WaitingBar } from "./ReferenceMarkdown";
@@ -454,6 +455,7 @@ function ChatTranscript(props: { chatId: string }) {
           </div>
         </Show>
       </div>
+      <RewindQuestion />
       <Annotations mounted={keys} chatId={props.chatId} scroller={() => scroller} onSelection={holdSelection} onEditing={setAnnotating} />
       {/* What an Intern asks sits right above the message box, so it never scrolls away. */}
       <Show when={intern()} fallback={<InputDock chatId={props.chatId} />}>

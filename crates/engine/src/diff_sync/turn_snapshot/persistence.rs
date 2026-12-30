@@ -49,10 +49,10 @@ fn saved_root(data: &Path) -> PathBuf {
 fn record_path(data: &Path, chat: &str) -> PathBuf {
     saved_root(data).join(format!("{:x}.json", Sha256::digest(chat.as_bytes())))
 }
-fn fail(message: &str) -> EngineError {
+pub(super) fn fail(message: &str) -> EngineError {
     EngineError::Other(message.into())
 }
-fn private_dir(path: &Path) -> Result<(), EngineError> {
+pub(super) fn private_dir(path: &Path) -> Result<(), EngineError> {
     std::fs::create_dir_all(path)?;
     #[cfg(unix)]
     {
@@ -120,7 +120,7 @@ static OPEN: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashMap<PathBuf, std::sync::Weak<ObjectStore>>>,
 > = std::sync::LazyLock::new(Default::default);
 
-fn open_store(dir: PathBuf, repository_objects: &Path) -> Arc<ObjectStore> {
+pub(super) fn open_store(dir: PathBuf, repository_objects: &Path) -> Arc<ObjectStore> {
     let mut open = crate::diff_sync::lock(&OPEN);
     if let Some(store) = open.get(&dir).and_then(std::sync::Weak::upgrade) {
         return store;
@@ -149,7 +149,9 @@ impl TreeSnapshot {
         self.store.persistent.store(false, Ordering::Release);
     }
     pub(in crate::diff_sync) fn skipped_path(&self, path: &str) -> bool {
-        let p = path.as_bytes();
+        self.skips(path.as_bytes())
+    }
+    pub(super) fn skips(&self, p: &[u8]) -> bool {
         self.skipped.iter().any(|skip| {
             p == skip
                 || p.strip_prefix(skip.as_slice())
@@ -165,30 +167,7 @@ impl TreeSnapshot {
     ) -> Result<Self, EngineError> {
         // Corrupt metadata remains available for recovery, even after a later turn.
         let _ = read_record(data, chat)?;
-        let listed = capture_git(
-            root,
-            &[
-                "rev-parse",
-                "--path-format=absolute",
-                "--git-path",
-                "objects",
-            ],
-            16 * 1024,
-        )
-        .await?;
-        let repository_objects =
-            PathBuf::from(path_argument(strip_newline(listed.stdout.as_slice())));
-        // An unborn branch has no commit: the pack then carries everything.
-        let commit = match capture_git(
-            root,
-            &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
-            1024,
-        )
-        .await
-        {
-            Ok(head) => Some(commit_id(&head.stdout)?),
-            Err(_) => None,
-        };
+        let (repository_objects, commit) = repository(root).await?;
         self.write_pack(data, chat, root, root, at, repository_objects, commit)
             .await?
             .publish(data)
@@ -222,22 +201,65 @@ impl TreeSnapshot {
     ) -> Result<Unpublished, EngineError> {
         let parent = std::path::absolute(saved_root(data))?;
         private_dir(&parent)?;
-        private_dir(&parent.join("objects"))?;
+        let (store_id, store) = self
+            .pack_into(
+                &parent.join("objects"),
+                cwd,
+                &repository_objects,
+                commit,
+                None,
+                MAX_SAVED_BYTES,
+            )
+            .await?;
+        Ok(Unpublished {
+            record: Record {
+                version: 1,
+                chat_id: chat.into(),
+                root: root.into(),
+                repository_objects,
+                store_id,
+                tree: self.tree.clone(),
+                skipped: (*self.skipped).clone(),
+                at,
+            },
+            snapshot: Self {
+                tree: self.tree.clone(),
+                store,
+                skipped: self.skipped.clone(),
+            },
+        })
+    }
+    /// Pack this tree, and `staged` when given, into a new store below
+    /// `parent`, leaving out what `commit` holds. Dropping the store removes it
+    /// unless it is made persistent.
+    pub(super) async fn pack_into(
+        &self,
+        parent: &Path,
+        cwd: &Path,
+        repository_objects: &Path,
+        commit: Option<String>,
+        staged: Option<&str>,
+        limit: u64,
+    ) -> Result<(String, Arc<ObjectStore>), EngineError> {
+        private_dir(parent)?;
         let id = uuid::Uuid::new_v4().to_string();
-        let dir = parent.join("objects").join(&id);
+        let dir = parent.join(&id);
         private_dir(&dir)?;
         private_dir(&dir.join("objects"))?;
         private_dir(&dir.join("objects/pack"))?;
         let store = Arc::new(ObjectStore {
             dir,
-            alternates: alternates_value(&[&repository_objects]),
+            alternates: alternates_value(&[repository_objects]),
             _base: None,
             persistent: AtomicBool::new(false),
         });
         let mut wanted = format!("{}\n", self.tree());
+        if let Some(staged) = staged {
+            wanted.push_str(&format!("{staged}\n"));
+        }
         // Where the ref cannot be written, the pack carries everything instead.
         if let Some(commit) = commit
-            && pin(&store.dir, &id, &repository_objects, &commit)
+            && pin(&store.dir, &id, repository_objects, &commit)
                 .await
                 .is_ok()
         {
@@ -282,39 +304,45 @@ impl TreeSnapshot {
             bytes += entry.metadata()?.len();
             packs.push(entry.path());
         }
-        if bytes > MAX_SAVED_BYTES {
+        if bytes > limit {
             return Err(fail("Latest-turn objects exceed their storage limit."));
         }
         for pack in packs {
             std::fs::File::open(pack)?.sync_all()?;
         }
         #[cfg(unix)]
-        for path in [
-            &pack_dir,
-            &store.objects_dir(),
-            &store.dir,
-            &parent.join("objects"),
-        ] {
+        for path in [&pack_dir, &store.objects_dir(), &store.dir, parent] {
             std::fs::File::open(path)?.sync_all()?;
         }
-        Ok(Unpublished {
-            record: Record {
-                version: 1,
-                chat_id: chat.into(),
-                root: root.into(),
-                repository_objects,
-                store_id: id,
-                tree: self.tree.clone(),
-                skipped: (*self.skipped).clone(),
-                at,
-            },
-            snapshot: Self {
-                tree: self.tree.clone(),
-                store,
-                skipped: self.skipped.clone(),
-            },
-        })
+        Ok((id, store))
     }
+}
+/// Where `root` keeps its objects, and its commit. An unborn branch has none:
+/// a pack then carries everything.
+pub(super) async fn repository(root: &Path) -> Result<(PathBuf, Option<String>), EngineError> {
+    let listed = capture_git(
+        root,
+        &[
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-path",
+            "objects",
+        ],
+        16 * 1024,
+    )
+    .await?;
+    let objects = PathBuf::from(path_argument(strip_newline(listed.stdout.as_slice())));
+    let commit = match capture_git(
+        root,
+        &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
+        1024,
+    )
+    .await
+    {
+        Ok(head) => Some(commit_id(&head.stdout)?),
+        Err(_) => None,
+    };
+    Ok((objects, commit))
 }
 impl Unpublished {
     /// Point the chat's record at this pack. Synchronous: nothing can interrupt

@@ -1089,6 +1089,7 @@ impl Composer {
         rows.extend(self.held_send_row(&theme, cx).map(TrayRow::Pill));
         rows.extend(self.connection_row(cx).map(TrayRow::Pill));
         rows.extend(self.attachment_limit_row(cx).map(TrayRow::Pill));
+        rows.extend(self.rewind_row(&theme, cx).map(TrayRow::Pill));
         rows.extend(self.project_creation_row(&theme, cx).map(TrayRow::Pill));
         rows.extend(
             self.attachment_row(&theme, window, cx)

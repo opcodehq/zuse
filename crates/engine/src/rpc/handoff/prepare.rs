@@ -24,7 +24,7 @@ pub fn same_folder(title: &str) -> String {
     format!("“{title}” is working in the same folder.")
 }
 
-pub(super) struct Prepared {
+pub(in crate::rpc) struct Prepared {
     pub chat: zuse_protocol::Chat,
     /// Holds the folder's chats still until the capture has read it.
     pub fence: crate::sessions::HandoffFence,
@@ -92,7 +92,53 @@ pub(super) fn queued_rows(
         .collect()
 }
 
+/// Another chat of this computer whose folder holds, or is inside, a chat's.
+pub(in crate::rpc) struct Neighbour {
+    pub id: String,
+    pub title: String,
+    /// It works in the folder itself or below it.
+    pub inside: bool,
+}
+
 impl EngineRpc {
+    pub(in crate::rpc) async fn chats_in_folder(
+        &self,
+        chat: &zuse_protocol::Chat,
+        folder: PathBuf,
+    ) -> Result<Vec<Neighbour>, RpcError> {
+        let others: Vec<(String, Option<String>, String)> = self
+            .workspace
+            .read_chats()
+            .map_err(|e| RpcError::Failed(e.to_string()))?
+            .into_iter()
+            .filter(|other| {
+                other.id != chat.id && other.device_id == chat.device_id && !other.archived
+            })
+            .filter_map(|other| Some((other.id, other.title, other.cwd?)))
+            .collect();
+        let scratch = self.repos.scratch_root();
+        tokio::task::spawn_blocking(move || {
+            let root = capture_root(&folder);
+            others
+                .into_iter()
+                .filter_map(|(id, title, folder)| {
+                    let folder = crate::repos::map_chat_cwd(&folder, &scratch).ok()?;
+                    let folder = PathBuf::from(folder);
+                    let folder = std::fs::canonicalize(&folder).unwrap_or(folder);
+                    overlaps(&folder, &root).then(|| Neighbour {
+                        id,
+                        title: title
+                            .filter(|t| !t.trim().is_empty())
+                            .unwrap_or_else(|| "Another chat".into()),
+                        inside: folder.starts_with(&root),
+                    })
+                })
+                .collect()
+        })
+        .await
+        .map_err(|_| RpcError::Failed("The chat's folder could not be checked.".into()))
+    }
+
     /// Make `chat_id` safe to capture and fence its folder. `stop`: a running
     /// turn of the chat is stopped (queue paused, held messages kept queued)
     /// and settled. Without it a running turn refuses with [`CHAT_RUNNING`],
@@ -117,38 +163,13 @@ impl EngineRpc {
             .cwd
             .clone()
             .ok_or_else(|| RpcError::Failed("This chat has no working folder.".into()))?;
-        let others: Vec<(String, Option<String>, String)> = self
-            .workspace
-            .read_chats()
-            .map_err(failed)?
-            .into_iter()
-            .filter(|other| other.id != chat.id && other.device_id == device && !other.archived)
-            .filter_map(|other| Some((other.id, other.title, other.cwd?)))
-            .collect();
-        let scratch = self.repos.scratch_root();
         // Folders are resolved before the computer-wide lock is taken.
-        let neighbours = tokio::task::spawn_blocking(move || {
-            let root = capture_root(Path::new(&cwd));
-            others
-                .into_iter()
-                .filter(|(_, _, folder)| {
-                    let Ok(folder) = crate::repos::map_chat_cwd(folder, &scratch) else {
-                        return false;
-                    };
-                    let folder = PathBuf::from(folder);
-                    let folder = std::fs::canonicalize(&folder).unwrap_or(folder);
-                    overlaps(&folder, &root)
-                })
-                .map(|(id, title, _)| {
-                    let title = title
-                        .filter(|t| !t.trim().is_empty())
-                        .unwrap_or_else(|| "Another chat".into());
-                    (id, title)
-                })
-                .collect::<Vec<_>>()
-        })
-        .await
-        .map_err(|_| RpcError::Failed("Checkpoint preparation failed.".into()))?;
+        let neighbours = self
+            .chats_in_folder(&chat, PathBuf::from(cwd))
+            .await?
+            .into_iter()
+            .map(|other| (other.id, other.title))
+            .collect::<Vec<_>>();
         if stop {
             self.doc_host
                 .clone()
@@ -163,7 +184,7 @@ impl EngineRpc {
         }
     }
 
-    async fn fence_and_stop(
+    pub(in crate::rpc) async fn fence_and_stop(
         &self,
         chat_id: &str,
         elsewhere: &str,
@@ -242,7 +263,7 @@ impl EngineRpc {
             }
             if tokio::time::Instant::now() >= deadline {
                 return Err(RpcError::Failed(
-                    "This turn did not stop in time. Try the handoff again.".into(),
+                    "This turn did not stop in time. Try again.".into(),
                 ));
             }
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;

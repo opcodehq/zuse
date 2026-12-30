@@ -1059,7 +1059,7 @@ pub enum WorkspaceFileChangeKind {
     Renamed,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DiffFileSummary {
     pub path: String,

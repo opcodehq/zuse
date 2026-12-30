@@ -172,6 +172,15 @@ impl DraftTake {
         self._hold.as_ref().map(Rc::downgrade).unwrap_or_default()
     }
 
+    /// Names everything besides the words.
+    pub(super) fn item_ids(&self) -> impl Iterator<Item = &str> {
+        let files = self.files.iter().map(|it| it.id.as_str());
+        files
+            .chain(self.captures.iter().map(|it| it.id.as_str()))
+            .chain(self.comments.iter().map(|it| it.id.as_str()))
+            .chain(self.contexts.iter().map(|it| it.id.as_str()))
+    }
+
     pub(crate) fn text(&self) -> &str {
         &self.text
     }
@@ -199,6 +208,10 @@ impl DraftTake {
     /// The same files in another form (scaled down for upload).
     pub(crate) fn replace_files(&mut self, files: Vec<StagedAttachment>) {
         self.files = files;
+    }
+
+    pub(crate) fn set_captures(&mut self, captures: Vec<CapturedAppshot>) {
+        self.captures = captures;
     }
 
     pub(crate) fn remove_file(&mut self, id: &str) {
@@ -444,6 +457,18 @@ impl DraftStore {
             .any(|file| file.mention == Some(index) && !file.workspace_handoff)
     }
 
+    /// Take a returned message out of `key`'s own draft again: the files and
+    /// captures in `items`, and its words, which leaves `text`.
+    pub(super) fn withdraw(&mut self, key: &str, items: &HashSet<String>, text: String) {
+        self.on_own_draft(key, |store| {
+            let draft = store.draft(key);
+            draft.files.retain(|file| !items.contains(&file.id));
+            draft.captures.retain(|it| !items.contains(&it.id));
+            draft.text = text;
+            store.prune(key);
+        });
+    }
+
     /// Take the files and captures of `key` along with `text` (which holds
     /// the chips of those files) to another computer's composer. Undo that
     /// brings a chip back here restages its file.
@@ -575,19 +600,47 @@ impl DraftStore {
     /// them. Returns the taken text for the caller to place. While a queued
     /// message's edit has the editor, they join the draft it set aside.
     pub(crate) fn hand_back(&mut self, take: DraftTake, to: &str, drain: &[&str]) -> String {
+        self.on_own_draft(to, |store| store.hand_back_here(take, to, drain))
+    }
+
+    /// A message that was not taken from `key`'s draft is about to be handed
+    /// back to it: stage its files there now, numbered after the ones that
+    /// `live_text` may mention. Returns the rest, its chips renumbered.
+    pub(crate) fn number_after(
+        &mut self,
+        key: &str,
+        mut take: DraftTake,
+        live_text: &str,
+    ) -> DraftTake {
+        let carried = CarriedDraft {
+            text: std::mem::take(&mut take.text),
+            files: std::mem::take(&mut take.files),
+            captures: std::mem::take(&mut take.captures),
+        };
+        take.text = self.on_own_draft(key, |store| {
+            let mut carried = carried;
+            attachments::pair_with_chips(&carried.text, &mut carried.files);
+            store.carry_in(key, carried, live_text)
+        });
+        take
+    }
+
+    /// Run `change` on `key`'s own draft, also while a queued message's edit
+    /// has set it aside.
+    fn on_own_draft<T>(&mut self, key: &str, change: impl FnOnce(&mut Self) -> T) -> T {
         let edit = self
             .set_aside
-            .take_if(|(aside, _)| aside == to)
-            .map(|(_, draft)| self.drafts.insert(to.to_owned(), draft));
-        let text = self.hand_back_here(take, to, drain);
+            .take_if(|(aside, _)| aside == key)
+            .map(|(_, draft)| self.drafts.insert(key.to_owned(), draft));
+        let result = change(self);
         if let Some(edit) = edit {
-            let draft = self.drafts.remove(to).unwrap_or_default();
-            self.set_aside = Some((to.to_owned(), draft));
+            let draft = self.drafts.remove(key).unwrap_or_default();
+            self.set_aside = Some((key.to_owned(), draft));
             if let Some(edit) = edit {
-                self.drafts.insert(to.to_owned(), edit);
+                self.drafts.insert(key.to_owned(), edit);
             }
         }
-        text
+        result
     }
 
     /// Put `text` ahead of what `key`'s saved draft says, unless it says it
@@ -802,6 +855,24 @@ mod tests {
         // Undo on the source brings the chip and its file back.
         assert!(from.reconcile("", &[1]));
         assert!(from.files("").iter().any(|file| file.mention == Some(1)));
+    }
+
+    #[test]
+    fn returned_files_of_the_same_name_keep_their_own_chips() {
+        let link = |index| attachment_mentions::attachment_mention_link(index, Some("notes.md"));
+        let mut store = DraftStore::default();
+        store.stage("chat", vec![file("own.txt")], Some(""));
+        let files = vec![file("notes.md"), file("notes.md")];
+        let ids: Vec<_> = files.iter().map(|file| file.id.clone()).collect();
+        let sent = format!("{} then {}", link(1), link(2));
+        let take = store.number_after("chat", DraftTake::detached(sent, files), "");
+        assert_eq!(take.text(), format!("{} then {}", link(2), link(3)));
+        let numbered = store.files("chat").iter().skip(1);
+        let numbered: Vec<_> = numbered.map(|it| (it.id.clone(), it.mention)).collect();
+        assert_eq!(
+            numbered,
+            [(ids[0].clone(), Some(2)), (ids[1].clone(), Some(3))]
+        );
     }
 
     fn png() -> StagedAttachment {

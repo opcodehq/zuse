@@ -54,6 +54,75 @@ native-start_fresh = Start fresh
 # Start a new conversation from this conversation’s history; unrelated to a repository fork.
 native-fork_chat = Fork chat
 
+# Context: transcript, tooltip of the pencil under a message you sent: the chat goes back to before it, and its text returns to the message box.
+native-edit_from_here = Edit from here
+
+# Context: dialog title before going back to an earlier message.
+native-rewind_title = Edit from here?
+
+# Context: same dialog.
+native-rewind_body = The chat and its agent go back to just before this message. You can undo that until you send something new.
+
+# Context: same dialog, when the agent is working.
+native-rewind_stops_work = The agent is still working. It will stop.
+
+# Context: same dialog, heading of a list of files. $count (number).
+native-rewind_files_changed_plural =
+    { $count ->
+        [one] 1 file changed since then
+       *[other] { $count } files changed since then
+    }
+
+# Context: same dialog, last line of that list. $count (number): files not named.
+native-rewind_more_files_plural =
+    { $count ->
+        [one] and 1 more
+       *[other] and { $count } more
+    }
+
+# Context: same dialog, under the list of files.
+native-rewind_files_note = Putting them back also undoes your own edits. Commits, pushes and anything outside this folder stay.
+
+# Context: same dialog, button: go back and leave the files as they are now.
+native-rewind_keep_files = Keep files
+
+# Context: same dialog, button: go back and return the files to how they were before the message.
+native-rewind_put_back = Put files back
+
+# Context: same dialog, button when files stay as they are.
+native-rewind_go_back = Go back
+
+# Context: same dialog, why files can't be put back.
+native-rewind_files_no_worktree = Your files stay as they are now. Zuse can put them back only in a worktree.
+
+# Context: same dialog, why files can't be put back.
+native-rewind_files_shared = Your files stay as they are now, because another chat uses this worktree.
+
+# Context: same dialog, why files can't be put back. A Git merge or rebase stopped at conflicts.
+native-rewind_files_conflicts = Your files stay as they are now, because a merge or rebase isn't finished.
+
+# Context: same dialog, why files can't be put back.
+native-rewind_files_no_copy = Your files stay as they are now. Zuse has no copy of them from before this message.
+
+# Context: composer tray, next to Undo. $count (number): sent messages removed from the chat.
+native-rewind_went_back_plural =
+    { $count ->
+        [one] Went back 1 message
+       *[other] Went back { $count } messages
+    }
+
+# Context: composer tray, after "Went back 1 message": the files were put back as well.
+native-rewind_files_too = Files were put back too
+
+# Context: notice after going back or undoing it. $names (string): file paths.
+native-rewind_files_left = Left as they were: { $names }
+
+# Context: notice when an agent chat could not go back to an earlier message. $error (string): why.
+native-rewind_failed = Couldn't go back: { $error }
+
+# Context: notice when going back could not be undone. $error (string): why.
+native-rewind_undo_failed = Couldn't undo: { $error }
+
 native-preview_generated_image = Preview generated image
 
 native-loading_generated_image = Loading generated image…

@@ -565,10 +565,46 @@ pub struct ModelContext {
     pub binary_version: Option<String>,
 }
 
+/// Just before one of the prompts a session received.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionCut {
+    pub session_id: String,
+    pub cwd: String,
+    /// What the user sent; the session may hold it with context in front.
+    pub prompt: String,
+    /// How many prompts of the chat end like this one.
+    pub alike: usize,
+    /// How many of those were sent after this one.
+    pub alike_after: usize,
+}
+
+impl SessionCut {
+    /// Which of the session's own prompts, oldest first, is the one meant.
+    /// `None` unless the session and the chat agree on how often it was sent:
+    /// cutting at a wrong place would lose messages the chat still shows.
+    pub fn position<'a>(&self, prompts: impl IntoIterator<Item = &'a str>) -> Option<usize> {
+        let alike: Vec<usize> = prompts
+            .into_iter()
+            .enumerate()
+            .filter(|(_, prompt)| prompt.trim_end().ends_with(self.prompt.trim_end()))
+            .map(|(at, _)| at)
+            .collect();
+        (alike.len() == self.alike && !self.prompt.trim().is_empty())
+            .then(|| alike[self.alike - 1 - self.alike_after])
+    }
+}
+
 #[async_trait]
 pub trait Harness: Send + Sync {
     fn id(&self) -> HarnessId;
     fn display_name(&self) -> &str;
+    /// A new session that knows everything the old one did before a prompt,
+    /// and nothing after. The old one stays as it is, so going back can be
+    /// undone. `None` when the agent cannot do that, or not at this prompt:
+    /// a fresh session then reads the kept messages instead.
+    async fn fork_session_before(&self, _cut: &SessionCut) -> Result<Option<String>, HarnessError> {
+        Ok(None)
+    }
     /// Reject undeliverable prompts before accepting a live mailbox message.
     fn validate_prompt(&self, _prompt: &str) -> Result<(), HarnessError> {
         Ok(())

@@ -72,6 +72,75 @@ native-start_fresh = 新しく始める
 # Context: application-owned interface text; do not translate paths or product names.
 native-fork_chat = チャットを分岐
 
+# Context: transcript, tooltip of the pencil under a message you sent: the chat goes back to before it, and its text returns to the message box.
+native-edit_from_here = ここから編集
+
+# Context: dialog title before going back to an earlier message.
+native-rewind_title = ここから編集しますか？
+
+# Context: same dialog.
+native-rewind_body = チャットとエージェントは、このメッセージの直前に戻ります。新しく送信するまでは元に戻せます。
+
+# Context: same dialog, when the agent is working.
+native-rewind_stops_work = エージェントはまだ作業中です。作業は停止します。
+
+# Context: same dialog, heading of a list of files. $count (number).
+native-rewind_files_changed_plural =
+    { $count ->
+        [one] その後 1 件のファイルが変更されました
+       *[other] その後 { $count } 件のファイルが変更されました
+    }
+
+# Context: same dialog, last line of that list. $count (number): files not named.
+native-rewind_more_files_plural =
+    { $count ->
+        [one] ほか 1 件
+       *[other] ほか { $count } 件
+    }
+
+# Context: same dialog, under the list of files.
+native-rewind_files_note = ファイルを戻すと、あなた自身の編集も取り消されます。コミット、プッシュ、このフォルダーの外にあるものは残ります。
+
+# Context: same dialog, button: go back and leave the files as they are now.
+native-rewind_keep_files = ファイルをそのままにする
+
+# Context: same dialog, button: go back and return the files to how they were before the message.
+native-rewind_put_back = ファイルを戻す
+
+# Context: same dialog, button when files stay as they are.
+native-rewind_go_back = 戻る
+
+# Context: same dialog, why files can't be put back.
+native-rewind_files_no_worktree = ファイルは今のまま残ります。Zuse がファイルを戻せるのはワークツリーの中だけです。
+
+# Context: same dialog, why files can't be put back.
+native-rewind_files_shared = 別のチャットがこのワークツリーを使っているため、ファイルは今のまま残ります。
+
+# Context: same dialog, why files can't be put back. A Git merge or rebase stopped at conflicts.
+native-rewind_files_conflicts = マージまたはリベースが終わっていないため、ファイルは今のまま残ります。
+
+# Context: same dialog, why files can't be put back.
+native-rewind_files_no_copy = ファイルは今のまま残ります。このメッセージより前のコピーがありません。
+
+# Context: composer tray, next to Undo. $count (number): sent messages removed from the chat.
+native-rewind_went_back_plural =
+    { $count ->
+        [one] メッセージ 1 件分戻りました
+       *[other] メッセージ { $count } 件分戻りました
+    }
+
+# Context: composer tray, after "Went back 1 message": the files were put back as well.
+native-rewind_files_too = ファイルも戻しました
+
+# Context: notice after going back or undoing it. $names (string): file paths.
+native-rewind_files_left = そのまま残したファイル: { $names }
+
+# Context: notice when an agent chat could not go back to an earlier message. $error (string): why.
+native-rewind_failed = 戻れませんでした: { $error }
+
+# Context: notice when going back could not be undone. $error (string): why.
+native-rewind_undo_failed = 元に戻せませんでした: { $error }
+
 # Context: application-owned interface text; do not translate paths or product names.
 native-preview_generated_image = 生成画像をプレビュー
 

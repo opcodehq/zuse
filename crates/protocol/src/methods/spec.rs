@@ -8,8 +8,8 @@
 use super::*;
 use crate::{
     automation, cloud_orchestration, computer_tasks, control, creation_source, custom_acp,
-    external_chat, handoff, interns, machine_setup, permission, project_creation, t3_import, usage,
-    usage_prices,
+    external_chat, handoff, interns, machine_setup, permission, project_creation, rewind,
+    t3_import, usage, usage_prices,
 };
 use serde_json::Value;
 use std::collections::HashMap;
@@ -471,6 +471,23 @@ pub const METHODS: &[Method] = &[
         .guest_blocked()
         .activity()
         .feature("session forked"),
+    m(rewind::PREVIEW_REWIND)
+        .device()
+        .guest_blocked()
+        .deadline(60)
+        .read(),
+    m(rewind::REWIND_CHAT)
+        .device()
+        .guest_blocked()
+        .deadline(120)
+        .activity()
+        .feature("message edited"),
+    m(rewind::UNDO_REWIND)
+        .device()
+        .guest_blocked()
+        .deadline(120)
+        .activity()
+        .feature("message edit undone"),
     m(WATCH_DOC_MESSAGES).device().stream().read(),
     m(FOCUS_CHAT).activity(),
     m(WATCH_QUEUE)

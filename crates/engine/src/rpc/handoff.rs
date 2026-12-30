@@ -23,6 +23,7 @@ pub struct ChatCapture {
 pub const CHAT_RUNNING: &str = "cloud_handoff_chat_running";
 
 mod prepare;
+pub(super) use prepare::Neighbour;
 use prepare::queued_rows;
 pub use prepare::{HandoffTurn, same_folder};
 

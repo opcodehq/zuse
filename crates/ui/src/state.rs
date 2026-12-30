@@ -262,6 +262,7 @@ struct CachedTranscript {
     entries: Vec<SessionMessageEntry>,
     context_usage: Option<zuse_protocol::ContextUsage>,
     thread_goal: Option<zuse_protocol::ThreadGoal>,
+    rewind: Option<zuse_protocol::rewind::RewindMark>,
     bytes: usize,
     history: NativeHistory,
 }
@@ -1599,6 +1600,11 @@ pub struct AppState {
     pub(crate) message_notes: HashMap<String, MessageNote>,
     pub context_usage: Option<zuse_protocol::ContextUsage>,
     pub(crate) thread_goal: Option<zuse_protocol::ThreadGoal>,
+    /// The last time the selected chat went back to an earlier message, while
+    /// its computer can still undo it.
+    pub(crate) rewind: Option<zuse_protocol::rewind::RewindMark>,
+    /// The message "Edit from here" is working on.
+    pub(crate) going_back_to: Option<String>,
     /// The selected chat has a transcript from a `WatchDocMessages` reset
     /// (including a retained reset from an earlier visit). An
     /// empty transcript is otherwise indistinguishable from the pre-replay
@@ -1850,6 +1856,8 @@ impl AppState {
             queue_paused: None,
             context_usage: None,
             thread_goal: None,
+            rewind: None,
+            going_back_to: None,
             transcript_replayed: false,
             transcript_history: NativeHistory::default(),
             transcript_baselines: HashMap::new(),
@@ -2524,6 +2532,7 @@ impl AppState {
             self.transcript.clear();
             self.context_usage = None;
             self.thread_goal = None;
+            self.rewind = None;
             self.transcript_revision = self.transcript_revision.wrapping_add(1);
             self.transcript_replayed = false;
             self.transcript_history = NativeHistory::default();
@@ -3642,6 +3651,19 @@ impl AppState {
             .is_some_and(|device| device.supports(capability))
     }
 
+    /// Whether the selected chat offers "Edit from here": its computer knows
+    /// how, and the chat is that computer's to change. The server decides
+    /// what a cloud chat holds, and an Intern keeps its own record.
+    pub(crate) fn can_go_back(&self) -> bool {
+        self.selected_chat_row().is_some_and(|chat| {
+            !chat.archived
+                && !self.hosted_on_cloud_computer
+                && self.chat_moved(&chat.id).is_none()
+                && self.coordinator_for_chat(&chat.id).is_none()
+                && self.device_supports(&chat.device_id, zuse_protocol::rewind::CAPABILITY)
+        })
+    }
+
     pub fn chat_host_supports(&self, chat_id: &str, capability: &str) -> bool {
         self.chats
             .iter()
@@ -3890,6 +3912,13 @@ impl AppState {
         update: zuse_doc::TranscriptUpdate,
         cx: &mut Context<Self>,
     ) -> Result<(), TranscriptDesync> {
+        // Going back takes messages out on purpose: they are not late.
+        if update.rewind.is_some()
+            && self.rewind != update.rewind
+            && let Some(chat) = &self.selected_chat
+        {
+            self.confirmed_echoes.remove(chat);
+        }
         self.receive_transcript_frame(update.frame, cx)?;
         if let Some(doc_id) = self.selected_chat.clone()
             && self.apply_rejected_sends(&doc_id, &update.rejected_sends)
@@ -3899,6 +3928,10 @@ impl AppState {
         if let (Some(doc_id), Some(baseline)) = (&self.selected_chat, update.replay_baseline) {
             self.transcript_baselines
                 .insert(doc_id.clone(), Arc::new(baseline));
+        }
+        if self.rewind != update.rewind {
+            self.rewind = update.rewind;
+            cx.notify();
         }
         if self.thread_goal != update.thread_goal {
             self.thread_goal = update.thread_goal;
@@ -4092,6 +4125,13 @@ impl AppState {
             .filter(|it| first.is_none_or(|first| it.created_at >= first.created_at))
             .filter(|it| !self.transcript.iter().any(|row| row.id == it.id))
             .collect()
+    }
+
+    /// Whether the chat itself holds the shown message `id`: not one still on
+    /// its way, nor one that ended without running.
+    pub(crate) fn holds_message(&self, id: &str) -> bool {
+        let mut elsewhere = self.pending_echoes().iter().chain(&self.unrun);
+        !elsewhere.any(|it| it.id == id) || self.transcript.iter().any(|row| row.id == id)
     }
 
     /// Drop an echo (send failed — the prompt returns to the draft).
@@ -5781,6 +5821,7 @@ impl AppState {
                 self.pending_sends.clear();
                 self.context_usage = None;
                 self.thread_goal = None;
+                self.rewind = None;
                 self.upload_progress = None;
                 self.transfers.clear();
                 self.chat_changes.clear();
@@ -5875,6 +5916,7 @@ impl AppState {
         self.prepared_transcripts.clear();
         self.context_usage = None;
         self.thread_goal = None;
+        self.rewind = None;
         self.transcript_revision = self.transcript_revision.wrapping_add(1);
         self.transcript_replayed = false;
         self.transcript_history = NativeHistory::default();
@@ -7131,6 +7173,7 @@ impl AppState {
                     entries,
                     context_usage: self.context_usage,
                     thread_goal: self.thread_goal.take(),
+                    rewind: self.rewind.take(),
                     history: self.transcript_history.clone(),
                     bytes,
                 });
@@ -7168,6 +7211,7 @@ impl AppState {
         self.transcript.clear();
         self.context_usage = None;
         self.thread_goal = None;
+        self.rewind = None;
         self.transcript_revision = self.transcript_revision.wrapping_add(1);
         self.transcript_replayed = false;
         self.transcript_history = NativeHistory::default();
@@ -7190,6 +7234,7 @@ impl AppState {
             self.transcript = cached.entries;
             self.context_usage = cached.context_usage;
             self.thread_goal = cached.thread_goal;
+            self.rewind = cached.rewind;
             self.transcript_replayed = true;
         }
         self.transcript_task = None;
@@ -9672,6 +9717,7 @@ mod tests {
             frame: TranscriptFrame::reset(&[]),
             context_usage: None,
             thread_goal: None,
+            rewind: None,
             replay_baseline: None,
             rejected_sends: vec![zuse_doc::RejectedSend {
                 message_id: "sent-message".into(),
@@ -9749,6 +9795,7 @@ mod tests {
                 frame: TranscriptFrame::reset(&[user_entry(id)]),
                 context_usage: None,
                 thread_goal: None,
+                rewind: None,
                 replay_baseline: None,
                 rejected_sends: Vec::new(),
             };
@@ -10480,6 +10527,7 @@ mod tests {
                         count: 1,
                     },
                     thread_goal: None,
+                    rewind: None,
                     context_usage: Some(zuse_protocol::ContextUsage {
                         tokens: Some(1200),
                         window: Some(100_000),

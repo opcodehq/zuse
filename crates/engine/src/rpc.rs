@@ -71,6 +71,7 @@ mod mcp_apps;
 mod message_search;
 mod phone_widgets;
 pub(crate) mod port_tunnels;
+mod rewind;
 mod running;
 mod simulators;
 mod storage;
@@ -2328,7 +2329,7 @@ fn doc_message_envelopes(
             rx,
             None::<crate::doc_host::TranscriptSnapshot>,
             doc,
-            (None, None, Vec::<zuse_doc::RejectedSend>::new()),
+            (None, None, Vec::<zuse_doc::RejectedSend>::new(), None),
             zuse_doc::TranscriptBaseline::default(),
             window,
             None,
@@ -2337,7 +2338,7 @@ fn doc_message_envelopes(
             mut rx,
             mut prev,
             doc,
-            (mut previous_usage, mut previous_goal, mut previous_rejected),
+            (mut previous_usage, mut previous_goal, mut previous_rejected, mut previous_rewind),
             mut opening_baseline,
             mut window,
             mut previous_history,
@@ -2434,10 +2435,12 @@ fn doc_message_envelopes(
                 // deltas — skip the frame entirely.
                 let usage = doc.context_usage();
                 let thread_goal = doc.thread_goal();
+                let rewind = doc.rewind();
                 let rejected_sends = rejected_sends_for_doc(&doc);
                 if frame.is_empty_delta()
                     && usage == previous_usage
                     && thread_goal == previous_goal
+                    && rewind == previous_rewind
                     && rejected_sends == previous_rejected
                     && replay_baseline.is_none()
                     && history == previous_history
@@ -2446,6 +2449,7 @@ fn doc_message_envelopes(
                 }
                 previous_usage = usage;
                 previous_goal = thread_goal.clone();
+                previous_rewind = rewind.clone();
                 previous_rejected = rejected_sends.clone();
                 let outgoing_history = if history == previous_history {
                     None
@@ -2457,6 +2461,7 @@ fn doc_message_envelopes(
                     frame,
                     context_usage: usage,
                     thread_goal,
+                    rewind,
                     replay_baseline,
                     rejected_sends,
                 };
@@ -2471,7 +2476,12 @@ fn doc_message_envelopes(
                         rx,
                         prev,
                         doc,
-                        (previous_usage, previous_goal, previous_rejected),
+                        (
+                            previous_usage,
+                            previous_goal,
+                            previous_rejected,
+                            previous_rewind,
+                        ),
                         opening_baseline,
                         window,
                         previous_history,
@@ -2535,6 +2545,7 @@ async fn opening_doc_messages_typed_stream(
                 frame: zuse_doc::TranscriptFrame::reset(&entries),
                 context_usage: handle.doc().context_usage(),
                 thread_goal: handle.doc().thread_goal(),
+                rewind: handle.doc().rewind(),
                 replay_baseline: Some(zuse_doc::TranscriptBaseline::capture(&entries)),
                 rejected_sends: rejected_sends_for_doc(handle.doc()),
             },
@@ -5652,6 +5663,15 @@ impl EngineRpc {
                 self.doc_host.persist_fork(&target).map_err(failed)?;
                 self.workspace.import_chat_row(&chat).map_err(failed)?;
                 RpcReply::value(&chat)
+            }
+            zuse_protocol::rewind::PREVIEW_REWIND => {
+                RpcReply::value(&self.preview_rewind(parse_params(params)?).await?)
+            }
+            zuse_protocol::rewind::REWIND_CHAT => {
+                RpcReply::value(&self.rewind_chat(parse_params(params)?).await?)
+            }
+            zuse_protocol::rewind::UNDO_REWIND => {
+                RpcReply::value(&self.undo_rewind(parse_params(params)?).await?)
             }
             methods::FOCUS_CHAT => {
                 let p: ChatParams = parse_params(params)?;

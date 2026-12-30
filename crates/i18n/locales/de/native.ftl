@@ -72,6 +72,75 @@ native-start_fresh = Neu beginnen
 # Context: application-owned interface text; do not translate paths or product names.
 native-fork_chat = Chat verzweigen
 
+# Context: transcript, tooltip of the pencil under a message you sent: the chat goes back to before it, and its text returns to the message box.
+native-edit_from_here = Ab hier bearbeiten
+
+# Context: dialog title before going back to an earlier message.
+native-rewind_title = Ab hier bearbeiten?
+
+# Context: same dialog.
+native-rewind_body = Der Chat und sein Agent kehren zum Stand direkt vor dieser Nachricht zurück. Du kannst das rückgängig machen, bis du etwas Neues sendest.
+
+# Context: same dialog, when the agent is working.
+native-rewind_stops_work = Der Agent arbeitet noch. Er wird angehalten.
+
+# Context: same dialog, heading of a list of files. $count (number).
+native-rewind_files_changed_plural =
+    { $count ->
+        [one] 1 Datei hat sich seitdem geändert
+       *[other] { $count } Dateien haben sich seitdem geändert
+    }
+
+# Context: same dialog, last line of that list. $count (number): files not named.
+native-rewind_more_files_plural =
+    { $count ->
+        [one] und 1 weitere
+       *[other] und { $count } weitere
+    }
+
+# Context: same dialog, under the list of files.
+native-rewind_files_note = Beim Zurücksetzen gehen auch deine eigenen Änderungen verloren. Commits, Pushes und alles außerhalb dieses Ordners bleiben.
+
+# Context: same dialog, button: go back and leave the files as they are now.
+native-rewind_keep_files = Dateien behalten
+
+# Context: same dialog, button: go back and return the files to how they were before the message.
+native-rewind_put_back = Dateien zurücksetzen
+
+# Context: same dialog, button when files stay as they are.
+native-rewind_go_back = Zurückgehen
+
+# Context: same dialog, why files can't be put back.
+native-rewind_files_no_worktree = Deine Dateien bleiben, wie sie jetzt sind. Zuse kann sie nur in einem Worktree zurücksetzen.
+
+# Context: same dialog, why files can't be put back.
+native-rewind_files_shared = Deine Dateien bleiben, wie sie jetzt sind, weil ein anderer Chat diesen Worktree nutzt.
+
+# Context: same dialog, why files can't be put back. A Git merge or rebase stopped at conflicts.
+native-rewind_files_conflicts = Deine Dateien bleiben, wie sie jetzt sind, weil ein Merge oder Rebase noch nicht fertig ist.
+
+# Context: same dialog, why files can't be put back.
+native-rewind_files_no_copy = Deine Dateien bleiben, wie sie jetzt sind. Zuse hat keine Kopie von ihnen vor dieser Nachricht.
+
+# Context: composer tray, next to Undo. $count (number): sent messages removed from the chat.
+native-rewind_went_back_plural =
+    { $count ->
+        [one] 1 Nachricht zurückgegangen
+       *[other] { $count } Nachrichten zurückgegangen
+    }
+
+# Context: composer tray, after "Went back 1 message": the files were put back as well.
+native-rewind_files_too = Dateien wurden auch zurückgesetzt
+
+# Context: notice after going back or undoing it. $names (string): file paths.
+native-rewind_files_left = Unverändert gelassen: { $names }
+
+# Context: notice when an agent chat could not go back to an earlier message. $error (string): why.
+native-rewind_failed = Zurückgehen nicht möglich: { $error }
+
+# Context: notice when going back could not be undone. $error (string): why.
+native-rewind_undo_failed = Rückgängig machen nicht möglich: { $error }
+
 # Context: application-owned interface text; do not translate paths or product names.
 native-preview_generated_image = Generiertes Bild anzeigen
 

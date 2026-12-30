@@ -9,6 +9,9 @@ use std::sync::Weak;
 const START_DELAY: Duration = Duration::from_secs(30);
 /// Between two rewrites, so a long list never keeps a disk busy.
 const PAUSE: Duration = Duration::from_millis(250);
+/// Files from before a message go this long after the chat's last message,
+/// except those that Undo still needs.
+const KEEP_MESSAGE_FILES: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 impl CheckoutDiffSync {
     /// The chat was deleted: free its base in the background.
@@ -37,9 +40,18 @@ async fn upkeep(inner: &Weak<DiffSyncInner>, pause: Duration) {
     let Some(data) = inner.upgrade().map(|i| i.repos.data_dir().to_path_buf()) else {
         return;
     };
-    let chats = tokio::task::spawn_blocking(move || saved_chats(&data))
-        .await
-        .unwrap_or_default();
+    let (chats, with_message_files) =
+        tokio::task::spawn_blocking(move || (saved_chats(&data), message_files::chats(&data)))
+            .await
+            .unwrap_or_default();
+    for chat in with_message_files {
+        let Some(inner) = inner.upgrade() else { return };
+        if inner.workspace.chat_deleted(&chat) {
+            put_back::forget_message_files(&inner, &chat).await;
+        } else {
+            put_back::expire_message_files(&inner, &chat, KEEP_MESSAGE_FILES).await;
+        }
+    }
     for chat in chats {
         let Some(inner) = inner.upgrade() else { return };
         // Only a recorded deletion counts. A chat this workspace cannot see may
@@ -61,6 +73,8 @@ async fn upkeep(inner: &Weak<DiffSyncInner>, pause: Duration) {
 }
 
 async fn forget(inner: &Arc<DiffSyncInner>, chat: &str) {
+    put_back::forget_message_files(inner, chat).await;
+    crate::rewind::Removed::forget(inner.repos.data_dir(), chat);
     let turn = lock(&inner.turn_gates)
         .entry(chat.to_owned())
         .or_default()
@@ -186,5 +200,42 @@ mod tests {
         assert!(!dir.exists());
         assert!(sync.turn_snapshot("kept").is_none());
         sync.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn quiet_chats_keep_only_the_files_that_undo_needs() {
+        use message_files::{MessageFiles, Undo};
+        let temp = tempfile::tempdir().unwrap();
+        let (root, repos, data) = fixture(temp.path()).await;
+        let month = Duration::from_secs(30 * 24 * 60 * 60);
+        for (chat, undo, old) in [
+            ("quiet", false, true),
+            ("undo", true, true),
+            ("recent", false, false),
+        ] {
+            let files = MessageFiles::of(&data, chat).unwrap();
+            let snapshot = snapshot_tree(&repos, &root).await.unwrap();
+            files.keep("m1", &root, &snapshot).await.unwrap();
+            if undo {
+                let mut index = files.load().unwrap();
+                index.undo = Some(Undo {
+                    before: files.pack(&root, &snapshot, None).await.unwrap(),
+                    put_back: index.before("m1").unwrap().clone(),
+                    edited: Default::default(),
+                });
+                files.save(&index).unwrap();
+            }
+            if old {
+                files.age(month * 2);
+            }
+            files.expire(month).unwrap();
+            let index = files.load().unwrap();
+            assert_eq!(index.before("m1").is_some(), !old, "{chat}");
+            assert_eq!(index.undo.is_some(), undo, "{chat}");
+            if let Some(undo) = index.undo {
+                files.open(&undo.before).unwrap();
+                files.open(&undo.put_back).unwrap();
+            }
+        }
     }
 }

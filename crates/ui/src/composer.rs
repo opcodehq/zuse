@@ -81,6 +81,7 @@ mod message_recall;
 mod moved;
 pub use editing::StashedPrompt;
 mod project_creation;
+mod rewind;
 mod send_plan;
 pub(crate) mod tray;
 pub use chip::ChipKind;
@@ -6940,6 +6941,7 @@ struct ProfileDrafts {
     retired_cloud_canvas_keys: HashSet<String>,
     known_cloud_canvas_keys: HashSet<String>,
     cloud_canvas_scope: Option<(Option<String>, Option<String>)>,
+    returned: HashMap<String, rewind::Returned>,
 }
 
 pub struct Composer {
@@ -6957,6 +6959,8 @@ pub struct Composer {
     /// The plan review after a plan-mode turn, while it replaces the composer.
     plan_review: plan_review::PlanReview,
     plan_review_focus: FocusHandle,
+    /// "Edit from here" on this composer's chat.
+    rewind: rewind::Rewind,
     /// Tray notices opened to show their whole message.
     readable_notices: tray::ReadableNotices,
     /// New cloud chats still being created in tabs that are not in front,
@@ -8100,6 +8104,7 @@ impl Composer {
             focus_computer_approval: false,
             plan_review: Default::default(),
             plan_review_focus: cx.focus_handle(),
+            rewind: Default::default(),
             readable_notices: Default::default(),
             parked_launches: HashMap::new(),
             parked_launch_run: false,
@@ -8771,6 +8776,7 @@ impl Composer {
     /// raw image bytes, and a deleted chat's stage could never be sent again.
     pub fn purge_chat(&mut self, chat_id: &str, cx: &mut Context<Self>) {
         self.drafts.discard(chat_id);
+        self.rewind.returned.remove(chat_id);
         self.kept_questions.drop_chat(chat_id);
         self.forget_draft(chat_id, cx);
         self.state.update(cx, |state, _| {
@@ -10636,6 +10642,7 @@ impl Composer {
             retired_cloud_canvas_keys: std::mem::take(&mut self.retired_cloud_canvas_keys),
             known_cloud_canvas_keys: std::mem::take(&mut self.known_cloud_canvas_keys),
             cloud_canvas_scope: std::mem::take(&mut self.cloud_canvas_scope),
+            returned: std::mem::take(&mut self.rewind.returned),
         };
         self.profile_drafts
             .insert(self.profile_scope.clone(), saved);
@@ -10658,6 +10665,8 @@ impl Composer {
         self.picker_task = None;
         self.permission_rules_task = None;
         self.permission_inspector = None;
+        self.rewind = Default::default();
+        self.rewind.returned = restored.returned;
         self.advance_task = None;
         self.action_task = None;
         self.unarchive_task = None;
@@ -15177,7 +15186,8 @@ impl Render for Composer {
                     self.state.read(cx).selected_chat.as_deref() == Some(&inspector.chat)
                 }),
                 |view| view.child(self.render_permission_inspector(window.viewport_size(), cx)),
-            );
+            )
+            .children(self.render_rewind_question(window, cx));
         if std::mem::take(&mut self.focus_permission_inspector)
             && self.permission_inspector.is_some()
         {

@@ -1972,6 +1972,7 @@ mod tests {
                         frame: zuse_doc::TranscriptFrame::reset(&[reply(&format!("live-{doc}"))]),
                         context_usage: None,
                         thread_goal: None,
+                        rewind: None,
                         replay_baseline: None,
                         rejected_sends: Vec::new(),
                     });
@@ -2082,6 +2083,7 @@ mod tests {
             frame: zuse_doc::TranscriptFrame::reset(&[automation_turn()]),
             context_usage: None,
             thread_goal: None,
+            rewind: None,
             replay_baseline: None,
             rejected_sends: Vec::new(),
         });
@@ -4070,6 +4072,7 @@ mod tests {
                     ]),
                     context_usage: None,
                     thread_goal: None,
+                    rewind: None,
                     replay_baseline: None,
                     rejected_sends: Vec::new(),
                 });

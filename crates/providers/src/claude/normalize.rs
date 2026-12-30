@@ -445,8 +445,6 @@ impl Normalizer {
 
     /// Restore only spawn identity from Claude's native history. The CLI
     /// does not replay task_started when --resume starts a new process.
-    /// Session ids are global; search project directories rather than
-    /// duplicating the CLI's cwd encoding (including long-path hashing).
     /// Long sessions' histories run to hundreds of MB: the scan runs off the
     /// runtime and only parses lines that can name a spawn or its agent.
     pub async fn for_resume(config_root: &std::path::Path, session_id: &str) -> Self {
@@ -460,19 +458,9 @@ impl Normalizer {
     fn restore_spawns(config_root: &std::path::Path, session_id: &str) -> Self {
         use std::io::BufRead as _;
         let mut norm = Self::new();
-        if session_id.is_empty()
-            || !session_id
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '-')
-        {
-            return norm;
-        }
-        let Ok(projects) = std::fs::read_dir(config_root.join("projects")) else {
-            return norm;
-        };
-        let Some(file) = projects.flatten().find_map(|project| {
-            std::fs::File::open(project.path().join(format!("{session_id}.jsonl"))).ok()
-        }) else {
+        let Some(file) = super::fork::session_file(config_root, session_id)
+            .and_then(|path| std::fs::File::open(path).ok())
+        else {
             return norm;
         };
         let mut reader = std::io::BufReader::with_capacity(1 << 16, file);
