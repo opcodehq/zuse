@@ -66,6 +66,8 @@ struct Github {
     failing_merges: usize,
     /// A pull request's base can't be changed.
     fixed_bases: bool,
+    /// A branch has to have the latest base before it can merge.
+    strict: bool,
     /// `main` merges through GitHub's own queue.
     own_queue: bool,
     /// How often GitHub refuses to take one out of its queue.
@@ -79,6 +81,9 @@ struct Github {
     in_queue: HashMap<u64, &'static str>,
     stacks: Vec<Vec<u64>>,
 }
+
+/// What `gh` 2.45, the one Ubuntu 24.04 ships, says about a newer command.
+const OLD_GH: &str = "unknown command \"COMMAND\" for \"gh pr\"\n\nUsage:  gh pr <command> [flags]\n\nAvailable commands:\n  checkout\n  merge\n  view\n";
 
 struct FakeGithub {
     bare: PathBuf,
@@ -95,6 +100,11 @@ impl FakeGithub {
         })
     }
 
+    fn behind(&self, pr: &Pr) -> bool {
+        let new = format!("{}..refs/heads/{}", self.head(pr), pr.base);
+        pr.state == "OPEN" && sh(&self.bare, &["rev-list", "--count", &new]) != "0"
+    }
+
     fn rest(&self, github: &Github, pr: &Pr) -> Value {
         let stack = github.stacks.iter().position(|s| s.contains(&pr.number));
         json!({
@@ -107,6 +117,7 @@ impl FakeGithub {
                 "repo": { "full_name": if pr.fork { "someone/app" } else { "acme/app" } },
             },
             "stack": stack.map(|ix| json!({ "number": 900 + ix })),
+            "mergeable_state": if github.strict && self.behind(pr) { "behind" } else { "clean" },
         })
     }
 
@@ -267,6 +278,23 @@ impl FakeGithub {
             github.prs.push(pr);
             return Ok(json!({ "html_url": url(number), "head": { "sha": sha } }));
         }
+        if let Some(number) = path
+            .strip_prefix("/pulls/")
+            .and_then(|rest| rest.strip_suffix("/update-branch"))
+        {
+            assert_eq!(method, "PUT");
+            let number: u64 = number.parse().unwrap();
+            let pr = github
+                .prs
+                .iter()
+                .find(|p| p.number == number)
+                .unwrap()
+                .clone();
+            let expected = args
+                .iter()
+                .find_map(|arg| arg.strip_prefix("expected_head_sha="));
+            return self.update_branch(github, &pr, expected);
+        }
         if let Some(number) = path.strip_prefix("/pulls/") {
             let number: u64 = number.parse().unwrap();
             if method == "PATCH" && github.fixed_bases {
@@ -323,61 +351,86 @@ impl FakeGithub {
                 "headRepository": { "nameWithOwner": "acme/app" },
             }));
         }
-        github.writes.push(format!("{} {number}", args[0]));
+        if args[0] != "merge" {
+            return Err(OLD_GH.replace("COMMAND", &args[0]));
+        }
+        github.writes.push(format!("merge {number}"));
         let base_sha = sh(&self.bare, &["rev-parse", &base]);
-        if args[0] == "merge" && github.failing_merges > 0 {
+        if github.failing_merges > 0 {
             github.failing_merges -= 1;
             return Err("HTTP 502: Bad gateway".into());
         }
-        if args[0] == "merge" && github.own_queue {
+        if github.own_queue {
             github.in_queue.insert(number, "AWAITING_CHECKS");
             return Ok(json!({}));
         }
+        if github.strict && self.behind(&pr) {
+            return Err("X Pull request is not mergeable".into());
+        }
         let tree = self
             .merged_tree(&base_sha, &head)
-            .ok_or("X Cannot update PR branch due to conflicts")?;
-        let message = format!("Change {number}");
-        if args[0] == "merge" {
-            assert!(
-                args.contains(&head),
-                "merges pin the commit they were checked at"
-            );
-            // Its own message, or a commit made in the same second is the same one.
-            let message = format!("{message} (#{number})");
-            let squashed = sh(
-                &self.bare,
-                &["commit-tree", &tree, "-p", &base_sha, "-m", &message],
-            );
-            sh(&self.bare, &["update-ref", &base, &squashed]);
-            github.prs[ix].state = "MERGED";
-            if let Some(base) = github.merges_into {
-                github.prs[ix].base = base.into();
-            }
-            github.prs[ix].kept = Some(head);
-        } else {
-            assert!(!args.contains(&"--rebase".to_owned()), "GitHub rewrote it");
-            let updated = sh(
-                &self.bare,
-                &[
-                    "commit-tree",
-                    &tree,
-                    "-p",
-                    &base_sha,
-                    "-p",
-                    &head,
-                    "-m",
-                    &message,
-                ],
-            );
-            sh(
-                &self.bare,
-                &["update-ref", &format!("refs/heads/{}", pr.head), &updated],
-            );
-            if let Some(state) = github.fresh {
-                github.checks.insert(updated, state);
-            }
+            .ok_or("X Pull request is not mergeable")?;
+        assert!(
+            args.contains(&head),
+            "merges pin the commit they were checked at"
+        );
+        // Its own message, or a commit made in the same second is the same one.
+        let message = format!("Change {number} (#{number})");
+        let squashed = sh(
+            &self.bare,
+            &["commit-tree", &tree, "-p", &base_sha, "-m", &message],
+        );
+        sh(&self.bare, &["update-ref", &base, &squashed]);
+        github.prs[ix].state = "MERGED";
+        if let Some(base) = github.merges_into {
+            github.prs[ix].base = base.into();
         }
+        github.prs[ix].kept = Some(head);
         Ok(json!({}))
+    }
+
+    /// Merge the base into a pull request's branch, as GitHub does.
+    fn update_branch(
+        &self,
+        github: &mut Github,
+        pr: &Pr,
+        expected: Option<&str>,
+    ) -> Result<Value, String> {
+        let head = self.head(pr);
+        if expected != Some(head.as_str()) {
+            return Err(
+                "gh: expected head sha didn\u{2019}t match current head ref. (HTTP 422)".into(),
+            );
+        }
+        let base = sh(
+            &self.bare,
+            &["rev-parse", &format!("refs/heads/{}", pr.base)],
+        );
+        let tree = self
+            .merged_tree(&base, &head)
+            .ok_or("gh: merge conflict between base and head (HTTP 422)")?;
+        let message = format!("Change {}", pr.number);
+        let updated = sh(
+            &self.bare,
+            &[
+                "commit-tree",
+                &tree,
+                "-p",
+                &base,
+                "-p",
+                &head,
+                "-m",
+                &message,
+            ],
+        );
+        sh(
+            &self.bare,
+            &["update-ref", &format!("refs/heads/{}", pr.head), &updated],
+        );
+        if let Some(state) = github.fresh {
+            github.checks.insert(updated, state);
+        }
+        Ok(json!({ "message": "Updating pull request branch." }))
     }
 }
 
@@ -734,10 +787,30 @@ fn shown(work: &PullRequestWork, number: u64) -> (State, Option<usize>, Option<S
 }
 
 #[tokio::test]
-async fn the_queue_merges_in_order_and_retests_each_on_the_new_base() {
+async fn one_that_is_only_behind_merges_as_it_is() {
     let world = World::new();
     world.open(1, "main", "a.txt", "a\n");
     world.open(2, "main", "b.txt", "b\n");
+    let before = world.head("change-2");
+    let work = world.work();
+    queue(&work, 1).await.unwrap();
+    queue(&work, 2).await.unwrap();
+    settle(&work).await;
+    assert_eq!(shown(&work, 2).0, State::Merged);
+    assert_eq!(world.github().writes, ["merge 1", "merge 2"]);
+    assert_eq!(world.head("change-2"), before);
+    assert_eq!(
+        (world.on_main("a.txt"), world.on_main("b.txt")),
+        ("a".into(), "b".into())
+    );
+}
+
+#[tokio::test]
+async fn a_repository_that_requires_the_latest_base_gets_it_retested() {
+    let world = World::new();
+    world.open(1, "main", "a.txt", "a\n");
+    world.open(2, "main", "b.txt", "b\n");
+    world.github().strict = true;
     world.github().fresh = Some("PENDING");
     let work = world.work();
     queue(&work, 1).await.unwrap();
@@ -883,6 +956,29 @@ async fn changes_made_by_someone_else_are_noticed() {
     assert_eq!(shown(&work, 2).0, State::Merged);
     assert_eq!(shown(&work, 3).2.as_deref(), Some("Changed to a draft"));
     assert!(world.merges().is_empty());
+}
+
+#[tokio::test]
+async fn a_push_just_before_its_branch_is_updated_keeps_its_place() {
+    let world = World::new();
+    world.github().strict = true;
+    world.open(1, "main", "a.txt", "a\n");
+    world.open(2, "main", "b.txt", "b\n");
+    let work = world.work();
+    queue(&work, 1).await.unwrap();
+    queue(&work, 2).await.unwrap();
+    pass(&work).await;
+    assert_eq!(shown(&work, 1).0, State::Merged);
+    let bare = world.github.bare.clone();
+    world.github().on_compare = Some(Box::new(move || {
+        let tree = "refs/heads/change-2^{tree}";
+        let parent = "refs/heads/change-2";
+        let pushed = sh(&bare, &["commit-tree", tree, "-p", parent, "-m", "Pushed"]);
+        sh(&bare, &["update-ref", parent, &pushed]);
+    }));
+    settle(&work).await;
+    assert!(world.github().on_compare.is_none(), "it was compared");
+    assert_eq!(shown(&work, 2).0, State::Merged);
 }
 
 #[tokio::test]

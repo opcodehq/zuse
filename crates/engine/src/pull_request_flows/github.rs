@@ -22,6 +22,8 @@ pub(super) struct Pull {
     /// An earlier pull request from the same branch already merged.
     pub reused: bool,
     pub merged: bool,
+    /// The repository won't merge it until its branch has the latest base.
+    pub outdated: bool,
     pub base: String,
     pub head: String,
     /// Its branch is in this repository, not in a fork.
@@ -68,6 +70,7 @@ fn pull(value: &Value) -> Option<Pull> {
         open: value["state"].as_str() == Some("open"),
         reused: false,
         merged: value["merged_at"].is_string(),
+        outdated: value["mergeable_state"].as_str() == Some("behind"),
         base: value["base"]["ref"].as_str()?.to_owned(),
         head: value["head"]["ref"].as_str()?.to_owned(),
         own_branch: value["head"]["repo"]["full_name"].is_string()
@@ -333,10 +336,24 @@ impl GitHubCli {
         }
     }
 
-    /// Merge its base into a pull request on GitHub. Rewrites nothing.
-    pub(super) async fn flow_update_branch(&self, url: &str) -> Result<Option<String>> {
-        let args = ["pr", "update-branch", url].map(str::to_owned).to_vec();
-        self.flow_command(args).await
+    /// Merge its base into a pull request on GitHub, unless its branch is no
+    /// longer at `head`. Rewrites nothing. `gh pr update-branch` does the same
+    /// but is missing from the `gh` that Ubuntu 24.04 ships.
+    pub(super) async fn flow_update_branch(
+        &self,
+        repository: &str,
+        number: u64,
+        head: &str,
+    ) -> Result<Option<String>> {
+        self.flow_command(vec![
+            "api".into(),
+            "--method".into(),
+            "PUT".into(),
+            format!("repos/{repository}/pulls/{number}/update-branch"),
+            "-f".into(),
+            format!("expected_head_sha={head}"),
+        ])
+        .await
     }
 
     pub(super) async fn flow_merge(
