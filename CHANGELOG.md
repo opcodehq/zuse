@@ -4,8 +4,13 @@
 
 ### Added
 
-- Zuse keeps your computer awake while a chat works, so a long run is not cut off when you walk away. By default it does so only while plugged in. A cup in the sidebar names the chat, and Settings, General has the choice. On macOS, Windows and Linux, in the app and under `zuse serve`.
 - Cloud agents can test your app on their desktop and put the video on the pull request, with chapters and what passed or failed. It needs a cloud computer with the new base image.
+
+## 0.30.3 - 2026-12-28
+
+### Added
+
+- Zuse keeps your computer awake while a chat works, so a long run is not cut off when you walk away. By default it does so only while plugged in. A cup in the sidebar names the chat, and Settings, General has the choice. On macOS, Windows and Linux, in the app and under `zuse serve`.
 - Word documents, Excel spreadsheets and EPUB books open in the Files panel, read-only, from any connected computer. A spreadsheet has a tab for each sheet and shows its first 10,000 rows and 256 columns. A book has a list of its chapters.
 - A help button next to Settings: email us, join the Discord, book a call, find us on X or report a bug, with the docs and keyboard shortcuts below. A bug report becomes a GitHub issue without leaving the app, from your own GitHub account. The app log goes along only if you switch it on, and you see exactly what is posted.
 - Connecting Claude Code or Codex links to a guide with every step and pictures.
@@ -33,6 +38,7 @@
 - A cloud Intern shows as working while it or one of its threads runs, also when you haven't opened its chat.
 - A new cloud chat that got no computer tries again by itself, up to three times, and a new message there tries again too. Before, it waited until you pressed Retry.
 - In a team workspace, Import from T3 Code now names the connected computers it leaves out, such as WSL, and says to switch to your personal workspace to import from them. The dialog closes when you switch, so its list is never the other workspace's. The WSL settings say where its projects and chats are too.
+- A connected computer on slow Wi-Fi no longer drops and reconnects every half minute while it's still answering.
 - Small diagrams in chats and pull requests, and small pictures in Markdown files, no longer have a large empty space around them.
 
 ## 0.30.2 - 2026-12-27
@@ -46,10 +52,6 @@
 
 - When a new cloud computer stops answering while it starts, the chat gets another one after a minute and a half and your first message arrives. It used to wait ten minutes and then fail.
 - Antigravity in a cloud chat says when its quota is used up or a request failed, and shows its background agents. A turn that stopped on an error used to look finished.
-
-### Fixed
-
-- A connected computer on slow Wi-Fi no longer drops and reconnects every half minute while it's still answering.
 
 ## 0.30.1 - 2026-12-27
 
