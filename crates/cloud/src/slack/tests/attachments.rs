@@ -251,7 +251,12 @@ async fn files_attached_in_slack_reach_the_chat_and_never_hold_it_back() {
         (of("shot.png"), of("long.mov"), of("broken.txt")),
         (1, 0, 4)
     );
-    assert_eq!(copies[0]["asset"]["parts"].as_array().unwrap().len(), 2);
+    // Files are copied side by side, so they arrive in any order.
+    let shot = copies
+        .iter()
+        .find(|c| c["source"]["url"].as_str().unwrap().ends_with("shot.png"))
+        .unwrap();
+    assert_eq!(shot["asset"]["parts"].as_array().unwrap().len(), 2);
     drop(slack);
     finish(admin, pool, schema).await;
 }
