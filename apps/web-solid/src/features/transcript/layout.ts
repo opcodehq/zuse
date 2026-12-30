@@ -1,13 +1,13 @@
 // `rows_for_entry` for the DOM: an entry's parts become display items, keyed so streaming never remounts them.
 import type { MessagePart, SessionMessageEntry } from "@/core/protocol";
-import { isCompaction } from "./compaction";
+import { compactionOf, isCompaction } from "./compaction";
 import { callOf, isAgentItem, isWorkflowRun, type ToolItem, type ToolPart } from "./model";
 
 type Part<K extends MessagePart["kind"]> = Extract<MessagePart, { kind: K }>;
 
 export type Item =
   | { kind: "group"; key: string; tools: ToolItem[]; live: boolean }
-  | { kind: "fold"; key: string; tools: ToolItem[]; body: Item[]; live: boolean }
+  | { kind: "fold"; key: string; tools: ToolItem[]; compactions: number; body: Item[]; live: boolean }
   | { kind: "text"; key: string; part: Part<"text"> }
   | { kind: "image"; key: string; part: Part<"image"> }
   | { kind: "visual"; key: string; part: Part<"visual"> }
@@ -41,16 +41,26 @@ const isApproval = (part: Part<"input">) =>
 /** A settled assistant turn folds its work under one header, leaving only the reply. */
 export const foldsTurn = (entry: SessionMessageEntry) => entry.role === "assistant" && entry.status !== "streaming";
 
+const filledText = (part: MessagePart | undefined): part is Part<"text"> => part?.kind === "text" && /\S/.test(part.text);
+
+/** Where a settled turn's closing run of text begins, the reply it leaves outside its fold. */
+function replyStart(entry: SessionMessageEntry): number {
+  let start = entry.parts.length - 1;
+  while (start >= 0 && !filledText(entry.parts[start])) start--;
+  while (start > 0 && filledText(entry.parts[start - 1])) start--;
+  return start;
+}
+
 /** Whether a settled turn keeps this text under its fold header: everything before the closing run of text. */
 export function foldedText(entry: SessionMessageEntry, partId: string): boolean {
   if (!foldsTurn(entry)) return false;
-  const filled = (part: MessagePart | undefined) => part?.kind === "text" && /\S/.test(part.text);
-  let start = entry.parts.length - 1;
-  while (start >= 0 && !filled(entry.parts[start])) start--;
-  while (start > 0 && filled(entry.parts[start - 1])) start--;
   const ix = entry.parts.findIndex((part) => part.id === partId);
-  return ix >= 0 && ix < start;
+  return ix >= 0 && ix < replyStart(entry);
 }
+
+/** The reply a settled turn shows, without the narration under its fold header. */
+export const replyText = (entry: SessionMessageEntry) =>
+  entry.parts.slice(Math.max(0, replyStart(entry))).filter(filledText).map((part) => part.text).join("\n\n");
 
 /**
  * Build display items. `filled[i]` says whether text/reasoning part `i` has visible text; it is passed in
@@ -142,12 +152,15 @@ export function buildItems(
     }
   });
   if (compact) {
+    // With nothing else to fold, a compaction keeps its own line. So does one that is running or failed.
+    const foldedCompaction = (part: MessagePart): part is ToolPart =>
+      part.kind === "tool" && isCompaction(part) && compactionOf(part, streaming).state === "done";
     if (group.length) {
       const work: MessagePart[] = [];
       const workFilled: boolean[] = [];
       parts.forEach((part, ix) => {
         const keep =
-          (part.kind === "tool" && !ownLine(part)) ||
+          (part.kind === "tool" && (!ownLine(part) || foldedCompaction(part))) ||
           (part.kind === "reasoning" && filled[ix]) ||
           (part.kind === "text" && filled[ix] && (replyStart === null || ix < replyStart));
         if (keep) {
@@ -156,7 +169,11 @@ export function buildItems(
         }
       });
       const body = buildItems(id, work, workFilled, streaming, false);
-      items.splice(foldAt ?? items.length, 0, { kind: "fold", key: `${id}#work`, tools: group, body, live: streaming });
+      const folded = (item: Item) => item.kind === "compaction" && foldedCompaction(item.part);
+      const at = items.slice(0, foldAt ?? items.length).filter((item) => !folded(item)).length;
+      const shown = items.filter((item) => !folded(item));
+      shown.splice(at, 0, { kind: "fold", key: `${id}#work`, tools: group, compactions: items.length - shown.length, body, live: streaming });
+      return shown;
     }
   } else flush();
   return items;

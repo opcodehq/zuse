@@ -29,6 +29,7 @@ import { AgentSwitch, Attachments, ErrorChip, ForkMarker, GeneratedImage, InputC
 import { isOpen, toggleOpen } from "./resources";
 import { EditFromHere } from "./Rewind";
 import { FoldHeader, type GroupContext, ToolGroup } from "./ToolGroup";
+import { type Turn, turnText } from "./turn";
 import { UnrunFiles, UnrunReason } from "./Unrun";
 
 // Agent visuals are rare; their renderer loads with the first one.
@@ -47,6 +48,8 @@ export interface EntryContext {
   last: () => boolean;
   references?: () => ReferenceCatalog;
   previous?: () => SessionMessageEntry | undefined;
+  /** The turn this entry closes. */
+  turn?: () => Turn | undefined;
 }
 
 export function Entry(props: { entry: SessionMessageEntry; ctx: EntryContext }) {
@@ -138,9 +141,15 @@ function AssistantEntry(props: { entry: SessionMessageEntry; ctx: EntryContext }
   const intern = () => view.route.kind === "interns";
   const compact = () => intern() || foldsTurn(props.entry) || view.preferences.transcriptCompactMode === true;
   const items = createMemo(() => buildItems(props.entry.id, props.entry.parts, filled(), streaming(), compact(), intern()));
-  const settledCopy = () => (streaming() ? "" : assistantCopyText(props.entry));
   // In an Intern's own conversation its replies carry its name, and a lone emoji is its reaction.
   const speaker = () => coordinatorOf(props.ctx.chatId);
+  // Each of an Intern's messages has its own footer, as have the chat's own notes; a turn has one, under its last entry.
+  const ownFooter = () => !!speaker() || props.entry.role !== "assistant";
+  const turn = () => (ownFooter() ? { workedMs: props.entry.durationMs ?? 0, entries: [props.entry] } : props.ctx.turn?.());
+  const settledCopy = createMemo(() => {
+    const closed = streaming() ? undefined : turn();
+    return !closed ? "" : ownFooter() ? assistantCopyText(props.entry) : turnText(closed);
+  });
   const speaks = createMemo(() => props.entry.parts.some((p, i) => p.kind === "text" && filled()[i]));
   const reacted = createMemo(() => (speaker() ? reactionReply(props.entry, props.ctx.previous?.()) : null));
   return (
@@ -149,8 +158,8 @@ function AssistantEntry(props: { entry: SessionMessageEntry; ctx: EntryContext }
         <Show when={speaks() && speaker()}>{z => <div class="zp-speaker"><Avatar avatar={avatarOf(z())} image={z().config.avatarImage} size={16} /><strong>{z().config.name}</strong></div>}</Show>
         <ItemList items={items()} entry={props.entry} ctx={props.ctx} />
         <Show when={speaker() && settledCopy()}>{text => <ReactionBadge chatId={props.ctx.chatId} entryId={props.entry.id} text={text()} onReply />}</Show>
-        <Show when={!streaming()}>
-          <MetaStrip entry={props.entry} copy={settledCopy()} align="start" fork={!!settledCopy()} chatId={props.ctx.chatId} react={speaker() ? props.ctx.chatId : undefined} />
+        <Show when={!streaming() && turn()}>
+          {closed => <MetaStrip entry={props.entry} workedMs={closed().workedMs} copy={settledCopy()} align="start" fork={!!settledCopy()} chatId={props.ctx.chatId} react={speaker() ? props.ctx.chatId : undefined} />}
         </Show>
       </div>
     </Show>
@@ -185,7 +194,7 @@ function ItemView(props: { item: Item; entry: SessionMessageEntry; ctx: EntryCon
         </Match>
         <Match when={props.item.kind === "fold" && props.item}>
           {(it) => (
-            <FoldHeader id={it().key} tools={it().tools} live={it().live}>
+            <FoldHeader id={it().key} tools={it().tools} compactions={it().compactions} live={it().live}>
               <ItemList items={it().body} entry={props.entry} ctx={props.ctx} />
             </FoldHeader>
           )}
@@ -238,7 +247,7 @@ function TextItem(props: { part: Extract<MessagePart, { kind: "text" }>; live: b
 // Metadata strip: timestamp, worked time, copy and fork, revealed on hover or focus
 // ---------------------------------------------------------------------------
 
-function MetaStrip(props: { entry: SessionMessageEntry; copy: string; align: "start" | "end"; fork?: boolean; chatId?: string; /** The chat a message you sent can be edited in. */ edit?: string; /** The Intern conversation a reaction belongs to. */ react?: string; /** A message you sent can become a prompt link; `more` says it also has files a link leaves out. */ promptLink?: { more: boolean } }) {
+function MetaStrip(props: { entry: SessionMessageEntry; workedMs?: number; copy: string; align: "start" | "end"; fork?: boolean; chatId?: string; /** The chat a message you sent can be edited in. */ edit?: string; /** The Intern conversation a reaction belongs to. */ react?: string; /** A message you sent can become a prompt link; `more` says it also has files a link leaves out. */ promptLink?: { more: boolean } }) {
   const [copied, setCopied] = createSignal(false);
   let reset: ReturnType<typeof setTimeout> | undefined;
   onCleanup(() => clearTimeout(reset));
@@ -248,7 +257,7 @@ function MetaStrip(props: { entry: SessionMessageEntry; copy: string; align: "st
     clearTimeout(reset);
     reset = setTimeout(() => setCopied(false), 1500);
   };
-  const worked = () => (props.entry.durationMs ? formatElapsed(props.entry.durationMs / 1000) : null);
+  const worked = () => (props.workedMs ? formatElapsed(props.workedMs / 1000) : null);
   const canFork = () => props.fork && props.chatId && state.chats[props.chatId] && !state.chats[props.chatId]!.archived;
   return (
     <div class="t-meta" data-align={props.align}>

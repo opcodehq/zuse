@@ -1843,6 +1843,9 @@ chat-tool_activity_summary_fetches = 擷取了 { $count } 個網頁
 chat-tool_activity_summary_tools = 使用了 { $count } 個工具
 # Variables: count
 chat-tool_group_failed = { $count } 個失敗
+# Successful context compactions inside a turn's folded work, after "12 tool calls · 3 messages".
+# Variables: count
+chat-tool_group_compacted = 已壓縮 { $count } 次
 # Variables: count
 chat-tool_group_agents_done = { $count } 個已完成
 # Variables: count
