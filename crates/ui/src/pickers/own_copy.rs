@@ -291,6 +291,8 @@ impl Pickers {
         self.state
             .update(cx, |state, _| state.hosted_on_cloud_computer = true);
         self.cloud.context = serde_json::json!({"taskWorkspaceId": "w", "taskOffers": offers});
+        // Nobody is signed in here; opening the menu must not ask a server.
+        self.cloud.loaded = true;
         let parsed: Offers = serde_json::from_value(offers).unwrap();
         self.config.harness = Some(HarnessId::Zuse);
         self.config.model = Some("chatgpt/gpt-6-luna".into());
