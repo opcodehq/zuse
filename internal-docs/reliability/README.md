@@ -45,7 +45,7 @@ Status counts come from each file's Invariants table:
 | Messages lost, blocked or sent twice on the way to a cloud computer | [message-delivery.md](message-delivery.md) | 57 | 0 | 57 | 0 |
 | Failures that take hours to find: no shared id, no code on screen, logs lost on deploy | [untraceable-failures.md](untraceable-failures.md) | 12 | 0 | 10 | 2 (TRACE-8, 9) |
 | Visible reconnects | [reconnect.md](reconnect.md) | see file | | | |
-| **Total (excluding reconnect)** | | **438** | **92** | **305** | **41** |
+| **Total (excluding reconnect)** | | **439** | **92** | **306** | **41** |
 
 Open work that will flip rows from Missing to Tested when it merges:
 
