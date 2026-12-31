@@ -44,7 +44,7 @@ pub(crate) fn conversation_db_path(app_data: &Path, session_id: &str) -> Option<
     )
 }
 
-fn open_readonly(path: &Path) -> Option<Connection> {
+pub(super) fn open_readonly(path: &Path) -> Option<Connection> {
     if !path.is_file() {
         return None;
     }
@@ -210,7 +210,7 @@ fn extract_proto_strings(bytes: &[u8], depth: u8, out: &mut Vec<String>) {
     }
 }
 
-fn read_varint(bytes: &[u8], mut i: usize) -> Option<(u64, usize)> {
+pub(super) fn read_varint(bytes: &[u8], mut i: usize) -> Option<(u64, usize)> {
     let mut value: u64 = 0;
     let mut shift = 0u32;
     while i < bytes.len() && shift < 64 {
