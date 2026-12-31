@@ -164,7 +164,44 @@ async fn native_paired_reconnect_uses_fresh_encryption_without_replaying_a_write
         .await
         .unwrap();
     let mut status = engine.inner.remote_status().unwrap();
-    service.info.write().unwrap().cursor_sdk_version = Some("updated".into());
+    // The computer updates: it comes back with other versions and features,
+    // and its open chats go on.
+    {
+        let mut info = service.info.write().unwrap();
+        info.cursor_sdk_version = Some("updated".into());
+        info.device_name = Some("renamed".into());
+        info.capabilities = vec!["new-feature".into()];
+    }
+    stop.cancel();
+    bounded(task).await.unwrap().unwrap();
+    let listener = tokio::net::TcpListener::bind(address).await.unwrap();
+    let (stop, task) = serve(listener, service.clone(), authority.clone(), root.path());
+    bounded(async {
+        loop {
+            if !engine.same_connection(&engine.current_connection())
+                && *status.borrow_and_update() == Status::Ready
+            {
+                break;
+            }
+            status.changed().await.unwrap();
+        }
+    })
+    .await;
+    assert!(
+        engine
+            .current_connection()
+            .engine_info()
+            .supports("new-feature")
+    );
+    assert_eq!(
+        bounded(engine.client().call("Read", json!({})))
+            .await
+            .unwrap(),
+        "fresh"
+    );
+    assert!(bounded(engine.media_client()).await.is_ok());
+    // Another profile answers there: nothing goes to it.
+    service.info.write().unwrap().profile_id = Some("another-profile".into());
     stop.cancel();
     bounded(task).await.unwrap().unwrap();
     let listener = tokio::net::TcpListener::bind(address).await.unwrap();

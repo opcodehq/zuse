@@ -45,7 +45,7 @@ impl RpcService for Host {
             methods::ENGINE_INFO => {
                 let mut info = info();
                 if self.changed.load(Ordering::SeqCst) {
-                    info.cursor_sdk_version = Some("updated".into());
+                    info.profile_id = Some("another-profile".into());
                 }
                 RpcReply::value(&info)
             }
@@ -249,8 +249,8 @@ async fn native_account_reconnect_preserves_handle_drops_lost_write_and_stops_on
     assert_eq!(watch.recv().await.unwrap(), 2);
     assert_eq!(host.writes.load(Ordering::SeqCst), 1);
     assert_eq!(controller.grants.load(Ordering::SeqCst), 2);
-    // A changed runtime must retire auxiliary access as well as the main
-    // channel; reopening explicitly captures the new EngineInfo contract.
+    // Another profile there must retire auxiliary access as well as the main
+    // channel; reopening explicitly takes up the new one.
     host.changed.store(true, Ordering::SeqCst);
     let old = std::mem::replace(
         &mut *host.generation.write().unwrap(),

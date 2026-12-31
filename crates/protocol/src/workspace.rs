@@ -78,6 +78,19 @@ pub mod capabilities {
     pub fn current() -> Vec<String> {
         CURRENT.iter().map(|value| (*value).to_string()).collect()
     }
+
+    /// A cloud computer holds one chat, so it has no chats for a lead to
+    /// answer.
+    ///
+    /// Apps up to 0.31.0 also lock an open chat whose computer comes back from
+    /// an update with another list (`internal-docs/reliability/version-skew.md`,
+    /// SKEW-18). Until those are gone, a feature only other computers have is
+    /// left out here.
+    pub fn cloud_computer() -> Vec<String> {
+        let mut features = current();
+        features.retain(|feature| feature != crate::lead::CAPABILITY);
+        features
+    }
 }
 
 /// The fixed data boundary selected when an engine runtime is assembled.
