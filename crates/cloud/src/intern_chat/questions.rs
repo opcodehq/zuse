@@ -128,6 +128,27 @@ pub(crate) fn answers(questions: &[UserInputQuestion], reply: &str) -> Vec<UserI
         .collect()
 }
 
+/// `answers` with `note` after the last one given in the person's own words.
+/// A picked option stays exactly that option, and an approval what was said.
+pub(crate) fn noted(
+    questions: &[UserInputQuestion],
+    mut answers: Vec<UserInputAnswer>,
+    note: &str,
+) -> Vec<UserInputAnswer> {
+    let own_words = questions
+        .iter()
+        .zip(&mut answers)
+        .rev()
+        .find_map(|(question, answer)| match answer.labels.as_mut_slice() {
+            [said] if question.approval.is_none() && !question.options.contains(said) => Some(said),
+            _ => None,
+        });
+    if let Some(said) = own_words {
+        said.push_str(note);
+    }
+    answers
+}
+
 fn labels(question: &UserInputQuestion, reply: &str) -> Vec<String> {
     let pick = |token: &str| -> Option<String> {
         let token = token.trim().trim_end_matches(['.', ')']).trim();
@@ -194,6 +215,28 @@ mod tests {
         assert_eq!(answers(&q, "Use MySQL")[0].labels, ["Use MySQL"]);
         let multi = [question("m", &["a", "b", "c"], true)];
         assert_eq!(answers(&multi, "1, c")[0].labels, ["a", "c"]);
+    }
+
+    /// SLACK-29: files sent with an answer are named in it, and never change
+    /// which option it picks.
+    #[test]
+    fn a_note_joins_an_answer_in_own_words_and_never_a_picked_option() {
+        let note = " [attached: shot.png]";
+        let q = [question("q", &["Postgres", "SQLite"], false)];
+        let read = |q: &[UserInputQuestion], reply: &str| -> Vec<Vec<String>> {
+            let answers = noted(q, answers(q, reply), note);
+            answers.into_iter().map(|answer| answer.labels).collect()
+        };
+        assert_eq!(read(&q, "2"), [["SQLite"]]);
+        assert_eq!(read(&q, "Use MySQL"), [["Use MySQL [attached: shot.png]"]]);
+        let two = [
+            question("one", &["x", "y"], false),
+            question("two", &[], false),
+        ];
+        assert_eq!(
+            read(&two, "2\nship it friday"),
+            [["y"], ["ship it friday [attached: shot.png]"]]
+        );
     }
 
     #[test]

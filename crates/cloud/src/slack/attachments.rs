@@ -15,11 +15,12 @@ use super::*;
 use futures::StreamExt as _;
 use zuse_protocol::cloud_assets as wire;
 
-/// Files copied at once for one request.
+/// Files copied at once for one request, and in one step: Slack requests of
+/// other teams get their turn between a request's steps.
 const PARALLEL: usize = 4;
 /// How often a file is tried before the request goes on without it.
 const TRIES: u32 = 4;
-/// One file's read and storage. Slack work waits meanwhile.
+/// One file's read and storage, so also the longest a step here takes.
 const TIMEOUT: Duration = Duration::from_secs(40);
 
 /// Where our Worker is and what proves this server to it.
@@ -158,6 +159,22 @@ pub(super) fn add(files: &mut Vec<Incoming>, more: Vec<Incoming>) {
         files.push(file);
     }
 }
+/// Keep to what the computer a new chat starts on takes: `most` files, and
+/// with fewer than today's runtimes take, their smaller total too.
+pub(super) fn limit(files: &mut [Incoming], most: usize) {
+    if most >= wire::MAX_ASSETS {
+        return;
+    }
+    let (mut count, mut bytes) = (0, 0);
+    for file in files.iter_mut().filter(|file| file.missing.is_none()) {
+        if count == most || bytes + file.size > wire::LEGACY_MAX_MESSAGE_BYTES {
+            file.missing = Some(Missing::TooMany);
+        } else {
+            count += 1;
+            bytes += file.size;
+        }
+    }
+}
 /// Names after a quoted message, so the agent knows which file came with it.
 pub(super) fn named(files: &[Incoming]) -> String {
     if files.is_empty() {
@@ -190,6 +207,22 @@ pub(super) fn left_behind(files: &[Incoming]) -> String {
         "\n\n[Zuse could not bring these files along from Slack: {}. If you need one, say so in your answer.]",
         missing.join("; ")
     )
+}
+/// `text` with [`left_behind`] after it, or alone where a computer would
+/// refuse both as too long: a file never refuses its request.
+pub(super) fn with_left_behind(text: &str, files: &[Incoming]) -> String {
+    let note = left_behind(files);
+    if text.len() + note.len() > zuse_protocol::cloud_task_commands::MAX_TEXT_BYTES {
+        return text.to_owned();
+    }
+    text.to_owned() + &note
+}
+/// Whether the new chat's first message declares a file that then could not
+/// be stored: its computer would wait for the file and fail without it.
+pub(super) fn declared_and_lost(e: &Event) -> bool {
+    e.files
+        .iter()
+        .any(|file| file.sha256.is_some() && file.asset.is_none() && file.missing.is_some())
 }
 /// The files a new chat declares with its first message.
 pub(super) fn pending(e: &Event) -> Vec<wire::PendingAsset> {
@@ -232,7 +265,7 @@ pub(super) enum Step<'a> {
     },
 }
 impl Slack {
-    /// Take one pass over the files `step` still has work on. `Some(delay)`
+    /// Take one pass over the next files `step` still has work on. `Some(delay)`
     /// means the request must be saved in its phase and run again; `None`,
     /// that every file is through or named as missing.
     pub(super) async fn files_step(
@@ -241,7 +274,7 @@ impl Slack {
         token: &str,
         step: Step<'_>,
     ) -> Option<i64> {
-        let open: Vec<usize> = e
+        let mut open: Vec<usize> = e
             .files
             .iter()
             .enumerate()
@@ -263,6 +296,7 @@ impl Slack {
             }
             return None;
         };
+        open.truncate(PARALLEL);
         let request: &Event = e;
         let done: Vec<(usize, Result<(String, Option<wire::Asset>), ApiError>)> =
             futures::stream::iter(open)
@@ -283,7 +317,7 @@ impl Slack {
                 .buffer_unordered(PARALLEL)
                 .collect()
                 .await;
-        let mut delay = 0;
+        let (mut delay, mut given_up) = (0, vec![]);
         for (index, result) in done {
             let file = &mut e.files[index];
             match result {
@@ -302,13 +336,41 @@ impl Slack {
                     );
                     if file.tries >= TRIES {
                         file.missing = Some(Missing::Unreadable);
+                        given_up.push(index);
                     } else {
                         delay = delay.max(1000 << file.tries);
                     }
                 }
             }
         }
+        if let Step::Store { access, workspace } = step {
+            for index in given_up {
+                self.drop_upload(e, &e.files[index], access, workspace)
+                    .await;
+            }
+        }
         Some(delay)
+    }
+    /// Forget a file's unfinished upload, so it doesn't count toward the
+    /// uploads its chat may have open. One a message holds stays. Best effort:
+    /// what is left expires.
+    async fn drop_upload(&self, e: &Event, file: &Incoming, access: &Access, workspace: &str) {
+        let Some(runtime) = &self.app.runtime else {
+            return;
+        };
+        let request = wire::DirectDiscard {
+            idempotency_key: format!("workspace:{workspace}"),
+            upload_id: upload_id(e, file),
+        };
+        if let Err(error) = runtime
+            .workspace_asset_direct_discard(workspace, access, request, now())
+            .await
+        {
+            tracing::warn!(
+                code = error.code,
+                "A Slack file's upload was left to expire"
+            );
+        }
     }
     async fn store_file(
         &self,

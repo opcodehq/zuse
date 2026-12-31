@@ -44,9 +44,9 @@ Personal. Owners and admins install for organizations; active chat-capable membe
 link their Slack user to that installation. One Slack team belongs to one tenant
 (personal account or organization); connecting from another returns
 `slack_team_bound_to_another_workspace`. Members cannot replace bot credentials.
-Confirmation and task/result delivery recheck membership. Only the
-linked Slack member can use that account. A different member/account cannot take
-over a thread. Disconnect removes that member's link; it does not uninstall the
+Confirmation and task/result delivery recheck membership. In a personal
+account's Slack only its linked member can use that account; in a team's, see
+"Who a request runs as". A thread never moves to another account. Disconnect removes that member's link; it does not uninstall the
 Slack application or cancel an accepted task. Other members' links remain intact.
 
 Only ready cloud repositories with an attested `rustSlackVersion` (at least 1 for Personal, 2 for organizations) image are
@@ -252,8 +252,11 @@ requests and Interns, through the same direct uploads the apps use. The API
 never sees a file's bytes. A new chat declares its files with its first message,
 so the Worker reads each once for its digest before the chat exists. A file
 never holds a request back: over 20 MB, more than 20, or unreadable after four
-tries, it is named in what the agent reads. An answer to an agent's question is
-text alone and names its files.
+tries, it is named in what the agent reads. A new chat whose first message
+declared a file that then can't be stored takes that message back and sends the
+request again without it. Copies go four at a time, and requests of other teams
+get their turn in between. An answer to an agent's question is text alone: one in
+the person's own words names its files, a picked option stays that option.
 
 `files:read` is needed (Settings shows Reconnect without it). The API finds the
 Worker at `ZUSE_ATTACHMENTS_URL` and proves itself with

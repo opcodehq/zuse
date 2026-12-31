@@ -116,10 +116,15 @@ fn mention_with(files: Value) -> Value {
 /// The one message the chat was sent, as its computer reads it.
 async fn sent(slack: &Slack) -> Value {
     let command = accepted(&slack.pool).await[0].0.clone();
-    let sealed: String = sqlx::query_scalar("SELECT ciphertext FROM zuse_rust_task_command_queue")
-        .fetch_one(&slack.pool)
-        .await
-        .unwrap();
+    sent_as(slack, &command).await
+}
+async fn sent_as(slack: &Slack, command: &str) -> Value {
+    let sealed: String =
+        sqlx::query_scalar("SELECT ciphertext FROM zuse_rust_task_command_queue WHERE queue_id=$1")
+            .bind(command)
+            .fetch_one(&slack.pool)
+            .await
+            .unwrap();
     let context = format!(
         "task-command-v2:user-bob:{}:{}:queue:{command}",
         CHAT.0, CHAT.1
@@ -182,6 +187,32 @@ fn a_files_name_size_and_place_decide_whether_it_comes_along() {
     assert!(named[0].name.len() <= 200 && named[0].name.ends_with(".png"));
 }
 
+/// SLACK-29: a computer whose runtime takes fewer files gets as many as it
+/// takes, and a note about the rest that would not fit is left out.
+#[test]
+fn what_a_computer_takes_never_refuses_the_request() {
+    let mb = 1024 * 1024;
+    let read = |sizes: &[usize], most: usize| -> Vec<bool> {
+        let files: Vec<Value> = (0..)
+            .zip(sizes)
+            .map(|(n, size)| file(&format!("N{n}"), "n.txt", *size))
+            .collect();
+        let mut files = attachments::attached(&json!({"files":files}));
+        attachments::limit(&mut files, most);
+        files.iter().map(|file| file.missing.is_none()).collect()
+    };
+    assert_eq!(read(&[1; 10], 20), [true; 10]);
+    assert_eq!(read(&[1; 10], 8)[7..], [true, false, false]);
+    assert_eq!(read(&[15 * mb, 15 * mb, 4 * mb], 20), [true; 3]);
+    assert_eq!(read(&[15 * mb, 15 * mb, 4 * mb], 8), [true, false, true]);
+
+    let lost = attachments::attached(&json!({"files":[{"id":"F1","name":"plan","size":10}]}));
+    let most = zuse_protocol::cloud_task_commands::MAX_TEXT_BYTES;
+    let long = "x".repeat(most - 10);
+    assert_eq!(attachments::with_left_behind(&long, &lost), long);
+    assert!(attachments::with_left_behind("fix this", &lost).contains("plan (it could not"));
+}
+
 /// The Worker (`infra/cloud/attachments`) seals parts as the apps do. Its own
 /// test asserts these same bytes.
 #[test]
@@ -239,6 +270,13 @@ async fn files_attached_in_slack_reach_the_chat_and_never_hold_it_back() {
             .await
             .unwrap();
     assert_eq!(state, "ready");
+    // The one given up on leaves no open upload behind.
+    let open: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM zuse_rust_launch_assets WHERE state='uploading'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(open, 0);
     // The good file once, in two parts; the large one never.
     let copies = copies.lock().unwrap().clone();
     let of = |name: &str| {
@@ -296,6 +334,132 @@ async fn a_thread_that_already_holds_files_starts_a_task_with_them() {
     assert_eq!(pending[0].size_bytes, 2048);
     assert!(pending[0].upload_id.len() <= 64);
     assert!(copies.lock().unwrap()[0].get("asset").is_none());
+    drop(slack);
+    finish(admin, pool, schema).await;
+}
+
+/// SLACK-29: a new chat's first message declares its files and waits for
+/// them. When one then can't be stored, the message is taken back and the
+/// request sent again without it, instead of the chat waiting 15 minutes and
+/// its computer failing the turn.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_new_chat_goes_on_without_a_declared_file_that_was_lost() {
+    use crate::runtime::messages::{NewMessage, Origin};
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as B64};
+    use zuse_protocol::cloud_task_commands as wire;
+    let (admin, pool, schema, slack, _calls) = fixture().await;
+    link(&slack).await;
+    launched_chat(&slack).await;
+    asset_tables(&slack).await;
+    let (slack, _copies) = with_worker(slack).await;
+    ingress(
+        &slack,
+        &mention_with(json!([
+            file("F_SHOT", "shot.png", 9),
+            file("F_GONE", "broken.txt", 9)
+        ]))
+        .to_string(),
+    )
+    .await;
+    // As the launch leaves it: both files read once, the chat created.
+    let (_, mut event) = job_event(&slack, "Ev_MENTION").await;
+    for file in &mut event.files {
+        file.sha256 = Some(B64.encode([5; 32]));
+    }
+    let first = crate::runtime::launch_turn_id("ws-bob");
+    event.workspace = Some("ws-bob".into());
+    event.session = Some("session-bob".into());
+    event.source = Some(zuse_protocol::slack::MessageSource::Slack {
+        text: event.text.clone(),
+        author: None,
+        channel: None,
+    });
+    event.result_command = Some(crate::runtime::launch_command_id("ws-bob"));
+    event.result_message = Some(first.clone());
+    slack.save(&event, "enqueue", 0).await.unwrap();
+    slack
+        .app
+        .runtime
+        .as_ref()
+        .unwrap()
+        .accept_message(
+            "ws-bob",
+            &bob(),
+            NewMessage {
+                session: "session-bob".into(),
+                command: crate::runtime::launch_command_id("ws-bob"),
+                id: first.clone(),
+                input: wire::Input::text("the first message".into()),
+                origin: Origin::Chat,
+            },
+            now(),
+        )
+        .await
+        .unwrap();
+    for _ in 0..8 {
+        step(&slack, "Ev_MENTION").await;
+        if job_event(&slack, "Ev_MENTION").await.0 == "poll" {
+            break;
+        }
+    }
+    let (phase, event) = job_event(&slack, "Ev_MENTION").await;
+    assert_eq!(phase, "poll");
+    let command = crate::slack::worker::request_command(&event);
+    assert_eq!(event.result_message, Some(format!("{command}-message")));
+    assert_eq!(event.result_command, Some(command.clone()));
+    let state: String =
+        sqlx::query_scalar("SELECT state FROM zuse_rust_task_command_queue WHERE message_id=$1")
+            .bind(&first)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_ne!(state, "queued", "the message that waited is taken back");
+    let input = sent_as(&slack, &command).await;
+    let attached = input["attachments"].as_array().unwrap();
+    assert_eq!(attached.len(), 1);
+    assert_eq!(attached[0]["originalName"], "shot.png");
+    let text = input["text"].as_str().unwrap();
+    assert!(
+        text.contains("broken.txt (it could not be read from Slack)"),
+        "{text}"
+    );
+    drop(slack);
+    finish(admin, pool, schema).await;
+}
+
+/// SLACK-29: nobody copies the files a refused request declared, so the
+/// thread's next request starts a chat of its own. One that exists stays.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_refused_start_is_forgotten_unless_its_chat_exists() {
+    let (admin, pool, schema, slack, _calls) = fixture().await;
+    let event = http::event(&serde_json::from_str(MENTION).unwrap(), "U_ZUSE").unwrap();
+    sqlx::query("INSERT INTO zuse_rust_slack_threads(team_id,channel_id,thread_ts,account_id,actor_id,creation_request) VALUES($1,$2,$3,'user-bob','user-bob','sealed')")
+        .bind(&event.team).bind(&event.channel).bind(&event.thread)
+        .execute(&pool).await.unwrap();
+    sqlx::query(
+        "UPDATE api_cloud_workspaces SET idempotency_key='made' WHERE workspace_id='ws-bob'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let threads = async || -> i64 {
+        sqlx::query_scalar("SELECT count(*) FROM zuse_rust_slack_threads")
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    };
+    slack
+        .forget_launch(&event, "user-bob", "made")
+        .await
+        .unwrap();
+    assert_eq!(threads().await, 1);
+    slack
+        .forget_launch(&event, "user-bob", "refused")
+        .await
+        .unwrap();
+    assert_eq!(threads().await, 0);
     drop(slack);
     finish(admin, pool, schema).await;
 }
@@ -390,6 +554,9 @@ async fn plain_replies_continue_a_thread_for_the_teammate_who_started_it() {
     mention["event"]["user"] = json!("U_DIOGO");
     ingress(&slack, &mention.to_string()).await;
     assert_eq!(jobs(&slack).await, 1);
+    let (_, mut launch) = job_event(&slack, "Ev_MENTION").await;
+    launch.result_command = Some(crate::runtime::launch_command_id("ws-bob"));
+    slack.save(&launch, "poll", 0).await.unwrap();
     ingress(
         &slack,
         &task_reply("U_ADA", "nice one", "1793296901.000001", "Ev_SIDE"),
@@ -402,6 +569,18 @@ async fn plain_replies_continue_a_thread_for_the_teammate_who_started_it() {
     )
     .await;
     assert_eq!(jobs(&slack).await, 2);
+    // Once the request that launched it is forgotten, a later one in the
+    // thread doesn't make its sender the one who started it.
+    sqlx::query("DELETE FROM zuse_rust_slack_jobs WHERE event_id='Ev_MENTION'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    ingress(
+        &slack,
+        &task_reply("U_DIOGO", "hm", "1793296903.000001", "Ev_LATE"),
+    )
+    .await;
+    assert_eq!(jobs(&slack).await, 1);
     drop(slack);
     finish(admin, pool, schema).await;
 }

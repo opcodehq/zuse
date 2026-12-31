@@ -562,7 +562,7 @@ impl Slack {
                     &intern.coordinator_chat_id,
                     &command,
                     pending,
-                    &super::worker::answer_text(e),
+                    e,
                 )
                 .await?;
                 return self.answered(e, token).await;
@@ -635,9 +635,9 @@ impl Slack {
                         id: message,
                         input: wire::Input {
                             attachments: super::attachments::assets(e),
-                            ..wire::Input::text(
-                                e.text.clone() + &super::attachments::left_behind(&e.files),
-                            )
+                            ..wire::Input::text(super::attachments::with_left_behind(
+                                &e.text, &e.files,
+                            ))
                         },
                         origin: Origin::Chat,
                     },

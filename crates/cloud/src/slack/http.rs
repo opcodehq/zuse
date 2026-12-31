@@ -251,21 +251,29 @@ impl Slack {
             return Ok(None);
         };
         // Whose account the task runs on, when this is a task's thread.
-        let owner: Option<Option<String>> = sqlx::query_scalar("SELECT (SELECT m.user_id FROM zuse_rust_slack_members m WHERE m.team_id=t.team_id AND m.account_id=t.account_id AND m.actor_id=t.actor_id LIMIT 1) FROM zuse_rust_slack_threads t WHERE t.team_id=$1 AND t.channel_id=$2 AND t.thread_ts=$3 AND t.zapper_id IS NULL")
+        let thread: Option<(Option<String>, bool)> = sqlx::query_as("SELECT (SELECT m.user_id FROM zuse_rust_slack_members m WHERE m.team_id=t.team_id AND m.account_id=t.account_id AND m.actor_id=t.actor_id LIMIT 1),t.workspace_id IS NOT NULL FROM zuse_rust_slack_threads t WHERE t.team_id=$1 AND t.channel_id=$2 AND t.thread_ts=$3 AND t.zapper_id IS NULL")
             .bind(&event.team).bind(&event.channel).bind(&event.thread)
             .fetch_optional(&self.pool).await?;
         // Nobody's anymore once that member left.
-        let Some(Some(owner)) = owner else {
+        let Some((Some(owner), launched)) = thread else {
             return Ok(None);
         };
         // A teammate's task runs on somebody else's account, so the request
         // that launched it says who started it.
-        let starter = self.thread_starter(&event).await?.unwrap_or(owner);
+        let starter = self
+            .thread_starter(&event, launched)
+            .await?
+            .unwrap_or(owner);
         Ok((starter == event.user).then_some(event))
     }
     /// Who sent the request that launched this thread's chat; before one
-    /// did, who sent its first. `None` once those requests are forgotten.
-    async fn thread_starter(&self, event: &Event) -> Result<Option<String>, ApiError> {
+    /// did, who sent its first. `None` once that request is forgotten: a later
+    /// one says nothing about who started the thread.
+    async fn thread_starter(
+        &self,
+        event: &Event,
+        launched: bool,
+    ) -> Result<Option<String>, ApiError> {
         let sent: Vec<(String, String)> = sqlx::query_as("SELECT event_id,payload FROM zuse_rust_slack_jobs WHERE team_id=$1 AND channel_id=$2 AND thread_ts=$3 ORDER BY sequence LIMIT 20")
             .bind(&event.team).bind(&event.channel).bind(&event.thread)
             .fetch_all(&self.pool).await?;
@@ -273,14 +281,8 @@ impl Slack {
             self.open::<Event>(&job_context(&event.team, &id), &payload)
                 .ok()
         });
-        let Some(first) = sent.next() else {
-            return Ok(None);
-        };
-        if first.result_command.is_some() {
-            return Ok(Some(first.user));
-        }
-        let launched = sent.find(|request| request.result_command.is_some());
-        Ok(Some(launched.map_or(first.user, |request| request.user)))
+        let starter = sent.find(|request| !launched || request.result_command.is_some());
+        Ok(starter.map(|request| request.user))
     }
 }
 

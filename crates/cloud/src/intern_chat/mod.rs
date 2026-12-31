@@ -152,7 +152,8 @@ pub(crate) async fn wake_channel_joined(
     }
 }
 
-/// Answer an agent's pending input question with a thread reply.
+/// Answer an agent's pending input question with a thread reply. `note` is
+/// ours, not the person's: it never decides which option they picked.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn answer_question(
     app: &AppState,
@@ -163,9 +164,11 @@ pub(crate) async fn answer_question(
     message: &str,
     pending: questions::Pending,
     reply: &str,
+    note: &str,
     now: i64,
 ) -> Result<(), ApiError> {
     let answers = questions::answers(&pending.questions, reply);
+    let answers = questions::noted(&pending.questions, answers, note);
     respond(
         app, access, workspace, session, command, message, pending, answers, now,
     )

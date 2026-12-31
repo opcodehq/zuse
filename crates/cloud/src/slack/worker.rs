@@ -698,6 +698,10 @@ impl Slack {
             if !exists {
                 // A new chat declares its files with its first message, so
                 // each is read once before the chat exists.
+                if !e.files.is_empty() {
+                    let most = runtime.launch_attachment_limit().await?;
+                    super::attachments::limit(&mut e.files, most);
+                }
                 if let Some(delay) = self
                     .files_step(e, token, super::attachments::Step::Read)
                     .await
@@ -767,15 +771,27 @@ impl Slack {
                 if request["initialMessageDelivery"] != zuse_protocol::cloud_task_commands::MODE {
                     return Err(outdated());
                 }
+                let key = request["idempotencyKey"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned();
                 let request = serde_json::from_value(request).map_err(|_| invalid())?;
-                let (created, _) = runtime
-                    .create_slack_workspace(
-                        &access,
-                        request,
-                        e.source.as_ref().filter(|_| launching),
-                        now(),
-                    )
-                    .await?;
+                let source = e.source.as_ref().filter(|_| launching);
+                let (created, _) = match runtime
+                    .create_slack_workspace(&access, request, source, now())
+                    .await
+                {
+                    Ok(created) => created,
+                    Err(error) => {
+                        // This request ends here, and nobody else copies the
+                        // files its chat would wait for: the thread's next
+                        // request starts its own.
+                        if error.status.is_client_error() {
+                            self.forget_launch(e, &access.owner_id, &key).await?;
+                        }
+                        return Err(error);
+                    }
+                };
                 let workspace = created["workspace"]["workspaceId"]
                     .as_str()
                     .ok_or_else(unavailable)?
@@ -830,6 +846,47 @@ impl Slack {
         self.poll_result(e, &access, token, &workspace, &session, &message)
             .await
     }
+    /// Forget the chat a refused request would have started in its thread,
+    /// unless it exists after all.
+    pub(super) async fn forget_launch(
+        &self,
+        e: &Event,
+        owner: &str,
+        key: &str,
+    ) -> Result<(), ApiError> {
+        sqlx::query("DELETE FROM zuse_rust_slack_threads WHERE team_id=$1 AND channel_id=$2 AND thread_ts=$3 AND workspace_id IS NULL AND NOT EXISTS(SELECT 1 FROM api_cloud_workspaces WHERE account_id=$4 AND idempotency_key=$5)")
+            .bind(&e.team).bind(&e.channel).bind(&e.thread).bind(owner).bind(key)
+            .execute(&self.pool).await?;
+        Ok(())
+    }
+    /// Take back the chat's first message, which waits for a file that never
+    /// came, so the request is sent again without it. `false` when the
+    /// computer already has it.
+    async fn take_back_launch(
+        &self,
+        e: &mut Event,
+        access: &Access,
+        workspace: &str,
+        session: &str,
+    ) -> Result<bool, ApiError> {
+        use zuse_protocol::messages::{Act, MessageState, Verb};
+        let runtime = self.app.runtime.as_ref().ok_or_else(unavailable)?;
+        let act = Act {
+            verb: Verb::Cancel,
+            revision: None,
+        };
+        let first = crate::runtime::launch_turn_id(workspace);
+        let receipt = runtime
+            .message_act(workspace, access, session, &first, &act, now())
+            .await?;
+        if receipt.state != MessageState::Cancelled {
+            return Ok(false);
+        }
+        // Still the request that launched the chat, now tracked as any other.
+        e.result_command = Some(request_command(e));
+        e.result_message = None;
+        Ok(true)
+    }
     /// Deliver the request to its chat: as the answer when the agent waits on
     /// a question, otherwise as a new message.
     async fn enqueue(
@@ -845,9 +902,14 @@ impl Slack {
         let store = super::attachments::Step::Store { access, workspace };
         // This request launched the chat: it is already its first turn,
         // which waits for the files declared with it.
-        if e.result_command.is_some() {
+        if e.result_command == Some(crate::runtime::launch_command_id(workspace)) {
             if let Some(delay) = self.files_step(e, token, store).await {
                 return self.save(e, "enqueue", delay).await;
+            }
+            if super::attachments::declared_and_lost(e)
+                && self.take_back_launch(e, access, workspace, session).await?
+            {
+                return self.save(e, "enqueue", 0).await;
             }
             self.note(
                 e,
@@ -863,15 +925,8 @@ impl Slack {
         // While the agent waits on a question, a reply in its thread is
         // the answer, not another request queued behind the blocked turn.
         if let Some(pending) = self.pending_question(access, workspace, session).await {
-            self.submit_answer(
-                workspace,
-                access,
-                session,
-                &command,
-                pending,
-                &answer_text(e),
-            )
-            .await?;
+            self.submit_answer(workspace, access, session, &command, pending, e)
+                .await?;
             return self.answered(e, token).await;
         }
         if let Some(delay) = self.files_step(e, token, store).await {
@@ -929,7 +984,7 @@ impl Slack {
         session: &str,
         command: &str,
         pending: crate::intern_chat::questions::Pending,
-        reply: &str,
+        e: &Event,
     ) -> Result<(), ApiError> {
         crate::intern_chat::answer_question(
             &self.app,
@@ -939,7 +994,8 @@ impl Slack {
             command,
             &format!("{command}-message"),
             pending,
-            reply,
+            &e.text,
+            &answer_files(e),
             now(),
         )
         .await
@@ -1145,30 +1201,27 @@ fn server_request_text(e: &Event) -> Result<String, ApiError> {
         (None, Some(channel)) => format!(", in #{channel}"),
         (None, None) => String::new(),
     };
+    let context = thread_context(e)?;
     let text = format!(
-        "Request from Slack (thread {}{from}):\n\n{}{}{}",
-        e.thread,
-        e.text,
-        super::attachments::left_behind(&e.files),
-        thread_context(e)?
+        "Request from Slack (thread {}{from}):\n\n{}{context}",
+        e.thread, e.text
     );
-    if text.len() > 128 * 1024 {
+    if text.len() > wire::MAX_TEXT_BYTES {
         return Err(ApiError::bad_request("slack_request_too_large"));
     }
-    Ok(text)
+    Ok(super::attachments::with_left_behind(&text, &e.files))
 }
 
 /// The request when someone mentions Zuse with files and no words.
 pub(super) const FILES_ONLY: &str = "See the attached files.";
-/// A thread reply as the answer to the agent's question, which is text
-/// alone: files sent with it are named.
-pub(super) fn answer_text(e: &Event) -> String {
+/// What the agent reads about files sent with a thread reply that answers
+/// its question: an answer is text alone, so they are named.
+fn answer_files(e: &Event) -> String {
     if e.files.is_empty() {
-        return e.text.clone();
+        return String::new();
     }
     format!(
-        "{}{}\n(An answer carries no files. Ask for them again in this thread if you need them.)",
-        e.text,
+        "{}\n(An answer carries no files. Ask for them again in this thread if you need them.)",
         super::attachments::named(&e.files)
     )
 }
