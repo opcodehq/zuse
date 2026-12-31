@@ -116,6 +116,84 @@ async fn output_limits_deadlines_and_agent_interrupts_reap_commands() {
     );
     assert!(!root.path().join("must-not-exist").exists());
 }
+/// A result that says a command ended is enough: a notice as well would be
+/// one more message in every later request, or wake an idle agent for nothing.
+#[tokio::test]
+async fn only_a_command_nobody_waited_for_sends_a_notice() {
+    let root = tempfile::tempdir().unwrap();
+    let notices = Arc::new(Notices::default());
+    let manager = Processes::open(options(root.path(), notices.clone()))
+        .await
+        .unwrap();
+    let waited = manager
+        .start(command("sleep 0.2", root.path().into()), &context("root"))
+        .await
+        .unwrap();
+    let waited = completed(&manager, &waited.id).await;
+    assert_eq!(waited.status, ProcessStatus::Exited);
+    assert!(waited.completion_notified);
+    let alone = manager
+        .start(command("true", root.path().into()), &context("root"))
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(6), async {
+        while notices.values.lock().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("no notice");
+    let told = notices.values.lock().unwrap().clone();
+    assert_eq!(told.len(), 1);
+    assert_eq!(told[0].process_id, alone.id);
+    manager.close().await;
+}
+
+#[tokio::test]
+async fn a_wait_returns_only_output_nobody_has_read() {
+    let root = tempfile::tempdir().unwrap();
+    let manager = Processes::open(options(root.path(), Arc::new(Notices::default())))
+        .await
+        .unwrap();
+    let owner = context("root");
+    let text = "printf one; read line; printf two; exit 3";
+    let started = manager
+        .start(command(text, root.path().into()), &owner)
+        .await
+        .unwrap();
+    let first = tokio::time::timeout(Duration::from_secs(6), async {
+        loop {
+            let output = manager.unread(&started.id, "root", 100).await.unwrap();
+            if !output.text.is_empty() {
+                break output;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        first.to_string(),
+        format!("Still running. process_id: {}\none", started.id)
+    );
+    let nothing = manager.unread(&started.id, "root", 100).await.unwrap();
+    assert!(nothing.to_string().ends_with("No new output."));
+    manager
+        .write(&started.id, "root", "\n", true, &owner.cancel)
+        .await
+        .unwrap();
+    completed(&manager, &started.id).await;
+    let rest = manager.unread(&started.id, "root", 100).await.unwrap();
+    assert_eq!(rest.to_string(), "Exit code 3\nOutput from byte 3:\ntwo");
+    let cut = manager.output(&started.id, "root", 0, 4).await.unwrap();
+    let cut = cut.to_string();
+    assert!(
+        cut.starts_with("Exit code 3\nonet\n[2 more bytes:"),
+        "{cut}"
+    );
+    manager.close().await;
+}
+
 #[tokio::test]
 async fn only_returned_commands_outlive_turn_cancellation_and_explicit_stop_still_owns_them() {
     let root = tempfile::tempdir().unwrap();

@@ -196,6 +196,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 pending_calls: vec![],
                 completed_delivery: false,
                 checkpoint: None,
+                trim: Default::default(),
+                cached_until: None,
             }],
         };
         host.store.save(&state)?;
