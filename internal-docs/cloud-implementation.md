@@ -1384,7 +1384,9 @@ next to the changed, new and small ignored files. Ignored folders, ignored files
 over 1 MB and never-added files over 10 MB are left out; another checkout in an
 ignored folder stays when it has work its remotes don't. The runtime
 fetches the rest from GitHub before the repository is reported ready, moves `.git`
-into place last, and starts over after an interruption. An unusual checkout is
+into place last, and starts over after an interruption. While GitHub can't give
+the rest it reports the failed repository step and tries again every 30 seconds,
+for 25 minutes. An unusual checkout is
 backed up whole. "Update computer" always backs up everything.
 
 The transport preserves the original version-one manifest, gzip/tar root names,

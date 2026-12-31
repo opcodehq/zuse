@@ -504,14 +504,22 @@ pub(crate) fn put_back(saved: &Path, checkout: &Path, fetch: &Fetch<'_>) -> Resu
     git_dir.push(&folder);
     let place_args = [OsStr::new("-C"), checkout.as_os_str(), &git_dir, &work_tree];
     let run = |args: &[&str], input: &[u8]| git(&place_args, args, Some(input));
+    // Asked for by name, an object that isn't here ends some versions of Git
+    // (2.43, on our computers) once anything was fetched. So: what is here.
     let missing = |objects: Vec<String>| -> Result<Vec<String>> {
-        let answers = run(
-            &["cat-file", "--batch-check=%(objectname)"],
-            &joined(&objects, b'\n'),
+        let here = run(
+            &[
+                "cat-file",
+                "--batch-all-objects",
+                "--unordered",
+                "--batch-check=%(objectname)",
+            ],
+            &[],
         )?;
-        Ok(lines(answers)?
-            .iter()
-            .filter_map(|line| line.strip_suffix(" missing").map(str::to_owned))
+        let here: HashSet<String> = lines(here)?.into_iter().collect();
+        Ok(objects
+            .into_iter()
+            .filter(|object| !here.contains(object))
             .collect())
     };
 
