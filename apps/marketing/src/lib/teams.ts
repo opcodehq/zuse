@@ -4,8 +4,8 @@ export const TEAM_SETUP_URL = "https://cal.com/swaraj-zuse";
 
 /**
  * One task from a Slack mention to a merge-ready change, as two pictures.
- * Cloud Interns are private to their creator, so an Intern the whole team
- * shares stays in TEAM_ROLLOUT.next until sharing ships.
+ * In a team workspace, an Intern is shared with the whole team and always
+ * works as its owner.
  */
 export const TEAM_STORIES: Story[] = [
 	{
@@ -43,9 +43,9 @@ export const TEAM_ROLLOUT = {
 		"Run each task with your own connected agent account",
 		"Share a chat so a teammate can review it or continue it",
 		"One pool of machine minutes, with a cap for each member",
+		"One Intern the whole team can message in its Slack channel",
 	],
 	next: [
-		"One Intern the whole team can message in its Slack channel",
 		"A shared view of its plan, its tasks and the questions it needs answered",
 	],
 };
@@ -78,7 +78,7 @@ export const TEAM_FAQ = [
 		id: "slack",
 		question: "How does Zuse work in Slack?",
 		answer:
-			"An owner or admin connects your Slack workspace, then each teammate connects their own Slack user. Mention @Zuse with a task and it starts a cloud chat and replies in the thread. The task belongs to the person who asked and uses the agent account they connected. Questions and approvals that need a person are answered in Zuse. Slack tasks are in the preview release for now. An Intern that the whole team can message is in early access.",
+			"An owner or admin connects your Slack workspace, then each teammate connects their own Slack user. Mention @Zuse with a task and it starts a cloud chat and replies in the thread. The task belongs to the person who asked and uses the agent account they connected. Questions and approvals that need a person are answered in Zuse. An Intern that the whole team can message is in early access.",
 		href: "https://docs.zuse.sh/how-to/slack-start-task",
 		linkLabel: "Set up Slack",
 	},

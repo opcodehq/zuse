@@ -72,7 +72,7 @@ This is the one to check first if you want a shared teammate and not a personal 
 		{ name: "Capy", cells: ["yes"] },
 		{ name: "ChatGPT", cells: [{ state: "part", note: "May start a new task" }] },
 		{ name: "OpenHands", cells: ["no"] },
-		{ name: "Zuse", cells: [{ state: "no", note: "In the Zuse app" }] },
+		{ name: "Zuse", cells: [{ state: "part", note: "Mention @Zuse" }] },
 	]}
 />
 
@@ -151,13 +151,12 @@ For ongoing channel work rather than one-off mentions, you can also link an [AI 
 
 There are real limits today:
 
-- Slack tasks are only in Zuse's preview release, not the stable one yet.
-- Only the person who started a task can continue it from Slack. Teammates continue it in the Zuse app after you share the chat.
-- You have to mention `@Zuse` again in every follow-up.
-- Files attached in Slack aren't supported yet.
+- A teammate can continue someone else's task from Slack by replying in the same thread and mentioning `@Zuse`. The person who started it can reply without the mention.
+- The person who started a task can reply in its thread without mentioning `@Zuse` again. Anyone else mentions `@Zuse` in their reply.
+- You can attach files in Slack. Zuse brings along the files in your message and, when you mention it in an existing thread, the files already there, up to 20 files of 20 MB each.
 - Cloud repositories have to be on GitHub.
 
-**Pick it if** you want to run Claude Code or Codex themselves, and pay for a workspace instead of seats. **Skip it if** you need teammates to steer the same task from Slack. The [setup guide](https://docs.zuse.sh/how-to/slack-start-task) covers the rest, and [Zuse for teams](/teams) shows what a team can share.
+**Pick it if** you want to run Claude Code or Codex themselves, and pay for a workspace instead of seats. The [setup guide](https://docs.zuse.sh/how-to/slack-start-task) covers the rest, and [Zuse for teams](/teams) shows what a team can share.
 
 ## What about Slack Code?
 
