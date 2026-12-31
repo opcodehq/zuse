@@ -69,9 +69,8 @@ pub(super) fn event(body: &Value, bot: &str) -> Option<Event> {
     {
         return None;
     }
-    let unsupported_files = ev["files"]
-        .as_array()
-        .is_some_and(|files| !files.is_empty());
+    let mut files = vec![];
+    super::attachments::add(&mut files, super::attachments::attached(ev));
     // Slack's own limit is in characters; a long message in a script that
     // takes several bytes per character still reaches the agent whole.
     let too_large = text.chars().count() > super::context::MESSAGE_CHARS;
@@ -92,7 +91,7 @@ pub(super) fn event(body: &Value, bot: &str) -> Option<Event> {
         } else {
             text.into()
         },
-        unsupported_files,
+        files,
         too_large,
         generation: String::new(),
         revision: String::new(),
@@ -244,17 +243,46 @@ pub(super) async fn events(
 }
 
 impl Slack {
-    /// Replies in a Slack task's thread from the member who started it
+    /// Replies in a Slack task's thread from the person who started it
     /// continue that task without mentioning Zuse again. Anyone else still
     /// mentions Zuse, so side conversations in the thread stay private.
     async fn task_followup(&self, body: &Value, bot: &str) -> Result<Option<Event>, ApiError> {
         let Some(event) = followup(body, bot) else {
             return Ok(None);
         };
-        let owned: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_slack_threads t JOIN zuse_rust_slack_members m ON m.team_id=t.team_id AND m.account_id=t.account_id AND m.actor_id=t.actor_id WHERE t.team_id=$1 AND t.channel_id=$2 AND t.thread_ts=$3 AND t.zapper_id IS NULL AND m.user_id=$4)")
-            .bind(&event.team).bind(&event.channel).bind(&event.thread).bind(&event.user)
-            .fetch_one(&self.pool).await?;
-        Ok(owned.then_some(event))
+        // Whose account the task runs on, when this is a task's thread.
+        let thread: Option<(Option<String>, bool)> = sqlx::query_as("SELECT (SELECT m.user_id FROM zuse_rust_slack_members m WHERE m.team_id=t.team_id AND m.account_id=t.account_id AND m.actor_id=t.actor_id LIMIT 1),t.workspace_id IS NOT NULL FROM zuse_rust_slack_threads t WHERE t.team_id=$1 AND t.channel_id=$2 AND t.thread_ts=$3 AND t.zapper_id IS NULL")
+            .bind(&event.team).bind(&event.channel).bind(&event.thread)
+            .fetch_optional(&self.pool).await?;
+        // Nobody's anymore once that member left.
+        let Some((Some(owner), launched)) = thread else {
+            return Ok(None);
+        };
+        // A teammate's task runs on somebody else's account, so the request
+        // that launched it says who started it.
+        let starter = self
+            .thread_starter(&event, launched)
+            .await?
+            .unwrap_or(owner);
+        Ok((starter == event.user).then_some(event))
+    }
+    /// Who sent the request that launched this thread's chat; before one
+    /// did, who sent its first. `None` once that request is forgotten: a later
+    /// one says nothing about who started the thread.
+    async fn thread_starter(
+        &self,
+        event: &Event,
+        launched: bool,
+    ) -> Result<Option<String>, ApiError> {
+        let sent: Vec<(String, String)> = sqlx::query_as("SELECT event_id,payload FROM zuse_rust_slack_jobs WHERE team_id=$1 AND channel_id=$2 AND thread_ts=$3 ORDER BY sequence LIMIT 20")
+            .bind(&event.team).bind(&event.channel).bind(&event.thread)
+            .fetch_all(&self.pool).await?;
+        let mut sent = sent.into_iter().filter_map(|(id, payload)| {
+            self.open::<Event>(&job_context(&event.team, &id), &payload)
+                .ok()
+        });
+        let starter = sent.find(|request| !launched || request.result_command.is_some());
+        Ok(starter.map(|request| request.user))
     }
 }
 
@@ -546,7 +574,10 @@ pub(super) async fn callback(
         .as_str()
         .filter(|v| v.len() < 4096)
         .map(str::to_owned);
-    let credentials = s.seal(&format!("slack-install:{team}"), &json!({"token":token}))?;
+    let credentials = s.seal(
+        &format!("slack-install:{team}"),
+        &json!({"token":token,"installer":user}),
+    )?;
     let mut tx = s.pool.begin().await?;
     // Serialize first installation and reconnects, including competing tenants.
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")

@@ -8,6 +8,7 @@ use hmac::{Hmac, Mac};
 use sqlx::postgres::PgPoolOptions;
 use tower::ServiceExt;
 
+mod attachments;
 mod server_path;
 use server_path::{CHAT, accepted, bob, launched_chat};
 const MENTION: &str = include_str!("../../tests/fixtures/slack/mention.json");
@@ -187,6 +188,7 @@ pub(super) async fn fixture() -> (
             client_id: "client".into(),
             client_secret: "secret".into(),
             redirect_uri: "https://api-rust.zuse.sh/slack/oauth/callback".into(),
+            copier: None,
         }),
         http: reqwest::Client::new(),
         api_origin: origin,
@@ -236,7 +238,7 @@ async fn mock_get(
                 {"ts":"1793296801.000001","user":"U_ADA","text":"<@U_ZUSE> summarize the deploy"},
                 {"ts":"1793296801.500001","user":"U_ZUSE","bot_id":"B_ZUSE","text":"On it"},
                 {"ts":"1793296802.000001","user":"U_ADA","text":"<@U0CH5P4HC5C> brooooo"},
-                {"ts":"1793296802.500001","user":"U_ADA","text":"plain words for Zuse"}]})
+                {"ts":"1793296802.500001","user":"U_ADA","text":"plain words for Zuse","files":[{"id":"F_THREAD","name":"crash.mov","size":2048,"url_private_download":"https://files.slack.com/files-pri/T-F_THREAD/download/crash.mov"}]}]})
         }
         "conversations.list" => {
             json!({"ok":true,"channels":[{"id":"C_RANDOM","name":"random","is_private":false},{"id":"C_SECRET","name":"secret","is_private":true,"is_member":false},{"id":"C_ENGINEERING","name":"engineering","is_private":false}],"response_metadata":{"next_cursor":""}})
@@ -2717,6 +2719,11 @@ async fn a_reply_to_someone_else_in_a_intern_thread_is_context_not_a_request() {
         request.between_people,
         Some("@Ada Lovelace: @Ada Lovelace brooooo"),
         "only the reply between people, with names instead of Slack ids"
+    );
+    assert_eq!(
+        e.files.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(),
+        ["crash.mov"],
+        "files people put in the thread come along"
     );
     assert!(!e.text.contains("<@"), "no raw Slack id reaches the Intern");
 

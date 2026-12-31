@@ -346,8 +346,16 @@ jobs:
       - name: Restore unchanged source timestamps
         if: steps.fetch.outputs.fetched == 'true'
         run: python3 scripts/ci_source_cache.py restore
+      - name: Key the package cache on the runner image
+        if: steps.fetch.outputs.fetched == 'true'
+        run: echo "ImageVersion=${ImageVersion:-unknown}" >> "$GITHUB_ENV"
       - if: steps.fetch.outputs.fetched == 'true'
-        run: sudo apt-get update && sudo apt-get install -y cmake clang lld libclang-dev libasound2-dev ripgrep
+        uses: actions/cache@v4
+        with:
+          path: ~/apt-debs
+          key: apt-debs-${{ runner.os }}-${{ env.ImageVersion }}-${{ hashFiles('scripts/ci-ubuntu-dependencies.sh') }}-cmake-clang-lld-libclang-dev-libasound2-dev-ripgrep
+      - if: steps.fetch.outputs.fetched == 'true'
+        run: bash scripts/ci-apt-install.sh ~/apt-debs cmake clang lld libclang-dev libasound2-dev ripgrep
       - if: steps.fetch.outputs.fetched == 'true'
         uses: taiki-e/install-action@v2
         with:

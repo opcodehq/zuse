@@ -1,0 +1,13 @@
+{
+  "$schema": "../../../apps/web-solid/node_modules/wrangler/config-schema.json",
+  "name": "zuse-attachments",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-12-07",
+  // Only the API calls it, with a token. It needs no name of its own.
+  "workers_dev": true,
+  "preview_urls": false,
+  "env": {
+    "staging": { "name": "zuse-attachments-staging" },
+    "production": { "name": "zuse-attachments-production" }
+  }
+}

@@ -26,7 +26,7 @@ Verified against the original `apps/slack/src`, its `infra/api/src/slack` adapte
 [#662](https://github.com/swarajbachu/zuse/pull/662).
 
 Mention the app in a channel, or send a new DM, to start a task. In a task's
-thread, the member who started it continues it with a plain reply; anyone else
+thread, the person who started it continues it with a plain reply; anyone else
 mentions the app. A mention in a thread also arrives as a channel `message`
 event, which is ignored so the request is admitted once. Untagged replies in
 other threads, bot messages and message edits do not start runs. A first invitation
@@ -44,9 +44,9 @@ Personal. Owners and admins install for organizations; active chat-capable membe
 link their Slack user to that installation. One Slack team belongs to one tenant
 (personal account or organization); connecting from another returns
 `slack_team_bound_to_another_workspace`. Members cannot replace bot credentials.
-Confirmation and task/result delivery recheck membership. Only the
-linked Slack member can use that account. A different member/account cannot take
-over a thread. Disconnect removes that member's link; it does not uninstall the
+Confirmation and task/result delivery recheck membership. In a personal
+account's Slack only its linked member can use that account; in a team's, see
+"Who a request runs as". A thread never moves to another account. Disconnect removes that member's link; it does not uninstall the
 Slack application or cancel an accepted task. Other members' links remain intact.
 
 Only ready cloud repositories with an attested `rustSlackVersion` (at least 1 for Personal, 2 for organizations) image are
@@ -226,6 +226,44 @@ are reauthorized server-side; the host's account binding fences stale responses.
   command under a new ID. Expired OAuth sessions and old terminal jobs are swept in
   bounded batches. Uninstallation deletes the installation credentials and links.
 
+## Who a request runs as
+
+A plain request runs on a linked member's account and Slack settings. In a Slack
+workspace connected to a team, everyone in it can ask: a thread stays with the
+member it was started on, whoever writes in it, and a new one runs as the sender
+when they are linked, otherwise as whoever connected Slack (kept with the
+install's sealed credentials as `installer`; for installs from before that, the
+only linked member). Slack's `users.info` must say the sender is a full member:
+guests and people from another team are refused, bots are ignored. The sender's
+name stays on the request. A personal account's Slack stays its owner's.
+
+## Files people attach
+
+```text
+Slack message (files: name, size, address)
+  API ── POST /copy ──▶ our Worker (infra/cloud/attachments)
+                         Slack ── the file ──▶ Worker ── sealed parts ──▶ R2
+  API ◀── digest, size ──┘
+  message with attachments ──▶ the chat's computer reads them from R2
+```
+
+Files of the request and of the thread messages it reads come along, for plain
+requests and Interns, through the same direct uploads the apps use. The API
+never sees a file's bytes. A new chat declares its files with its first message,
+so the Worker reads each once for its digest before the chat exists. A file
+never holds a request back: over 20 MB, more than 20, or unreadable after four
+tries, it is named in what the agent reads. A new chat whose first message
+declared a file that then can't be stored takes that message back and sends the
+request again without it. Copies go four at a time, and requests of other teams
+get their turn in between. An answer to an agent's question is text alone: one in
+the person's own words names its files, a picked option stays that option.
+
+`files:read` is needed (Settings shows Reconnect without it). The API finds the
+Worker at `ZUSE_ATTACHMENTS_URL` and proves itself with
+`CLOUD_PUBLICATION_EDGE_TOKEN`; without the setting requests go on without their
+files. Deploy the Worker first: **Publications Worker** workflow, `worker:
+attachments`, per environment.
+
 ## Validation and remaining acceptance
 
 Fixture tests exercise raw signed mention/DM/thread payloads, signature tampering
@@ -242,8 +280,8 @@ are needed for fixtures.
 
 Live Slack installation/sign-in, actual hosted provider execution, rendered native
 and browser visual acceptance and production rollout remain separate acceptance
-gates. Deferred from the original: image/file imports (explicit no-run reply),
-App Home account linking and repository modals, shared installer accounts, alert
+gates. Deferred from the original:
+App Home account linking and repository modals, alert
 automations, optional untagged follow-ups, native Slack loading indicators,
 token streaming/cancellation, and the dedicated Slack sidebar mark. Legacy installations remain available to automations and reconnect for Rust tasks.
 When automations use the same signing secret, `/slack/events` also admits events

@@ -7,7 +7,7 @@ use zuse_protocol::{cloud_task_commands as wire, slack::MessageSource};
 const SWEEP: std::time::Duration = std::time::Duration::from_secs(60);
 
 impl Slack {
-    async fn member(&self, team: &str, user: &str) -> Result<Option<Member>, ApiError> {
+    pub(super) async fn member(&self, team: &str, user: &str) -> Result<Option<Member>, ApiError> {
         let row=sqlx::query("SELECT m.account_id,m.actor_id,m.organization_id,m.settings,m.revision FROM zuse_rust_slack_members m JOIN zuse_rust_slack_installs i USING(team_id) WHERE m.team_id=$1 AND m.user_id=$2 AND m.account_id=i.scope_owner").bind(team).bind(user).fetch_optional(&self.pool).await?;
         row.map(|r| {
             Ok(Member {
@@ -19,6 +19,69 @@ impl Slack {
             })
         })
         .transpose()
+    }
+    /// The member a plain request runs as. In a Slack workspace connected to
+    /// a team, everyone in it can ask Zuse: a thread belongs to the member it
+    /// was started as, whoever writes in it, and a new one runs as the
+    /// sender when they are linked, otherwise as whoever connected Slack. A
+    /// personal account's Slack stays its owner's.
+    pub(super) async fn runs_as(
+        &self,
+        e: &mut Event,
+        token: &str,
+        bot: &str,
+        scope_owner: Option<&str>,
+        installer: Option<&str>,
+        own: Option<Member>,
+    ) -> Result<RunsAs, ApiError> {
+        let team = match scope_owner {
+            Some(owner) => crate::access::Scope::from_owner(owner)?
+                .organization_id()
+                .is_some(),
+            None => false,
+        };
+        if !team {
+            return Ok(own.map_or(RunsAs::Nobody, RunsAs::Own));
+        }
+        let thread: Option<String> = sqlx::query_scalar("SELECT m.user_id FROM zuse_rust_slack_threads t JOIN zuse_rust_slack_installs i USING(team_id) JOIN zuse_rust_slack_members m ON m.team_id=t.team_id AND m.account_id=t.account_id AND m.actor_id=t.actor_id WHERE t.team_id=$1 AND t.channel_id=$2 AND t.thread_ts=$3 AND t.zapper_id IS NULL AND t.account_id=i.scope_owner ORDER BY m.user_id=$4 DESC,m.user_id LIMIT 1")
+            .bind(&e.team).bind(&e.channel).bind(&e.thread).bind(&e.user)
+            .fetch_optional(&self.pool).await?;
+        let user = match (thread, &own) {
+            (Some(user), _) => Some(user),
+            (None, Some(_)) => Some(e.user.clone()),
+            (None, None) => self.sharer(&e.team, installer).await?,
+        };
+        if user.as_deref() == Some(e.user.as_str()) {
+            return Ok(own.map_or(RunsAs::Nobody, RunsAs::Own));
+        }
+        let member = match user {
+            Some(user) => self.member(&e.team, &user).await?,
+            None => None,
+        };
+        use super::interns::SlackSender;
+        Ok(match self.slack_sender(e, token, bot).await? {
+            SlackSender::Member => member.map_or(RunsAs::Nobody, RunsAs::Teammate),
+            SlackSender::Outsider => RunsAs::Outsider,
+            SlackSender::Ignored => RunsAs::Ignored,
+        })
+    }
+    /// The linked member unlinked teammates' requests run as: whoever
+    /// connected Slack, or the only one there is when that isn't recorded or
+    /// they left. With several to choose from, nobody.
+    async fn sharer(
+        &self,
+        team: &str,
+        installer: Option<&str>,
+    ) -> Result<Option<String>, ApiError> {
+        let linked: Vec<String> = sqlx::query_scalar("SELECT m.user_id FROM zuse_rust_slack_members m JOIN zuse_rust_slack_installs i USING(team_id) WHERE m.team_id=$1 AND m.account_id=i.scope_owner ORDER BY m.user_id")
+            .bind(team).fetch_all(&self.pool).await?;
+        if let Some(user) = linked.iter().find(|user| Some(user.as_str()) == installer) {
+            return Ok(Some(user.clone()));
+        }
+        Ok(match linked.as_slice() {
+            [only] => Some(only.clone()),
+            _ => None,
+        })
     }
     pub(super) async fn save(&self, e: &Event, phase: &str, delay: i64) -> Result<(), ApiError> {
         sqlx::query("UPDATE zuse_rust_slack_jobs SET payload=$3,phase=$4,next_at=$5 WHERE team_id=$1 AND event_id=$2").bind(&e.team).bind(&e.id).bind(self.seal(&job_context(&e.team,&e.id),e)?).bind(phase).bind(now()+delay).execute(&self.pool).await?;
@@ -394,10 +457,28 @@ impl Slack {
             return self.save(e, "done", 0).await;
         }
         let is_intern = e.intern.is_some() || !e.intern_routes.is_empty();
-        let member = self.member(&e.team, &e.user).await?;
+        let own = self.member(&e.team, &e.user).await?;
+        let runs_as = if is_intern {
+            own.map_or(RunsAs::Nobody, RunsAs::Own)
+        } else {
+            let scope_owner: Option<String> = install.get("scope_owner");
+            let installer = credentials["installer"].as_str();
+            self.runs_as(e, token, &bot, scope_owner.as_deref(), installer, own)
+                .await?
+        };
+        let teammate = matches!(runs_as, RunsAs::Teammate(_));
+        let member = match runs_as {
+            RunsAs::Own(member) | RunsAs::Teammate(member) => Some(member),
+            RunsAs::Nobody => None,
+            RunsAs::Ignored => return self.save(e, "done", 0).await,
+            RunsAs::Outsider => {
+                self.progress(e, token, OUTSIDER).await?;
+                return self.save(e, "done", 0).await;
+            }
+        };
         let access = match &member {
             Some(member) => {
-                if e.revision != member.revision {
+                if !teammate && e.revision != member.revision {
                     self.progress(
                         e,
                         token,
@@ -412,6 +493,8 @@ impl Slack {
                     Err(error) if error.status.is_client_error() => {
                         let text = if is_intern {
                             super::interns::refusal(&error)
+                        } else if teammate {
+                            "The Zuse account this Slack workspace runs on can't take requests right now. Ask whoever connected Slack to reconnect it in Zuse → Settings → Cloud → Slack."
                         } else {
                             "Your connected workspace is no longer accessible. Reconnect from Zuse settings."
                         };
@@ -421,8 +504,8 @@ impl Slack {
                     Err(error) => return Err(error),
                 }
             }
-            // A plain request runs as the member's own account and settings,
-            // so it needs a linked member.
+            // A plain request runs on a linked member's account and settings,
+            // and there is none for this one.
             None if !is_intern => {
                 self.progress(
                     e,
@@ -478,7 +561,7 @@ impl Slack {
             }
             return self.process_intern(e, &access, token, &bot, phase).await;
         }
-        // Only a linked member reaches a plain request.
+        // Only a request with a linked member's account gets here.
         let member = member.ok_or_else(unavailable)?;
         if phase == "queued" {
             self.acknowledge(e, token).await;
@@ -501,17 +584,16 @@ impl Slack {
             );
             return self.save(e, "finish", 0).await;
         }
-        if e.unsupported_files {
-            e.result=Some("Slack file uploads are not supported by this runtime yet. Send the task as text or attach the files in Zuse. No agent was started.".into());
-            return self.save(e, "finish", 0).await;
-        }
         if phase == "queued" {
             e.text = e.text.replace(&format!("<@{bot}>"), "").trim().to_owned();
             // People and the agent read names, never Slack ids.
             e.text = self.readable(token, &e.team, &e.text).await;
             if e.text.is_empty() {
-                e.result=Some("Mention Zuse with a task, or send a direct message. Mention Zuse in the same thread to continue.".into());
-                return self.save(e, "finish", 0).await;
+                if e.files.is_empty() {
+                    e.result=Some("Mention Zuse with a task, or send a direct message. Mention Zuse in the same thread to continue.".into());
+                    return self.save(e, "finish", 0).await;
+                }
+                e.text = FILES_ONLY.into();
             }
             let author = self
                 .api(token, "users.info", json!({"user":e.user}))
@@ -565,17 +647,13 @@ impl Slack {
                 if message["ts"] == e.ts || message["user"] == bot {
                     continue;
                 }
-                if message["files"]
-                    .as_array()
-                    .is_some_and(|files| !files.is_empty())
-                {
-                    e.result=Some("This thread contains files that this runtime cannot import yet. Start a new text-only thread, or attach the files in Zuse. No agent was started.".into());
-                    return self.save(e, "finish", 0).await;
-                }
+                let attached = super::attachments::attached(message);
+                let names = super::attachments::named(&attached);
+                super::attachments::add(&mut e.files, attached);
                 if let Some(text) = message["text"].as_str() {
                     let line = match message["user"].as_str() {
-                        Some(user) => format!("<@{user}>: {text}"),
-                        None => format!("Slack member: {text}"),
+                        Some(user) => format!("<@{user}>: {text}{names}"),
+                        None => format!("Slack member: {text}{names}"),
                     };
                     e.context.push(self.readable(token, &e.team, &line).await);
                 }
@@ -618,6 +696,18 @@ impl Slack {
                 e.team, e.channel, e.thread
             );
             if !exists {
+                // A new chat declares its files with its first message, so
+                // each is read once before the chat exists.
+                if !e.files.is_empty() {
+                    let most = runtime.launch_attachment_limit().await?;
+                    super::attachments::limit(&mut e.files, most);
+                }
+                if let Some(delay) = self
+                    .files_step(e, token, super::attachments::Step::Read)
+                    .await
+                {
+                    return self.save(e, "dispatch", delay).await;
+                }
                 let projects = self.app.store.launch_projects(&access.owner_id).await?;
                 let project = projects
                     .iter()
@@ -627,6 +717,10 @@ impl Slack {
                     })
                     .ok_or_else(|| ApiError::conflict("slack_project_not_ready"))?;
                 let mut request = json!({"projectId":member.settings.project_id,"providerId":"boxd","baseRef":project["defaultBranch"],"runtimeMode":"auto","idempotencyKey":format!("slack-thread:{}",hash(&format!("{}:{}:{}:{}",e.team,e.channel,e.thread,member.revision))),"firstMessage":server_request_text(e)?,"initialMessageDelivery":zuse_protocol::cloud_task_commands::MODE});
+                let pending = super::attachments::pending(e);
+                if !pending.is_empty() {
+                    request["pendingAttachments"] = json!(pending);
+                }
                 // A Slack chat launches like a desktop chat: through the
                 // server, so it gets the same start (its agent alongside the
                 // checkout) and the app can send it follow-ups. The request
@@ -677,15 +771,27 @@ impl Slack {
                 if request["initialMessageDelivery"] != zuse_protocol::cloud_task_commands::MODE {
                     return Err(outdated());
                 }
+                let key = request["idempotencyKey"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned();
                 let request = serde_json::from_value(request).map_err(|_| invalid())?;
-                let (created, _) = runtime
-                    .create_slack_workspace(
-                        &access,
-                        request,
-                        e.source.as_ref().filter(|_| launching),
-                        now(),
-                    )
-                    .await?;
+                let source = e.source.as_ref().filter(|_| launching);
+                let (created, _) = match runtime
+                    .create_slack_workspace(&access, request, source, now())
+                    .await
+                {
+                    Ok(created) => created,
+                    Err(error) => {
+                        // This request ends here, and nobody else copies the
+                        // files its chat would wait for: the thread's next
+                        // request starts its own.
+                        if error.status.is_client_error() {
+                            self.forget_launch(e, &access.owner_id, &key).await?;
+                        }
+                        return Err(error);
+                    }
+                };
                 let workspace = created["workspace"]["workspaceId"]
                     .as_str()
                     .ok_or_else(unavailable)?
@@ -740,6 +846,47 @@ impl Slack {
         self.poll_result(e, &access, token, &workspace, &session, &message)
             .await
     }
+    /// Forget the chat a refused request would have started in its thread,
+    /// unless it exists after all.
+    pub(super) async fn forget_launch(
+        &self,
+        e: &Event,
+        owner: &str,
+        key: &str,
+    ) -> Result<(), ApiError> {
+        sqlx::query("DELETE FROM zuse_rust_slack_threads WHERE team_id=$1 AND channel_id=$2 AND thread_ts=$3 AND workspace_id IS NULL AND NOT EXISTS(SELECT 1 FROM api_cloud_workspaces WHERE account_id=$4 AND idempotency_key=$5)")
+            .bind(&e.team).bind(&e.channel).bind(&e.thread).bind(owner).bind(key)
+            .execute(&self.pool).await?;
+        Ok(())
+    }
+    /// Take back the chat's first message, which waits for a file that never
+    /// came, so the request is sent again without it. `false` when the
+    /// computer already has it.
+    async fn take_back_launch(
+        &self,
+        e: &mut Event,
+        access: &Access,
+        workspace: &str,
+        session: &str,
+    ) -> Result<bool, ApiError> {
+        use zuse_protocol::messages::{Act, MessageState, Verb};
+        let runtime = self.app.runtime.as_ref().ok_or_else(unavailable)?;
+        let act = Act {
+            verb: Verb::Cancel,
+            revision: None,
+        };
+        let first = crate::runtime::launch_turn_id(workspace);
+        let receipt = runtime
+            .message_act(workspace, access, session, &first, &act, now())
+            .await?;
+        if receipt.state != MessageState::Cancelled {
+            return Ok(false);
+        }
+        // Still the request that launched the chat, now tracked as any other.
+        e.result_command = Some(request_command(e));
+        e.result_message = None;
+        Ok(true)
+    }
     /// Deliver the request to its chat: as the answer when the agent waits on
     /// a question, otherwise as a new message.
     async fn enqueue(
@@ -751,9 +898,19 @@ impl Slack {
         session: &str,
     ) -> Result<(), ApiError> {
         let runtime = self.app.runtime.as_ref().ok_or_else(unavailable)?;
-        let source = e.source.as_ref().ok_or_else(unavailable)?;
-        // This request launched the chat: it is already its first turn.
-        if e.result_command.is_some() {
+        let source = e.source.clone().ok_or_else(unavailable)?;
+        let store = super::attachments::Step::Store { access, workspace };
+        // This request launched the chat: it is already its first turn,
+        // which waits for the files declared with it.
+        if e.result_command == Some(crate::runtime::launch_command_id(workspace)) {
+            if let Some(delay) = self.files_step(e, token, store).await {
+                return self.save(e, "enqueue", delay).await;
+            }
+            if super::attachments::declared_and_lost(e)
+                && self.take_back_launch(e, access, workspace, session).await?
+            {
+                return self.save(e, "enqueue", 0).await;
+            }
             self.note(
                 e,
                 token,
@@ -768,9 +925,12 @@ impl Slack {
         // While the agent waits on a question, a reply in its thread is
         // the answer, not another request queued behind the blocked turn.
         if let Some(pending) = self.pending_question(access, workspace, session).await {
-            self.submit_answer(workspace, access, session, &command, pending, &e.text)
+            self.submit_answer(workspace, access, session, &command, pending, e)
                 .await?;
             return self.answered(e, token).await;
+        }
+        if let Some(delay) = self.files_step(e, token, store).await {
+            return self.save(e, "enqueue", delay).await;
         }
         let text = server_request_text(e)?;
         runtime
@@ -783,7 +943,8 @@ impl Slack {
                     id: message.clone(),
                     // The Slack label, shown by computers that read it.
                     input: wire::Input {
-                        source: Some(source.clone()),
+                        source: Some(source),
+                        attachments: super::attachments::assets(e),
                         ..wire::Input::text(text)
                     },
                     origin: Origin::Chat,
@@ -823,7 +984,7 @@ impl Slack {
         session: &str,
         command: &str,
         pending: crate::intern_chat::questions::Pending,
-        reply: &str,
+        e: &Event,
     ) -> Result<(), ApiError> {
         crate::intern_chat::answer_question(
             &self.app,
@@ -833,7 +994,8 @@ impl Slack {
             command,
             &format!("{command}-message"),
             pending,
-            reply,
+            &e.text,
+            &answer_files(e),
             now(),
         )
         .await
@@ -1039,16 +1201,45 @@ fn server_request_text(e: &Event) -> Result<String, ApiError> {
         (None, Some(channel)) => format!(", in #{channel}"),
         (None, None) => String::new(),
     };
+    let context = thread_context(e)?;
     let text = format!(
-        "Request from Slack (thread {}{from}):\n\n{}{}",
-        e.thread,
-        e.text,
-        thread_context(e)?
+        "Request from Slack (thread {}{from}):\n\n{}{context}",
+        e.thread, e.text
     );
-    if text.len() > 128 * 1024 {
+    if text.len() > wire::MAX_TEXT_BYTES {
         return Err(ApiError::bad_request("slack_request_too_large"));
     }
-    Ok(text)
+    Ok(super::attachments::with_left_behind(&text, &e.files))
+}
+
+/// The request when someone mentions Zuse with files and no words.
+pub(super) const FILES_ONLY: &str = "See the attached files.";
+/// What the agent reads about files sent with a thread reply that answers
+/// its question: an answer is text alone, so they are named.
+fn answer_files(e: &Event) -> String {
+    if e.files.is_empty() {
+        return String::new();
+    }
+    format!(
+        "{}\n(An answer carries no files. Ask for them again in this thread if you need them.)",
+        super::attachments::named(&e.files)
+    )
+}
+/// Told to a guest or a person from another team who asks for a task.
+const OUTSIDER: &str = "Only members of this Slack workspace can ask Zuse here.";
+/// Whose Zuse account and Slack settings a plain request runs on.
+pub(super) enum RunsAs {
+    /// The sender's own.
+    Own(Member),
+    /// Somebody else's: the sender is a member of a Slack workspace whose
+    /// Zuse workspace is a team's.
+    Teammate(Member),
+    /// Nobody's: the sender has to connect Slack first.
+    Nobody,
+    /// The sender is a guest or from another team.
+    Outsider,
+    /// The sender is a bot.
+    Ignored,
 }
 
 /// A chat or computer from before the server took its messages.

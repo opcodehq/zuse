@@ -1,6 +1,7 @@
 //! First-party Slack ingress and durable delivery alongside the cloud API.
 //! This module owns bot credentials; public settings contain identifiers only.
 mod alerts;
+mod attachments;
 mod channel;
 mod context;
 mod files;
@@ -51,6 +52,7 @@ pub(super) const BOT_SCOPES: &[&str] = &[
     "chat:write.customize",
     "reactions:write",
     "files:write",
+    "files:read",
 ];
 /// The [`BOT_SCOPES`] an install lacks. `None` is an install from before
 /// scopes were recorded: nothing is known to be granted.
@@ -69,6 +71,8 @@ pub struct Config {
     client_id: String,
     client_secret: String,
     redirect_uri: String,
+    /// Copies files people attach into their chat's storage.
+    copier: Option<attachments::Copier>,
 }
 impl Config {
     pub fn from_env() -> anyhow::Result<Option<Self>> {
@@ -97,6 +101,7 @@ impl Config {
             client_id: get("SLACK_CLIENT_ID")?,
             client_secret: get("SLACK_CLIENT_SECRET")?,
             redirect_uri,
+            copier: attachments::Copier::from_env()?,
         }))
     }
     /// The origin people open to connect Slack, registered with the Slack app.
@@ -521,8 +526,9 @@ struct Event {
     ts: String,
     thread: String,
     text: String,
-    #[serde(default)]
-    unsupported_files: bool,
+    /// Files attached to the request and to the messages it reads.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    files: Vec<attachments::Incoming>,
     #[serde(default)]
     too_large: bool,
     #[serde(default)]
