@@ -121,6 +121,7 @@ fn recovery_title(status: &CloudArchiveStatus) -> &'static str {
         Some(ArchivePhase::Retiring) => "Retiring compute",
         Some(ArchivePhase::Restoring) => "Restoring files",
         _ if status.backup_verified => "Backup verified",
+        None if status.archived && !status.machine_retained => "Only the messages are saved",
         _ => "Backup not yet verified",
     }
 }

@@ -4850,6 +4850,13 @@ for line in sys.stdin:
         api.projection_objects
             .as_ref()
             .unwrap()
+            .attempts
+            .lock()
+            .unwrap()
+            .clear();
+        api.projection_objects
+            .as_ref()
+            .unwrap()
             .fail
             .store(false, Ordering::SeqCst);
         child = guest_command(&api, &data, &checkout, None, &log)
@@ -4877,16 +4884,15 @@ for line in sys.stdin:
         })
         .await
         .unwrap();
-        assert_eq!(
+        // What it sent, not what is stored: a newer copy replaces this one.
+        assert!(
             api.projection_objects
                 .as_ref()
                 .unwrap()
-                .bytes
+                .attempts
                 .lock()
                 .unwrap()
-                .get(&pending.0)
-                .unwrap(),
-            &pending.1,
+                .contains(&pending),
             "Restart must replay the original encrypted outbox bytes"
         );
         let client = api.client().await;

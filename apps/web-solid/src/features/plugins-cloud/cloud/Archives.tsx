@@ -51,6 +51,7 @@ function recoveryTitle(value: ArchiveStatus) {
     case "restoring":
       return "Restoring files";
     default:
+      if (!value.phase && !value.backupVerified && value.archived && !value.machineRetained) return "Only the messages are saved";
       return value.backupVerified ? "Backup verified" : "Backup not yet verified";
   }
 }
