@@ -487,7 +487,9 @@ impl RuntimeControl {
                 // the opening page sends that read to the object checkpoint, which can
                 // be newer than this row, so only answer from the validator when the
                 // opening page is complete. Counting key-only rows skips decryption.
+                let reopened = reopened(&row, &head);
                 let known_page_complete = if orig_before.is_none()
+                    && !reopened
                     && known_cursor_matches(&options, generation, &epoch, version)
                 {
                     let expected = (before - 1).min(limit);
@@ -509,6 +511,9 @@ impl RuntimeControl {
                 } else {
                     if let Some(config) = &saved_config {
                         overlay_saved_config(&mut head, session, config);
+                    }
+                    if reopened {
+                        clear_archived(&mut head);
                     }
                     let records = crate::db::chat_messages::page(
                         &mut *tx,
@@ -679,6 +684,21 @@ impl RuntimeControl {
 }
 fn invalid() -> ApiError {
     ApiError::unavailable("cloud_task_history_invalid")
+}
+/// Whether `head` still carries the mark of an archive the chat has left. Its
+/// computer saves the mark as it archives and lifts it once it runs again,
+/// which only a message starts: an app that reads the mark takes none.
+fn reopened(row: &Value, head: &Value) -> bool {
+    head["chat"]["archived"] == true
+        && row["desired_state"] != "archived"
+        && !matches!(row["state"].as_str(), Some("archiving" | "archived"))
+}
+/// The computer archives all conversations of its chat together, never one.
+fn clear_archived(head: &mut Value) {
+    head["chat"]["archived"] = json!(false);
+    for chat in head["conversations"].as_array_mut().into_iter().flatten() {
+        chat["archived"] = json!(false);
+    }
 }
 /// Show `session` with the agent settings its latest message ran with. The
 /// computer only records a chat's settings when it creates the chat, so its
@@ -1172,7 +1192,7 @@ mod tests {
             .await
             .unwrap();
         let gapped = control
-            .task_history_with_options(&access, "computer", "session", None, false, known)
+            .task_history_with_options(&access, "computer", "session", None, false, known.clone())
             .await
             .unwrap();
         assert_eq!(gapped["source"], "object-fallback");
@@ -1197,6 +1217,8 @@ mod tests {
             .unwrap();
         next.cursor.version = 5;
         value["cursor"]["version"] = json!(5);
+        value["chat"]["archived"] = json!(true);
+        value["conversations"] = json!([value["chat"]]);
         next = projection_key
             .seal("computer", "session", &next.cursor, None, &value)
             .unwrap();
@@ -1211,6 +1233,40 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(stale["source"], "object-fallback");
+        // That copy was saved as the chat was archived. Reopened, it takes
+        // messages again before its computer runs, also in an app that has it.
+        let known = TaskHistoryOptions {
+            known_version: Some(5),
+            ..known
+        };
+        for (state, archived, source) in [
+            ("archived", true, "not-modified"),
+            ("paused", false, "runtime"),
+        ] {
+            sqlx::query("UPDATE api_cloud_workspaces SET state=$1,desired_state=$1")
+                .bind(state)
+                .execute(&pool)
+                .await
+                .unwrap();
+            let copy = control
+                .task_history(&access, "computer", "session", None)
+                .await
+                .unwrap();
+            assert_eq!(copy["head"]["chat"]["archived"], archived);
+            assert_eq!(copy["head"]["conversations"][0]["archived"], archived);
+            let again = control
+                .task_history_with_options(
+                    &access,
+                    "computer",
+                    "session",
+                    None,
+                    false,
+                    known.clone(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(again["source"], source);
+        }
         let raw: Vec<String> =
             sqlx::query_scalar("SELECT ciphertext FROM zuse_rust_task_history_messages")
                 .fetch_all(&pool)
