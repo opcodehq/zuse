@@ -1,0 +1,178 @@
+---
+title: "Best local coding agent workspaces for running agents on your own machine"
+seoTitle: "Best Local Coding Agent Workspaces"
+description: "Local workspaces for running coding agents on your own machine, compared: Claude Code and Codex worktrees, Conductor, Emdash, Orca, T3 Code and Zuse."
+date: "2026-12-31"
+updated: "2026-12-31"
+category: "Guide"
+related: ["open-source-coding-agent-orchestrators", "git-worktrees-for-every-chat", "review-diffs-from-multiple-agents"]
+timeToRead: "11 min read"
+authorName: "Zuse team"
+authorRole: "Product and engineering"
+authorAvatar: "/app-icon.png"
+labels: [{ name: "Comparison", hex: "#c9f34e" }]
+faq:
+  - q: "What tools for coordinating coding agents can I run on my own machine?"
+    a: "You can use the worktrees built into Claude Code and the ChatGPT desktop app for Codex, or a workspace app. The workspace apps are Conductor (macOS only), Emdash Classic, Orca, T3 Code, Nimbalyst and Zuse."
+  - q: "What should I use to run local agents on separate fixes?"
+    a: "If you only use one agent, its built-in worktrees keep each session in its own worktree. If you mix agents, use a workspace app that gives each task its own worktree, such as Zuse, Orca or T3 Code."
+  - q: "Which open-source workspaces let me run multiple coding agents on my own machine and review every change before merging?"
+    a: "Orca, T3 Code and Nimbalyst (MIT), Emdash Classic (Apache-2.0) and Zuse (AGPL-3.0) are open source. Orca, T3 Code, Emdash Classic, Nimbalyst and Zuse each lets you review diffs in the app, and Zuse's Diff panel shows one chat's branch at a time."
+  - q: "Which tool helps me gather agent diffs across worktrees before my PR?"
+    a: "Review each task's diff in its app, then compare the branches from your main checkout with git diff main...<branch>. In Zuse, each chat's Diff panel shows only its own branch, so check overlap between branches with Git."
+  - q: "What can I run locally to keep my PR context when switching agents?"
+    a: "Zuse, T3 Code and Conductor say they carry a conversation to another agent. In Zuse, you pick another agent in the conversation's model picker, and the new agent gets the earlier transcript on the same files and branch."
+---
+
+**Short answer:** If you only run Claude Code, `claude --worktree` in separate terminals keeps each session on its own branch, and the ChatGPT desktop app gives each Codex chat its own worktree, which starts in a detached HEAD state rather than on its own branch. Move to a workspace app when one repo has agents from different vendors, or when you want several agents' tasks in one window. Conductor runs only on macOS and needs GitHub. On Windows or Linux, or if you want open source, look at Zuse, Orca, T3 Code, Emdash Classic or Nimbalyst. Zuse gives each Worktree chat its own branch, reviews each chat's diff, and can switch a conversation to another agent on the same branch. We make Zuse.
+
+## Which local workspace fits your situation
+
+| Your situation | Pick | Why |
+| --- | --- | --- |
+| You only use Claude Code and like the terminal | `claude --worktree <name>`, one terminal per task | Each session gets its own worktree and branch, and a clean unnamed worktree is removed on exit |
+| You only use Codex and like its desktop app | **Worktree** under the composer in the ChatGPT desktop app | Each chat gets a worktree, Handoff moves a chat between Local and Worktree, and Codex keeps the 15 most recent worktrees by default |
+| You are on a Mac, use GitHub, and want one workspace per task | Conductor | Each task gets its own workspace, branch, files, terminal, diff and review path; macOS only |
+| You mix Claude Code, Codex and other agents on Windows, Linux or Mac | Zuse, Orca or T3 Code | All three run on the three desktops and give each task a worktree |
+| You want to switch a task to another agent and keep the conversation | Zuse, T3 Code or Conductor | Each says it carries the conversation to another agent |
+| You want a kanban board of agent sessions | Nimbalyst | A board, plus a worktree per session |
+| You already rely on Emdash Classic | Emdash Classic, knowing new development moved to Emdash 2.0 | It still gets fixes and is Apache-2.0 |
+
+## At a glance
+
+| | Claude Code built-in | Codex built-in | Conductor | Emdash Classic | Orca | T3 Code | Zuse |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Runs on | Claude Code CLI | ChatGPT desktop app | macOS only | macOS, Windows, Linux | macOS, Windows, Linux | macOS, Windows, Linux | macOS, Windows, Linux |
+| Price for local use | Claude Code from Pro, $20 billed monthly | Worktrees listed for Plus, Pro, Business, Enterprise/Education and API key | Free to use | Free | Free | Free | Free during beta |
+| Open source | No (all rights reserved) | Not documented | Not documented | Apache-2.0 | MIT | MIT | AGPL-3.0 |
+| Isolation | Worktree per session | Worktree per chat | Worktree per workspace | Worktree per task by default | Worktree per task | Worktree per thread | Worktree per chat |
+| Review | `/diff` in the terminal; diff view with line comments in the desktop app | Review pane: Unstaged, Staged, Commit, Branch, Last turn; line comments | Diff Viewer per workspace, line comments sent to the agent | Diff view for the task you have open | Diff review with notes on changed lines | Diff panel: Latest turn, Uncommitted, Changes vs base branch; line comments | Diff per chat: Branch changes, Working tree, Latest turn |
+| Switch to another agent, keep the conversation | Not documented | Not documented | Yes | Not documented | Not documented | Yes, with selected history | Yes, earlier transcript passed |
+| Cleanup | Removes a clean unnamed worktree on exit | Keeps the 15 most recent, snapshots before deleting | Archive a workspace, restore from History | Not documented | Archive or delete removes the worktree folder; cleanup rules in Settings → Workspace Cleanup | Cleanup rules, off by default | Archive removes a Zuse-created worktree; Settings → Storage |
+
+"Not documented" means the tool doesn't say, not that the feature is missing. Nimbalyst is covered below.
+
+## Job 1: isolate each task in its own worktree
+
+A Git worktree is a second checkout of the same repository in another folder, usually on its own branch. We tried plain Git worktrees in a throwaway repo to see what that isolation does and doesn't cover:
+
+```text
+$ git worktree add ../demo-fix-login -b fix-login
+Preparing worktree (new branch 'fix-login')
+$ git worktree add ../demo-csv-export -b csv-export
+Preparing worktree (new branch 'csv-export')
+# edit app.sh in demo-fix-login
+$ (in demo-fix-login) git status --short
+ M app.sh
+$ (in demo-csv-export) git status --short
+(empty)
+$ (in main) git status --short
+(empty)
+$ ls -a ../demo-fix-login
+.  ..  .git  .gitignore  app.sh        # .env (gitignored) is not copied
+$ git worktree add ../demo-again fix-login
+fatal: 'fix-login' is already used by worktree at '.../sandbox/demo-fix-login'
+```
+
+Three things follow. An edit in one worktree stays there. A gitignored file such as `.env` is not copied into a new worktree, so each task needs its own copy or a setup step. And one branch can be checked out in only one worktree at a time. Every option below builds on this, so the differences are in who creates the worktree and which agents can use it.
+
+### Built-in: Claude Code and Codex
+
+If you only use Claude Code, [start a session with `claude --worktree <name>`](https://code.claude.com/docs/en/worktrees). The worktree is created under `.claude/worktrees/<name>/` on a branch named `worktree-<name>`. Gitignored files such as `.env` are copied into new worktrees only if you list them in a `.worktreeinclude` file. Claude Code sessions in different worktrees can pass findings to each other with cross-session messaging. These worktrees isolate Claude Code sessions; Claude Code doesn't run other agents.
+
+If you only use Codex, [select **Worktree** under the composer](https://learn.chatgpt.com/docs/environments/git-worktrees) in the ChatGPT desktop app. Codex works in a detached HEAD state by default, until you use **Create branch here**. **Handoff** moves a chat between Local and Worktree. A Zuse chat works differently: its checkout is fixed once the chat exists.
+
+![Codex documentation page titled "Worktrees", with the subtitle "Use Git worktrees in Codex to run chats in parallel" and the line "use Handoff to move a chat between Local and Worktree"](/blog/best-local-coding-agent-workspaces/codex-worktrees.png)
+
+*The Codex worktrees documentation.*
+
+For setup steps in both, see [Git worktrees for every chat](/blog/git-worktrees-for-every-chat). If you stay on Claude Code, [running multiple Claude Code agents in parallel](/blog/run-multiple-claude-code-agents-in-parallel) covers ports and `.env` files.
+
+### Workspace apps: one worktree per task, any agent
+
+- **Conductor** [runs Claude Code, Codex, Cursor, OpenCode, Muse Code and Antigravity in parallel](https://www.conductor.build/docs), and each task gets its own workspace, branch, files, terminal, diff and review path. It is [macOS only](https://www.conductor.build/docs/installation) and needs GitHub. Local workspace sessions run on your Mac and end if you close the app or shut down the Mac. Conductor is free to use and does not bill or resell model usage. Its Cloud workspaces need a Pro, Teams or Enterprise plan. If you are weighing it against Zuse, see [Conductor alternatives](/blog/conductor-alternative).
+- **Emdash Classic** is [the open-source desktop app for macOS, Windows and Linux](https://emdash.com/classic). It still gets fixes, but new development has moved to Emdash 2.0. It runs agents such as Claude Code and Codex [in separate Git worktrees, on your machine or over SSH](https://github.com/generalaction/emdash). By default, each task creates a worktree on its own branch. It is free and Apache-2.0, and it stores app state in a local SQLite database.
+- **Orca** is [free and open source for macOS, Windows and Linux](https://orca.dev/), under the MIT license. It runs Claude Code, Codex and other coding agents in parallel, each in its own worktree.
+- **T3 Code** is [free and open source under the MIT license](https://github.com/pingdotgg/t3code), runs the coding agents on your machine, and has desktop apps for macOS, Windows and Linux. For parallel work in a Git repo, choose **New worktree** to give each thread its own branch and files.
+- **Nimbalyst** is [free and MIT licensed](https://github.com/Nimbalyst/nimbalyst), for macOS, Windows and Linux. It runs several coding agents at once, each isolated in its own git worktree, and lets you manage them on a kanban board.
+- **Zuse** is an [AGPL-3.0](https://github.com/opcodehq/zuse) desktop app for macOS, Windows and Linux. Choose **Worktree** on the composer's workspace chip, and the chat gets a fresh, isolated worktree when you send the first message. Every conversation in a chat uses the same checkout and branch, including conversations with different agents. A project setup action can [run automatically when a worktree is created](https://docs.zuse.sh/projects/scripts). Local use is [free during beta](/pricing), with your own agent subscriptions.
+
+![Orca homepage saying it runs Claude Code, Codex and any other coding agent in parallel, each in its own worktree, for macOS, Windows and Linux](/blog/best-local-coding-agent-workspaces/orca-home.png)
+
+*Orca's homepage.*
+
+![Emdash Classic page, with the notice that it stays available and keeps getting fixes but new development has moved to Emdash 2.0](/blog/best-local-coding-agent-workspaces/emdash-classic.png)
+
+*The Emdash Classic page.*
+
+![Zuse worktrees documentation, describing Worktree on the composer's workspace chip](/blog/best-local-coding-agent-workspaces/zuse-docs-worktrees.png)
+
+*Zuse's worktrees documentation.*
+
+Two other tools are worth a mention. [Vibe Kanban is sunsetting](https://www.vibekanban.com/) and will continue as open source, maintained by the community. [cmux](https://github.com/manaflow-ai/cmux) is a Ghostty-based macOS terminal with vertical tabs and notifications for AI coding agents, open source under GPL-3.0-or-later and free. For the full list of open-source options, including terminal tools, see [open-source coding agent orchestrators](/blog/open-source-coding-agent-orchestrators).
+
+## Job 2: review every diff before you merge
+
+- **Claude Code:** [`/diff`](https://code.claude.com/docs/en/commands) reviews the changes in your working tree, including the edits Claude has made so far. In the [desktop app](https://code.claude.com/docs/en/desktop), the diff view lets you review modifications file by file before creating a pull request, and you can leave line comments.
+- **Codex:** [open the review pane](https://learn.chatgpt.com/docs/code-review) to understand what changed, give line-specific feedback, and decide what to stage, revert, commit or push. Its scopes include Unstaged, Staged, Commit, Branch and Last turn.
+- **Conductor:** the [Diff Viewer](https://www.conductor.build/docs/reference/diff-viewer) shows the code changes in a workspace. Comments can point at changed lines, so the agent gets more precise context. Conductor helps you review the diff, open a pull request, merge and archive the workspace.
+- **Emdash Classic:** you can [review diffs and open PRs without leaving the app](https://github.com/generalaction/emdash). The [diff view](https://emdash.com/docs/diff-view) shows file changes for the task you have open.
+- **Orca:** you can [review diffs, leave notes on exact changed lines, and send focused feedback back to an agent](https://github.com/stablyai/orca).
+- **T3 Code:** on web or desktop, [open Diff in the right panel](https://t3.codes/docs/source-control). You can choose Latest turn, Uncommitted changes, or Changes against the base branch, select lines and leave comments, then send the collected feedback from the composer.
+- **Nimbalyst:** you can [review all agent file changes in one place](https://nimbalyst.com/).
+- **Zuse:** each chat has a [Diff panel](https://docs.zuse.sh/how-to/local-review-changes) with three scopes. **Branch changes** shows everything the branch adds, **Working tree** shows uncommitted changes only, and **Latest turn** shows what the last agent turn changed. You can mark files as reviewed and commit staged files, and Zuse never force-pushes.
+
+The limit to know in Zuse: each chat reviews only its own branch. To check overlap between agents, use Git in a terminal. Zuse's pull request features also need GitHub, with `gh` signed in.
+
+### Gather each agent's diff before your PR
+
+Whichever app you use, you can list what each branch changed from your main checkout:
+
+```text
+$ git diff --stat main...fix-login
+ app.sh | 1 +
+ 1 file changed, 1 insertion(+)
+```
+
+Run it once per branch to see which files each agent touched before you open pull requests. For the full routine, including checking overlap between branches, see [review diffs from multiple agents](/blog/review-diffs-from-multiple-agents).
+
+## Job 3: keep context when switching agents
+
+What matters is whether the new agent starts with the conversation so far.
+
+- **Conductor** added this in December 2026: you can [switch a chat to another agent's model and keep the same conversation](https://www.conductor.build/changelog), with the new agent caught up on it. During onboarding, Conductor can also import your recent Claude Code and Codex sessions as chats.
+- **T3 Code** lets you [switch providers in a thread](https://t3.codes/docs). The new session gets selected history, prioritizing the original request and recent turns, and it can retrieve older messages. Attachments and reasoning traces don't transfer.
+- **Zuse:** pick another agent in the conversation's model picker and send your next message. Zuse starts a new session with that agent and [passes it the earlier transcript as context, on the same files and branch](https://docs.zuse.sh/how-to/resume-with-another-provider). The previous agent's reasoning is not passed on, and on very long chats the new agent gets the most important parts, so restate any early constraint. Don't use the **+** beside the conversation tabs for this: it starts another conversation in the same checkout with its own history. On a new thread, **Import chat** lists recent conversations from supported agent apps on your computer, so you can continue one as a Zuse chat.
+- **Orca:** use [**Hand Off to Agent**](https://www.orca.dev/docs/agents/native-chat) in the chat header or the tab's right-click menu to hand the work to another agent. Orca doesn't say whether the conversation goes with it.
+
+Emdash Classic and Nimbalyst don't say whether you can switch a task to another agent, so check before you rely on it. For the steps, see [switch coding agents mid-task](/blog/switch-coding-agents-mid-task).
+
+## Job 4: clean up worktrees without losing work
+
+- **Claude Code:** when you exit, a clean unnamed worktree and its branch are removed automatically, and a named session prompts you first. Non-interactive runs with `-p` have no exit prompt, so Claude doesn't clean up their worktrees.
+- **Codex:** by default, Codex keeps your most recent 15 Codex-managed worktrees. Before deleting a Codex-managed worktree, Codex saves a snapshot of the work on it.
+- **Conductor:** archive finished workspaces so your sidebar stays focused. You can restore an archived workspace later from the History pane, including its chat history.
+- **Orca:** [archive or delete](https://www.orca.dev/docs/model/worktrees) removes the worktree folder and, once merged, its branch; unmerged branches are kept for review. **Settings → Workspace Cleanup** lets you preview matching workspaces, turn on cleanup rules, run them now and review activity.
+- **T3 Code:** **Settings → Worktrees → Cleanup** is off by default. You can choose inactivity, settlement or merge rules.
+- **Zuse:** archiving a chat keeps its conversation and branch. For a worktree that Zuse created and that no other active chat uses, Zuse also reclaims the checkout, after saving a checkpoint. Project folders, worktrees you created outside Zuse, and checkouts another active chat still uses stay on disk. **Settings → Storage** shows how much disk space worktrees, archived files and chats take.
+
+With plain Git, cleanup is two commands:
+
+```text
+$ git worktree remove ../demo-csv-export && git branch -d csv-export
+Deleted branch csv-export (was 8005c18).
+```
+
+For a routine that removes merged worktrees safely, see [clean up agent worktrees](/blog/clean-up-agent-worktrees). To generate the commands for new worktrees, use the [Git worktree generator](/tools/git-worktree-generator).
+
+## Who should not pick Zuse
+
+- **You only use Claude Code in the terminal, or only Codex in its app.** Their built-in worktrees already isolate each session. Codex can also move a chat between Local and Worktree with Handoff, while a Zuse chat's checkout is fixed once the chat exists.
+- **You want one combined diff of every agent's work.** Each Zuse chat reviews its own branch, and you check overlap between agents with Git.
+- **Your pull requests are not on GitHub.** Zuse's pull request features need GitHub, with `gh` signed in.
+- **You are on Windows and want a signed installer.** Zuse's Windows builds aren't code-signed yet, so SmartScreen asks once.
+- **You want a kanban board of sessions.** Nimbalyst has one.
+
+## Next step
+
+Install [Zuse](/), start two chats on the same repo with **Worktree** selected, and open **Diff** in each to see that each chat shows its own branch. If you would rather stay with plain Git, start with the [Git worktree generator](/tools/git-worktree-generator).
