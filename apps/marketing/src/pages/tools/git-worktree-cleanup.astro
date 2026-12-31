@@ -1,0 +1,130 @@
+---
+import { WorktreeCleanupGenerator } from "@/components/tools/WorktreeCleanupGenerator";
+import Base from "@/layouts/Base.astro";
+import { getSEO, siteConfig } from "@/lib/seo";
+import { createPageStructuredData } from "@/lib/structured-data/page-structured-data";
+
+const title = "Git Worktree Cleanup Generator";
+const description =
+	"Paste git worktree list output to get safe commands that remove merged agent worktrees, prune stale entries and keep dirty worktrees intact.";
+
+const seo = getSEO({ title, description, path: "/tools/git-worktree-cleanup" });
+const url = `${siteConfig.url}/tools/git-worktree-cleanup`;
+
+const faqs = [
+	{
+		q: "How do I clear out old coding agent worktrees without losing uncommitted work?",
+		a: "Run the status check block first to inspect every worktree, then run git worktree remove without --force. Git refuses to remove any worktree that still has modified or untracked files.",
+	},
+	{
+		q: "Why does the tool never delete the first worktree in the list?",
+		a: "The first entry in git worktree list is always your main worktree, and Git does not allow removing the main worktree. Run cleanup commands from your main checkout.",
+	},
+	{
+		q: "What does a prunable worktree mean?",
+		a: "A prunable entry means the worktree folder was already deleted by hand, leaving administrative metadata behind under .git/worktrees. Running git worktree prune clears those stale records.",
+	},
+	{
+		q: "Why did git branch -d refuse to delete a branch whose pull request was merged?",
+		a: "Squash and rebase merges create new commits on main, so Git does not see the original branch commits as reachable from HEAD. Confirm the pull request is merged on your host before deleting that branch.",
+	},
+];
+
+const base = createPageStructuredData({
+	type: "WebPage",
+	path: "/tools/git-worktree-cleanup",
+	name: `${title} | Zuse`,
+	description,
+});
+const structuredData = [
+	{
+		...base,
+		"@graph": [
+			...base["@graph"],
+			{
+				"@type": "WebApplication",
+				"@id": `${url}#app`,
+				name: title,
+				url,
+				description,
+				applicationCategory: "DeveloperApplication",
+				operatingSystem: "Any",
+				browserRequirements: "Requires JavaScript",
+				isAccessibleForFree: true,
+				offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
+			},
+			{
+				"@type": "FAQPage",
+				"@id": `${url}#faq`,
+				mainEntity: faqs.map((faq) => ({
+					"@type": "Question",
+					name: faq.q,
+					acceptedAnswer: { "@type": "Answer", text: faq.a },
+				})),
+			},
+		],
+	},
+];
+---
+
+<Base seo={seo} structuredData={structuredData}>
+	<main class="container-page pt-16 pb-28 md:pt-24">
+		<nav aria-label="Breadcrumb" class="text-muted text-sm">
+			<a href="/tools" class="hover:text-ink">Tools</a>
+			<span aria-hidden="true"> / </span>
+			<span>Git worktree cleanup</span>
+		</nav>
+		<h1 class="mt-4 text-4xl md:text-6xl">Git worktree cleanup generator</h1>
+		<p class="text-ink-2 mt-4 max-w-[62ch] text-lg">
+			Clear out leftover coding agent worktrees eating disk space after your pull requests merge, starting with a dry run and never using force flags.
+		</p>
+
+		<div class="mt-10">
+			<WorktreeCleanupGenerator client:load />
+		</div>
+
+		<div class="mt-20 grid max-w-[72ch] gap-12 text-[17px] leading-relaxed">
+			<section>
+				<h2 class="text-2xl md:text-3xl">How to use it</h2>
+				<ol class="text-ink-2 mt-4 list-decimal space-y-2 pl-6">
+					<li>From your main repository checkout, run <code>git worktree list</code> and paste the output into the first box.</li>
+					<li>Optionally run <code>git branch --merged main</code> and paste that output too, so only merged worktrees and prunable entries are selected by default.</li>
+					<li>Review the detected worktrees and uncheck any folder you still need.</li>
+					<li>Run the dry-run and status check block first to see whether any worktree still has uncommitted changes.</li>
+					<li>Run the cleanup commands to remove clean linked worktrees, delete merged branches with <code>git branch -d</code>, and prune stale records.</li>
+				</ol>
+			</section>
+
+			<section>
+				<h2 class="text-2xl md:text-3xl">Why these commands stay safe</h2>
+				<ul class="text-ink-2 mt-4 list-disc space-y-2 pl-6">
+					<li><code>git worktree remove</code> only removes clean linked worktrees (no modified tracked files and no untracked files). Locked worktrees are skipped unless you unlock them explicitly (<a href="https://git-scm.com/docs/git-worktree" class="underline underline-offset-4">git-worktree docs</a>).</li>
+					<li><code>git branch -d</code> deletes a branch only when it is fully merged into its upstream or <code>HEAD</code>, and never emits <code>-D</code> (<a href="https://git-scm.com/docs/git-branch" class="underline underline-offset-4">git-branch docs</a>).</li>
+					<li><code>git worktree prune --dry-run -v</code> previews which missing worktree entries Git will clear before <code>git worktree prune</code> removes them.</li>
+				</ul>
+				<p class="text-ink-2 mt-4">
+					Need to create new worktrees for parallel agents instead? Use the <a href="/tools/git-worktree-generator" class="underline underline-offset-4">Git worktree command generator</a>, or read the full <a href="/blog/clean-up-agent-worktrees" class="underline underline-offset-4">guide to cleaning up agent worktrees</a>.
+				</p>
+			</section>
+
+			<section>
+				<h2 class="text-2xl md:text-3xl">How Zuse handles worktree cleanup</h2>
+				<p class="text-ink-2 mt-4">
+					<a href="/" class="underline underline-offset-4">Zuse</a> gives a chat its own Git worktree when you pick Worktree before the first message, and removes the worktree it created when you archive that chat, unless another active chat uses it. The conversation and the branch are kept. You can also see how much space old worktrees use under Settings → Storage. Zuse is open source and free locally during beta. <a href="/download" class="underline underline-offset-4">Download Zuse</a>.
+				</p>
+			</section>
+
+			<section>
+				<h2 class="text-2xl md:text-3xl">Questions</h2>
+				<dl class="mt-4 space-y-6">
+					{faqs.map((faq) => (
+						<div>
+							<dt class="text-ink font-medium">{faq.q}</dt>
+							<dd class="text-ink-2 mt-1">{faq.a}</dd>
+						</div>
+					))}
+				</dl>
+			</section>
+		</div>
+	</main>
+</Base>

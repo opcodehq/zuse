@@ -1,0 +1,112 @@
+---
+import { CodingAgentCostCalculator } from "@/components/tools/CodingAgentCostCalculator";
+import Base from "@/layouts/Base.astro";
+import { getSEO, siteConfig } from "@/lib/seo";
+import { createPageStructuredData } from "@/lib/structured-data/page-structured-data";
+
+const title = "Coding Agent Cost Calculator";
+const description =
+	"Estimate monthly subscription costs for coding agents across your team. Compare Claude, ChatGPT Codex, GitHub Copilot, Grok Build, Devin and Zuse plans.";
+
+const seo = getSEO({ title, description, path: "/tools/coding-agent-cost-calculator" });
+const url = `${siteConfig.url}/tools/coding-agent-cost-calculator`;
+
+const faqs = [
+	{
+		q: "Does this calculator include API token overages or extra credit top-ups?",
+		a: "No. It totals published subscription list prices only. Usage-based overages, API token billing, and extra credit top-ups depend on model mix and task volume, so they are intentionally excluded.",
+	},
+	{
+		q: "Why does Devin Teams stay $80/month when I change team size?",
+		a: "Devin's published Teams plan is a flat $80/month for up to 100 members with no per-seat charge; team usage draws from shared on-demand credits that admins top up as needed.",
+	},
+	{
+		q: "Why would a team combine Zuse with Claude or ChatGPT?",
+		a: "Zuse does not charge for AI model tokens. You bring your own Claude, ChatGPT, or other agent subscriptions or API keys. Zuse Local is free during beta, and Zuse Cloud plans cover cloud computer vCPU-hours.",
+	},
+];
+
+const base = createPageStructuredData({
+	type: "WebPage",
+	path: "/tools/coding-agent-cost-calculator",
+	name: `${title} | Zuse`,
+	description,
+});
+const structuredData = [
+	{
+		...base,
+		"@graph": [
+			...base["@graph"],
+			{
+				"@type": "WebApplication",
+				"@id": `${url}#app`,
+				name: title,
+				url,
+				description,
+				applicationCategory: "DeveloperApplication",
+				operatingSystem: "Any",
+				browserRequirements: "Requires JavaScript",
+				isAccessibleForFree: true,
+				offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
+			},
+			{
+				"@type": "FAQPage",
+				"@id": `${url}#faq`,
+				mainEntity: faqs.map((faq) => ({
+					"@type": "Question",
+					name: faq.q,
+					acceptedAnswer: { "@type": "Answer", text: faq.a },
+				})),
+			},
+		],
+	},
+];
+---
+
+<Base seo={seo} structuredData={structuredData}>
+	<main class="container-page pt-16 pb-28 md:pt-24">
+		<nav aria-label="Breadcrumb" class="text-muted text-sm">
+			<a href="/tools" class="hover:text-ink">Tools</a>
+			<span aria-hidden="true"> / </span>
+			<span>Coding agent cost calculator</span>
+		</nav>
+		<h1 class="mt-4 text-4xl md:text-6xl">Coding agent cost calculator</h1>
+		<p class="text-ink-2 mt-4 max-w-[64ch] text-lg">
+			Estimate monthly and annual subscription list prices for your engineering team across Claude Code, ChatGPT Codex, GitHub Copilot, Grok Build, Devin, and Zuse.
+		</p>
+
+		<div class="mt-10">
+			<CodingAgentCostCalculator client:load />
+		</div>
+
+		<div class="mt-20 grid max-w-[72ch] gap-12 text-[17px] leading-relaxed">
+			<section>
+				<h2 class="text-2xl md:text-3xl">What this estimate covers</h2>
+				<ul class="text-ink-2 mt-4 list-disc space-y-2 pl-6">
+					<li><strong>Subscription list prices only:</strong> Every figure comes from the vendor&apos;s published pricing page in USD before applicable taxes.</li>
+					<li><strong>Stack combinations:</strong> Check more than one tool if your team pairs an agent subscription (such as Claude Team or ChatGPT Business) with a workspace or cloud runner.</li>
+					<li><strong>Not modeled:</strong> Extra API token spend, pay-as-you-go credit top-ups, and custom Enterprise agreements vary by usage and are left out rather than guessed.</li>
+				</ul>
+			</section>
+
+			<section>
+				<h2 class="text-2xl md:text-3xl">How Zuse pricing works</h2>
+				<p class="text-ink-2 mt-4">
+					<a href="/pricing" class="underline underline-offset-4">Zuse</a> is free locally during beta, and Cloud plans start at $1 for the first week, then $20/month (with Cloud Max plans at $50, $100, and $200/month). vCPU-hours cover cloud computers only — Zuse never marks up or charges for AI model tokens.
+				</p>
+			</section>
+
+			<section>
+				<h2 class="text-2xl md:text-3xl">Questions</h2>
+				<dl class="mt-4 space-y-6">
+					{faqs.map((faq) => (
+						<div>
+							<dt class="text-ink font-medium">{faq.q}</dt>
+							<dd class="text-ink-2 mt-1">{faq.a}</dd>
+						</div>
+					))}
+				</dl>
+			</section>
+		</div>
+	</main>
+</Base>

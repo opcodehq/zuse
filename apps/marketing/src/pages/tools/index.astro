@@ -5,7 +5,7 @@ import { createPageStructuredData } from "@/lib/structured-data/page-structured-
 
 const title = "Free Developer Tools";
 const description =
-	"Free browser tools from Zuse: a Git worktree command generator for parallel coding agents, and a dither studio for making dithered wallpapers.";
+	"Free in-browser tools from Zuse for Git worktrees, coding agent handoffs, AGENTS.md files, MCP configs, team subscription costs, and dithered wallpapers.";
 
 const seo = getSEO({ title, description, path: "/tools" });
 const tools = [
@@ -13,6 +13,31 @@ const tools = [
 		name: "Git worktree command generator",
 		href: "/tools/git-worktree-generator",
 		text: "Create git worktree add commands for parallel agents or tasks, with setup steps and safe cleanup commands.",
+	},
+	{
+		name: "Git worktree cleanup generator",
+		href: "/tools/git-worktree-cleanup",
+		text: "Paste git worktree list output to get dry-run checks and safe commands that remove merged worktrees without --force.",
+	},
+	{
+		name: "Coding agent handoff prompt builder",
+		href: "/tools/agent-handoff-prompt",
+		text: "Build a concise handoff prompt when you hit a usage limit mid-task so Claude Code, Codex, or another agent can pick up cleanly.",
+	},
+	{
+		name: "AGENTS.md & CLAUDE.md generator",
+		href: "/tools/agents-md-generator",
+		text: "Generate a repository AGENTS.md with commands, conventions and guardrails, plus an optional CLAUDE.md using @AGENTS.md.",
+	},
+	{
+		name: "MCP config converter",
+		href: "/tools/mcp-config-converter",
+		text: "Convert stdio and remote HTTP MCP server configs between Claude Code (.mcp.json and CLI), Codex (config.toml) and Cursor (.cursor/mcp.json).",
+	},
+	{
+		name: "Coding agent cost calculator",
+		href: "/tools/coding-agent-cost-calculator",
+		text: "Estimate monthly and annual team subscription list prices across Claude, ChatGPT Codex, GitHub Copilot, Grok Build, Devin and Zuse.",
 	},
 	{
 		name: "Dither studio",

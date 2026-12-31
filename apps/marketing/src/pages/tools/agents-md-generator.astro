@@ -1,0 +1,115 @@
+---
+import { AgentsMdGenerator } from "@/components/tools/AgentsMdGenerator";
+import Base from "@/layouts/Base.astro";
+import { getSEO, siteConfig } from "@/lib/seo";
+import { createPageStructuredData } from "@/lib/structured-data/page-structured-data";
+
+const title = "AGENTS.md and CLAUDE.md Generator";
+const description =
+	"Generate a concise AGENTS.md and optional CLAUDE.md for your repository with build commands, code style, conventions and guardrails. Free and in-browser.";
+
+const seo = getSEO({ title, description, path: "/tools/agents-md-generator" });
+const url = `${siteConfig.url}/tools/agents-md-generator`;
+
+const faqs = [
+	{
+		q: "Do I still need a CLAUDE.md if my repo has AGENTS.md?",
+		a: "Claude Code v2.1.277 and later reads AGENTS.md directly when there is no CLAUDE.md or CLAUDE.local.md in your working directory or above it. Keep a CLAUDE.md with an @AGENTS.md import if you also want Claude-specific instructions, or if teammates run sessions where direct AGENTS.md loading is unavailable.",
+	},
+	{
+		q: "How does @AGENTS.md work inside CLAUDE.md?",
+		a: "Claude Code expands @path/to/import lines inside CLAUDE.md and loads the referenced file into context alongside CLAUDE.md, resolving relative paths from the file containing the import.",
+	},
+	{
+		q: "How long should AGENTS.md be?",
+		a: "Keep it short and concrete: build and test commands, key folders, conventions agents cannot guess from the code, and hard guardrails. Move long multi-step procedures to separate docs or path-scoped rules.",
+	},
+];
+
+const base = createPageStructuredData({
+	type: "WebPage",
+	path: "/tools/agents-md-generator",
+	name: `${title} | Zuse`,
+	description,
+});
+const structuredData = [
+	{
+		...base,
+		"@graph": [
+			...base["@graph"],
+			{
+				"@type": "WebApplication",
+				"@id": `${url}#app`,
+				name: title,
+				url,
+				description,
+				applicationCategory: "DeveloperApplication",
+				operatingSystem: "Any",
+				browserRequirements: "Requires JavaScript",
+				isAccessibleForFree: true,
+				offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
+			},
+			{
+				"@type": "FAQPage",
+				"@id": `${url}#faq`,
+				mainEntity: faqs.map((faq) => ({
+					"@type": "Question",
+					name: faq.q,
+					acceptedAnswer: { "@type": "Answer", text: faq.a },
+				})),
+			},
+		],
+	},
+];
+---
+
+<Base seo={seo} structuredData={structuredData}>
+	<main class="container-page pt-16 pb-28 md:pt-24">
+		<nav aria-label="Breadcrumb" class="text-muted text-sm">
+			<a href="/tools" class="hover:text-ink">Tools</a>
+			<span aria-hidden="true"> / </span>
+			<span>AGENTS.md &amp; CLAUDE.md generator</span>
+		</nav>
+		<h1 class="mt-4 text-4xl md:text-6xl">AGENTS.md &amp; CLAUDE.md generator</h1>
+		<p class="text-ink-2 mt-4 max-w-[62ch] text-lg">
+			Put your repo&apos;s build commands, layout, conventions and guardrails in one <code>AGENTS.md</code> file, plus an optional <code>CLAUDE.md</code> that imports it cleanly.
+		</p>
+
+		<div class="mt-10">
+			<AgentsMdGenerator client:load />
+		</div>
+
+		<div class="mt-20 grid max-w-[72ch] gap-12 text-[17px] leading-relaxed">
+			<section>
+				<h2 class="text-2xl md:text-3xl">Sharing one file across coding agents</h2>
+				<p class="text-ink-2 mt-4">
+					Keeping shared instructions in <code>AGENTS.md</code> at the repository root avoids duplicating rules across tools. Per the <a href="https://code.claude.com/docs/en/memory" class="underline underline-offset-4">Claude Code memory documentation</a>:
+				</p>
+				<ul class="text-ink-2 mt-4 list-disc space-y-2 pl-6">
+					<li>Claude Code v2.1.277+ reads <code>AGENTS.md</code> directly when there is no <code>CLAUDE.md</code> or <code>CLAUDE.local.md</code> in the working directory or above it.</li>
+					<li>If your repository also needs Claude-specific rules — or must support earlier versions — add a <code>CLAUDE.md</code> with <code>@AGENTS.md</code> at the top, followed by Claude-only notes. Claude Code expands <code>@path</code> imports into context automatically.</li>
+					<li>Keep instruction files concise: treat them as the facts you would otherwise re-explain at the start of every session.</li>
+				</ul>
+			</section>
+
+			<section>
+				<h2 class="text-2xl md:text-3xl">How Zuse uses repository instructions</h2>
+				<p class="text-ink-2 mt-4">
+					Agents running in <a href="/" class="underline underline-offset-4">Zuse</a> read your repository&apos;s <code>AGENTS.md</code> in both local and Cloud threads. For teams using Zuse Interns, an Intern can also copy existing <code>AGENTS.md</code> and <code>CLAUDE.md</code> files into shared team memory when asked. Read <a href="/blog/ai-interns-with-shared-team-memory" class="underline underline-offset-4">how shared team memory works</a>.
+				</p>
+			</section>
+
+			<section>
+				<h2 class="text-2xl md:text-3xl">Questions</h2>
+				<dl class="mt-4 space-y-6">
+					{faqs.map((faq) => (
+						<div>
+							<dt class="text-ink font-medium">{faq.q}</dt>
+							<dd class="text-ink-2 mt-1">{faq.a}</dd>
+						</div>
+					))}
+				</dl>
+			</section>
+		</div>
+	</main>
+</Base>

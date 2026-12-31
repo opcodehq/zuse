@@ -1,0 +1,116 @@
+---
+import { AgentHandoffBuilder } from "@/components/tools/AgentHandoffBuilder";
+import Base from "@/layouts/Base.astro";
+import { getSEO, siteConfig } from "@/lib/seo";
+import { createPageStructuredData } from "@/lib/structured-data/page-structured-data";
+
+const title = "Coding Agent Handoff Prompt Builder";
+const description =
+	"Build a structured handoff prompt when you hit a usage limit mid-task, so Claude Code, Codex, or another coding agent can pick up without losing context.";
+
+const seo = getSEO({ title, description, path: "/tools/agent-handoff-prompt" });
+const url = `${siteConfig.url}/tools/agent-handoff-prompt`;
+
+const faqs = [
+	{
+		q: "What should I include when switching from Claude Code to Codex mid-task?",
+		a: "Give the next agent the task goal, the exact branch and folder, the files already changed, any failing test output, the remaining steps in order, and any rules it must not break. Telling it to run git status and git diff first grounds it in the real working tree.",
+	},
+	{
+		q: "Should I paste the entire previous chat transcript?",
+		a: "Usually no. Long transcripts burn context window on dead ends and outdated file reads. A concise handoff plus the current Git diff gives the second agent a cleaner start.",
+	},
+	{
+		q: "Does this work if both agents run in the same repository folder?",
+		a: "Yes. As long as the first agent stopped cleanly and left its edits on disk in the same branch or worktree, the next agent can inspect git status and git diff and continue.",
+	},
+];
+
+const base = createPageStructuredData({
+	type: "WebPage",
+	path: "/tools/agent-handoff-prompt",
+	name: `${title} | Zuse`,
+	description,
+});
+const structuredData = [
+	{
+		...base,
+		"@graph": [
+			...base["@graph"],
+			{
+				"@type": "WebApplication",
+				"@id": `${url}#app`,
+				name: title,
+				url,
+				description,
+				applicationCategory: "DeveloperApplication",
+				operatingSystem: "Any",
+				browserRequirements: "Requires JavaScript",
+				isAccessibleForFree: true,
+				offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
+			},
+			{
+				"@type": "FAQPage",
+				"@id": `${url}#faq`,
+				mainEntity: faqs.map((faq) => ({
+					"@type": "Question",
+					name: faq.q,
+					acceptedAnswer: { "@type": "Answer", text: faq.a },
+				})),
+			},
+		],
+	},
+];
+---
+
+<Base seo={seo} structuredData={structuredData}>
+	<main class="container-page pt-16 pb-28 md:pt-24">
+		<nav aria-label="Breadcrumb" class="text-muted text-sm">
+			<a href="/tools" class="hover:text-ink">Tools</a>
+			<span aria-hidden="true"> / </span>
+			<span>Agent handoff prompt builder</span>
+		</nav>
+		<h1 class="mt-4 text-4xl md:text-6xl">Coding agent handoff prompt builder</h1>
+		<p class="text-ink-2 mt-4 max-w-[62ch] text-lg">
+			Hit a usage limit mid-task? Put the goal, changed files, failing tests and next steps into one clean prompt so another agent can pick up without redoing work.
+		</p>
+
+		<div class="mt-10">
+			<AgentHandoffBuilder client:load />
+		</div>
+
+		<div class="mt-20 grid max-w-[72ch] gap-12 text-[17px] leading-relaxed">
+			<section>
+				<h2 class="text-2xl md:text-3xl">How to hand off a task cleanly</h2>
+				<ol class="text-ink-2 mt-4 list-decimal space-y-2 pl-6">
+					<li>Run <code>git status</code> in the task branch or worktree to confirm which files were changed.</li>
+					<li>Fill in the goal, what is already finished, any failing test output, and the next steps in order.</li>
+					<li>Add guardrails for things the new agent should not touch, such as dependencies, migrations, or pushing commits.</li>
+					<li>Copy the generated prompt and send it as the first message in Claude Code, Codex, or your other coding agent inside the same folder.</li>
+				</ol>
+				<p class="text-ink-2 mt-4">
+					For more ways to handle mid-task switches, read <a href="/blog/switch-coding-agents-mid-task" class="underline underline-offset-4">how to switch coding agents mid-task</a>.
+				</p>
+			</section>
+
+			<section>
+				<h2 class="text-2xl md:text-3xl">How Zuse handles mid-task handoffs</h2>
+				<p class="text-ink-2 mt-4">
+					In <a href="/" class="underline underline-offset-4">Zuse</a>, when one provider hits a usage limit, your thread, Git worktree and diff stay put. You can pick another agent in the model picker and send your next message; Zuse starts a fresh session for the new agent on the same files and branch with the earlier transcript, tool calls and errors as context (private reasoning is not passed, and very long chats are shortened). Read <a href="https://docs.zuse.sh/how-to/resume-with-another-provider" class="underline underline-offset-4">how resuming with another provider works</a>.
+				</p>
+			</section>
+
+			<section>
+				<h2 class="text-2xl md:text-3xl">Questions</h2>
+				<dl class="mt-4 space-y-6">
+					{faqs.map((faq) => (
+						<div>
+							<dt class="text-ink font-medium">{faq.q}</dt>
+							<dd class="text-ink-2 mt-1">{faq.a}</dd>
+						</div>
+					))}
+				</dl>
+			</section>
+		</div>
+	</main>
+</Base>
