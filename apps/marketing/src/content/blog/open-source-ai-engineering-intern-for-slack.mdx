@@ -1,0 +1,144 @@
+---
+title: "Open-source options for an AI engineering intern in Slack"
+seoTitle: "Open-source AI engineering intern for Slack"
+description: "Open-source tools for an AI engineering intern in Slack, compared with Claude Tag, Devin Bots and Copilot on triage, pull requests and decisions."
+date: "2026-12-31"
+updated: "2026-12-31"
+category: "Guide"
+related: ["best-ai-coding-agents-for-slack", "ai-interns-with-shared-team-memory", "slack-bug-report-to-pull-request"]
+timeToRead: "9 min read"
+authorName: "Zuse team"
+authorRole: "Product notes"
+authorAvatar: "/app-icon.png"
+labels:
+  [
+    { name: "Comparison", hex: "#c9f34e" },
+    { name: "Agents", hex: "#38BDF8" },
+  ]
+faq:
+  - q: "Is there an open-source AI engineering intern for Slack?"
+    a: "Yes, with different Slack setups. Zuse Interns are open source under AGPL-3.0 and can be linked to a Slack channel on Zuse Cloud; they are experimental and off by default. OpenHands Agent Canvas (MIT) has a Slack Channel Monitor automation. Cyrus (Apache-2.0) and Robin, formerly Open SWE (MIT), answer Slack mentions."
+  - q: "Can an AI intern pick up bug reports in Slack without being tagged?"
+    a: "Some can. A Zuse Intern linked to a channel wakes on check-ins, hourly by default, when the channel has new messages. The OpenHands Agent Canvas Slack Channel Monitor watches a channel and starts an agent when a message matches your instructions. Claude Tag can watch a bug channel and open draft pull requests for reports it can reproduce."
+  - q: "Is OpenHands' Slack integration open source?"
+    a: "Partly. The Slack Channel Monitor is part of the MIT-licensed Agent Canvas. The self-hosted setup for @OpenHands mentions is documented for OpenHands Enterprise, which OpenHands says is not open source. The OpenHands Cloud Slack app needs an OpenHands Cloud account."
+  - q: "Will an AI intern merge its own pull requests?"
+    a: "Keep a person on the merge. Capy says its Captains check with you before merging unless you have already authorized it."
+  - q: "What does an AI engineering intern in Slack cost?"
+    a: "Zuse's local app is free during beta, and Slack works through Zuse Cloud, which is $1 for the first week, then $20 a month. OpenHands Agent Canvas and Cyrus are free to self-host. Hosted teammates cost more: Claude Tag needs a Team or Enterprise plan, and Devin Bots are listed on Teams at $80 a month."
+---
+
+If bug reports pile up in a channel like #bugs, you want something that acts like a junior engineer: it picks up reports, works out which are real, gets pull requests opened and comes back only when a decision is needed. Four open-source tools are worth comparing for that job, each with a different Slack setup. Zuse Interns (AGPL-3.0) can be linked to a Slack channel on Zuse Cloud, but they are experimental and off by default. OpenHands Agent Canvas (MIT) watches a channel through a Slack Channel Monitor automation you set up. Cyrus (Apache-2.0) and Robin, formerly Open SWE (MIT), answer Slack mentions. OpenHands' self-hosted setup for @OpenHands mentions is part of Enterprise, which is not open source. If you want a hosted teammate and accept its plan requirements, look at Claude Tag or Devin Bots. We make Zuse.
+
+## Which intern fits your team
+
+| Your situation | Pick | Why |
+| --- | --- | --- |
+| You want open-source code and a standing intern linked to your bug channel | Zuse Interns | Zuse is AGPL-3.0. An Intern linked to a Slack channel wakes on check-ins when the channel has new messages, and hands decisions to you under Needs you. Interns are experimental, and Slack needs Zuse Cloud. |
+| You want MIT-licensed software you host yourself, and you'll wire up Slack | OpenHands Agent Canvas | Agent Canvas is MIT-licensed and free to self-host. Its Slack Channel Monitor watches a channel and starts an agent when a message matches your instructions. |
+| Work already reaches your agents as assigned Linear, GitHub or GitLab issues | Cyrus | Cyrus monitors issues assigned to it, creates a Git worktree for each issue and runs Claude Code, Codex, Cursor, Gemini or OpenCode. In Slack, it ignores threads it was never mentioned in. |
+| You want a hosted teammate that anyone in the channel can steer | Claude Tag | Everyone in a channel works with the same Claude, so anyone can steer it. It can watch a bug channel and open draft pull requests for reports it can reproduce. |
+| You want a hosted bot that owns an outcome and reports back | Devin Bots | You give a Bot an outcome to own. It starts sessions for the work and comes back when something needs you, with approvals, decisions and pull requests to review in one Needs you list. |
+
+## At a glance
+
+| | Zuse Interns | OpenHands Agent Canvas | Cyrus | Robin (formerly Open SWE) | Claude Tag | Devin Bots |
+| --- | --- | --- | --- | --- | --- | --- |
+| License | AGPL-3.0 | MIT | Apache-2.0 | MIT | Hosted | Hosted |
+| How you reach it in Slack | Link the Intern to a channel; mention @Zuse and type the Intern's name | Slack Channel Monitor automation | Slack mentions; ignores threads it was never mentioned in | @-mentions | @Claude; can also reply without a mention | The Bot's own Slack handle |
+| Picking up reports without a mention | Check-ins, hourly by default, when the channel has new messages | Watches a channel and starts an agent when a message matches your instructions | Works from Slack mentions | Answers @-mentions | Watches a bug channel; can reply to channel messages without a mention | Automations can trigger on Slack messages; Oncall investigates bug reports |
+| Pull requests | Cloud agents open pull requests as you; each Intern issue tracks its pull request | The monitor's examples include turning bug reports into GitHub issues | Runs an agent session on each assigned issue | Opens or updates pull requests | Opens draft pull requests under its own GitHub identity | Oncall can open a fix pull request |
+| Where it runs | Desktop app; Slack needs Zuse Cloud | Self-hosted | Self-hosted | Your deployment; deploying it as is requires Managed Deep Agents | Anthropic's service | Devin's cloud |
+| Cost to start | Local free during beta; Cloud $1 first week, then $20/month | Free to self-host | Free to self-host | Free code; hosting is yours | Team plan, $20 per seat/month billed annually, plus usage | Teams, $80/month |
+
+## What an intern does that a mention-only bot doesn't
+
+A mention-only bot starts when someone tags it with a task. An intern stays on the job: it keeps track of a channel over time, sorts reports, gets fixes moving and asks a person only when a decision is needed. Several popular Slack agents are built around the mention:
+
+- **ChatGPT.** Coding tasks in Slack now start with @ChatGPT, and repository work runs in a separate Codex Cloud task on the requester's account. A follow-up from another account may start a separate coding task.
+- **GitHub Copilot.** Copilot cloud agent in Slack can create issues and pull requests, and it creates a dedicated Slack Code channel for each task. In shared channels it opens pull requests under its app identity, and only users with write access to every selected repository can steer a session.
+- **Build (formerly Cursor).** Teammates can steer the same thread together, and automatic pull request creation can be turned on or off.
+
+For a side-by-side of agents you tag for one task, see [the best AI coding agents for Slack](/blog/best-ai-coding-agents-for-slack).
+
+## Open-source options, one by one
+
+### Zuse Interns
+
+An Intern is a persistent coordinator with a purpose, a set of repositories, its own instructions and notes, and a backlog of issues. It works by starting and messaging worker threads. Interns are experimental and off by default; you turn them on in Settings → Experimental → Interns.
+
+For Slack, you right-click an Intern and link it to a Slack channel. It then posts under its own name and avatar, and its threads get their own Slack threads in the same channel. In a shared channel, you reach a cloud Intern by mentioning @Zuse and typing the Intern's name, and follow-ups in its thread need no mention. In a team Slack, everyone in the workspace can ask @Zuse, and files attached in Slack come along.
+
+Check-ins are how an Intern picks up reports nobody tagged it for. A check-in runs hourly by default and wakes the Intern only when its linked channels have new messages or an open issue changed. On a check-in it posts only when it has something to add, such as a decision it needs; otherwise it stays quiet. When it needs a decision, it hands the issue to you with a question, and the issue shows Needs you. It's set up to ask you only for real decisions.
+
+Each Intern keeps its own private notes, and every workspace has a shared team memory that all its Interns read and write. [AI interns with shared team memory](/blog/ai-interns-with-shared-team-memory) explains how that works.
+
+Interns are experimental. Slack starts cloud chats, and Slack triggers need an Intern on a cloud computer, so Slack use needs Zuse Cloud. Cloud chats work on GitHub repositories. The local app is free during beta; Zuse Cloud is $1 for the first week, then $20 a month, and you bring your own agent subscriptions.
+
+![Zuse docs page "Start a task from Slack", saying Slack starts cloud chats in your personal or team workspace and that everyone in a team Slack workspace can ask Zuse](/blog/open-source-ai-engineering-intern-for-slack/zuse-docs-slack.png)
+
+### OpenHands Agent Canvas
+
+Agent Canvas is the self-hosted control center in the MIT-licensed OpenHands project, and it is free to self-host. Its prebuilt [Slack Channel Monitor](https://docs.openhands.dev/openhands/usage/agent-canvas/prebuilt/slack-channel-monitor) watches a Slack channel and starts an OpenHands agent when a message matches your instructions. One of its examples is turning bug reports into GitHub issues.
+
+Where it's better than Zuse: the license is MIT rather than AGPL-3.0, and you host it yourself. Where it takes more work: the monitor needs its own Slack app and a separate bot or user token, and connecting Slack from the integration card isn't enough. If you want @OpenHands mentions, the OpenHands Cloud Slack app needs an OpenHands Cloud account, every user must link theirs, and only the user who started a conversation can send follow-ups. The self-hosted setup for @OpenHands mentions is documented for [OpenHands Enterprise](https://docs.openhands.dev/enterprise/integrations/slack), which is licensed under the Polyform Free Trial License; OpenHands says that is not an open-source license. Agent Canvas also has Projects, a coordinator with workers and project memory, which is experimental and off by default.
+
+Choose Agent Canvas if you want MIT-licensed software on your own servers and you're comfortable setting up a Slack app and token.
+
+![OpenHands docs page for the Agent Canvas Slack Channel Monitor, which watches a Slack channel and triggers an agent when a message matches your instructions](/blog/open-source-ai-engineering-intern-for-slack/openhands-slack-monitor.png)
+
+### Cyrus
+
+[Cyrus](https://github.com/cyrusagents/cyrus) is Apache-2.0 licensed. It monitors Linear, GitHub or GitLab issues assigned to it, creates a Git worktree for each issue, runs Claude Code, Codex, Cursor, Gemini or OpenCode sessions, and streams progress back to Linear or GitHub, with interactions such as approvals. It also works from Slack. You can host everything yourself at no cost with your own Linear OAuth app, GitHub App and Slack app.
+
+Where it's better than Zuse: it's Apache-2.0, it runs several agent CLIs, and it fits teams whose work already arrives as assigned issues. Where it stops for this job: in Slack, threads Cyrus was never mentioned in are ignored, and you can restrict who prompts it from Slack.
+
+Choose Cyrus if your bug reports become assigned issues and you're happy to mention it in Slack.
+
+### Robin (formerly Open SWE)
+
+[Robin](https://github.com/langchain-ai/open-swe), by LangChain, is MIT licensed. Work can be started from its dashboard, GitHub issues and pull request conversations, or Slack. It answers @-mentions in Slack, posts its progress there, and can open or update pull requests.
+
+Where it's better than Zuse: it's MIT licensed, and Slack mentions are a normal way to start work. Where it stops: it's under active development, with breaking changes and rough edges expected. Deploying it as is requires Managed Deep Agents; without that, LangChain recommends forking and adapting the code to your own runtime. Its web UI signs people in with their LangSmith session, and it's meant for a team trusted with shared repository access, not for teams that need repository-level isolation within one deployment.
+
+Choose Robin if you want an MIT-licensed project you can adapt and you're fine running early software.
+
+Switch describes itself as open-source AI teammates in Slack and other chat apps, but it is licensed under Apache 2.0 with the Commons Clause, which withholds the right to sell the software.
+
+## Hosted teammates worth knowing
+
+### Claude Tag
+
+The earlier Claude Code in Slack is retired, and Team and Enterprise plans are pointed to Claude Tag. Claude Tag is available only on Team and Enterprise plans. Claude works under its own identity, remembers relevant information from the channels it's in, and can follow up on its own. Everyone in a channel works with the same Claude, so anyone can steer it or pick up where it left off.
+
+For a bug channel, the standing form watches the channel and opens draft pull requests for anything reproducible. Claude opens them under its own GitHub identity. It can also reply without an @-mention to channel messages it judges warrant a reply. Its memory is kept per channel, with workspace notes shared across channels. A scheduled job can run at most once an hour.
+
+Where it's better than Zuse: anyone in the channel can steer it, and it can reply without being tagged. Where it stops: it needs a Team or Enterprise plan. A Team standard seat is $20 per seat a month billed annually ($25 monthly), and channel work in Claude Tag is billed by usage to the organization.
+
+![Claude Tag docs page "Fix bugs", explaining that Claude opens draft pull requests under its own GitHub identity and that a standing watch can triage new reports as they arrive](/blog/open-source-ai-engineering-intern-for-slack/claude-tag-fix-bugs.png)
+
+### Devin Bots and Devin Oncall
+
+You give a [Devin Bot](https://docs.devin.ai/work-with-devin/bots) an outcome to own. It plans the work, starts a Devin session for each piece, follows up on those sessions, and comes back to you when something needs you. Approvals, decisions and pull requests to review are collected in one Needs you list, and what a Bot learns is saved to its memory. A Bot can run on a schedule or when something happens in your tools. Each Bot can have its own Slack app and handle, and by default only the people the Bot is shared with can use it in Slack.
+
+Devin itself responds in-thread with updates and questions when it's tagged, and every user links their profile once. Devin automations can be triggered by Slack activity, such as Devin monitoring a channel and jumping in when it can help. Devin Oncall investigates bug reports and can open a fix pull request; it's available on Teams and Enterprise, and the older auto-triage is a legacy feature.
+
+Where it's better than Zuse: a Bot owns an outcome and keeps decisions in one list, and it can have its own Slack handle. Where it stops: Devin Bots are listed on Teams ($80 a month, up to 100 members) and Max ($200 a month).
+
+![Devin docs page "Use a Devin Bot in Slack", explaining that each Bot can have its own Slack app and handle](/blog/open-source-ai-engineering-intern-for-slack/devin-bots-slack.png)
+
+Capy is another hosted option: its Captains are long-lived agents that run other threads and tell you only what needs you, and its automations can trigger on messages in a channel. Capy's paid plans are one subscription per organization, $1 for the first week, then $20 a month.
+
+## Who should not pick Zuse
+
+- **You need a finished feature.** Interns are experimental and off by default.
+- **You want Slack without paying for cloud.** Slack works through Zuse Cloud, and Slack triggers need an Intern on a cloud computer.
+- **Your code isn't on GitHub.** Cloud chats work on GitHub repositories.
+- **You want an MIT or Apache license.** Zuse is AGPL-3.0; OpenHands Agent Canvas is MIT and Cyrus is Apache-2.0.
+- **You already pay for Claude Team and want anyone in the channel to steer.** Claude Tag lets anyone in the channel steer it.
+
+![Zuse pricing page: Local is free during beta, Cloud is $1 for the first week then $20 a month, and Cloud Max starts at $50 a month](/blog/open-source-ai-engineering-intern-for-slack/zuse-pricing.png)
+
+## Try one Intern on your bug channel
+
+If you want to test the Zuse route, turn on Settings → Experimental → Interns, create one Intern for #bugs on one repository, and link it to the channel. Then watch its first check-ins and see whether it posts only when something needs you. The [Interns docs](https://docs.zuse.sh/composer/interns) walk through setup, and [turning a Slack bug report into a pull request](/blog/slack-bug-report-to-pull-request) covers how to write reports an agent can act on.
