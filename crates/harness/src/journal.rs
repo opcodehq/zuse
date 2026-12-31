@@ -31,6 +31,10 @@ struct AgentHead {
     pending_calls: Vec<Call>,
     completed_delivery: bool,
     checkpoint: Option<Compaction>,
+    #[serde(default)]
+    trim: Trim,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cached_until: Option<u64>,
 }
 impl From<&Agent> for AgentHead {
     fn from(a: &Agent) -> Self {
@@ -48,6 +52,8 @@ impl From<&Agent> for AgentHead {
             pending_calls: a.pending_calls.clone(),
             completed_delivery: a.completed_delivery,
             checkpoint: a.checkpoint.clone(),
+            trim: a.trim,
+            cached_until: a.cached_until,
         }
     }
 }
@@ -67,6 +73,8 @@ impl AgentHead {
             pending_calls: self.pending_calls,
             completed_delivery: self.completed_delivery,
             checkpoint: self.checkpoint,
+            trim: self.trim,
+            cached_until: self.cached_until,
             history,
         }
     }
@@ -835,6 +843,8 @@ fn head_fingerprint(agent: &Agent) -> Result<[u8; 32], Error> {
         pending_calls,
         completed_delivery,
         checkpoint,
+        trim,
+        cached_until,
     } = agent;
     let mut writer = Writer(Sha256::new());
     serde_json::to_writer(
@@ -852,7 +862,7 @@ fn head_fingerprint(agent: &Agent) -> Result<[u8; 32], Error> {
             summary,
             pending_calls,
             completed_delivery,
-            checkpoint,
+            (checkpoint, trim, cached_until),
         ),
     )
     .map_err(|_| Error::Storage)?;

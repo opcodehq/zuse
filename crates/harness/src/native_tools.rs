@@ -609,11 +609,12 @@ impl NativeTools {
                     )
                     .await?;
                 let output = self
-                    .process_output(&process.id, &context.agent_id, 0, 16000)
+                    .processes
+                    .unread(&process.id, &context.agent_id, 16000)
                     .await?;
                 self.processes
                     .handoff(&process.id, &context.agent_id, &context.cancel)?;
-                Ok(output)
+                Ok(ToolOutput::Text(output.to_string()))
             }
             "grep" | "glob" => {
                 let pattern = text(&input, "pattern");
@@ -658,17 +659,23 @@ impl NativeTools {
                 self.processes
                     .wait(&process.id, &context.agent_id, 30000, &context.cancel)
                     .await?;
-                self.process_output(&process.id, &context.agent_id, 0, 16000)
-                    .await
+                let output = self
+                    .processes
+                    .unread(&process.id, &context.agent_id, 16000)
+                    .await?;
+                Ok(ToolOutput::Text(output.to_string()))
             }
             "process_output" => {
-                self.process_output(
-                    text(&input, "process_id"),
-                    &context.agent_id,
-                    number(&input, "cursor"),
-                    number(&input, "max_bytes") as usize,
-                )
-                .await
+                let output = self
+                    .processes
+                    .output(
+                        text(&input, "process_id"),
+                        &context.agent_id,
+                        number(&input, "cursor"),
+                        number(&input, "max_bytes") as usize,
+                    )
+                    .await?;
+                Ok(ToolOutput::Text(output.to_string()))
             }
             "wait_process" => {
                 let id = text(&input, "process_id");
@@ -680,7 +687,8 @@ impl NativeTools {
                         &context.cancel,
                     )
                     .await?;
-                self.process_output(id, &context.agent_id, 0, 16000).await
+                let output = self.processes.unread(id, &context.agent_id, 16000).await?;
+                Ok(ToolOutput::Text(output.to_string()))
             }
             "write_stdin" => {
                 self.processes
@@ -748,18 +756,6 @@ impl NativeTools {
             }
             _ => Err(error("Unknown native tool")),
         }
-    }
-    async fn process_output(
-        &self,
-        id: &str,
-        agent: &str,
-        cursor: u64,
-        max: usize,
-    ) -> Result<ToolOutput, Error> {
-        let value = self.processes.output(id, agent, cursor, max).await?;
-        Ok(ToolOutput::Text(
-            serde_json::to_string(&value).map_err(|_| error("Could not encode process output"))?,
-        ))
     }
     async fn bounded(
         &self,
