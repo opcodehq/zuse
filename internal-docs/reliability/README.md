@@ -42,10 +42,10 @@ Status counts come from each file's Invariants table:
 | Database traffic that grows with time instead of with changes | [database-egress.md](database-egress.md) | 27 | 0 | 27 | 0 |
 | Brief outages told people to set up or reconnect again, or refused a model pick | [transient-failures-as-setup-errors.md](transient-failures-as-setup-errors.md) | 10 | 0 | 9 | 1 (TRANS-7) |
 | Teams locked out of their own workspace by a static allow-list | [team-access.md](team-access.md) | 1 | 0 | 1 | 0 |
-| Messages lost, blocked or sent twice on the way to a cloud computer | [message-delivery.md](message-delivery.md) | 56 | 0 | 56 | 0 |
+| Messages lost, blocked or sent twice on the way to a cloud computer | [message-delivery.md](message-delivery.md) | 57 | 0 | 57 | 0 |
 | Failures that take hours to find: no shared id, no code on screen, logs lost on deploy | [untraceable-failures.md](untraceable-failures.md) | 12 | 0 | 10 | 2 (TRACE-8, 9) |
 | Visible reconnects | [reconnect.md](reconnect.md) | see file | | | |
-| **Total (excluding reconnect)** | | **437** | **92** | **304** | **41** |
+| **Total (excluding reconnect)** | | **438** | **92** | **305** | **41** |
 
 Open work that will flip rows from Missing to Tested when it merges:
 
