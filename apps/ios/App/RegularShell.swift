@@ -217,6 +217,9 @@ struct RegularShell<Chat: View, ChatsDetail: View>: View {
     List(selection: $section) {
       Section {
         computerStatus
+        LeadRow(store: workspace.lead, compact: true) {
+          if let chat = workspace.leadChat { actions.openChat(chat) }
+        }
       }
       Section {
         ForEach(activeInterns) { intern in
@@ -333,10 +336,11 @@ struct RegularShell<Chat: View, ChatsDetail: View>: View {
     switch section ?? .chats {
     case .intern, .chats:
       ChatsListView(
-        workspace: workspace, selection: $chatSelection, connect: actions.connect,
+        workspace: workspace, selection: $chatSelection, openChat: actions.openChat,
+        connect: actions.connect,
         newChat: actions.newChat, newCloudChat: actions.newCloudChat,
         addProject: actions.addProject, openComputers: { section = .computers },
-        showsAsk: false, highlightsSelection: true
+        showsAsk: false, showsLead: false, highlightsSelection: true
       )
       .disabled(workspace.clearingAccount)
       .toolbar {
@@ -468,6 +472,8 @@ struct RegularShell<Chat: View, ChatsDetail: View>: View {
       case .appearance: AppearanceSettingsView()
       case .archived: ArchivedChatsView(workspace: workspace, open: actions.openChat)
       case .privacy: PrivacySettingsView()
+      case .experimental:
+        ExperimentalSettingsView(workspace: workspace, open: actions.openChat)
       #if os(iOS)
         case .progress:
           LiveProgressSettingsView(

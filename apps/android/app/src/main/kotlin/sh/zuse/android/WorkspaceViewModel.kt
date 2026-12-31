@@ -397,7 +397,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun handleLink(uri: Uri) {
         if (uri.host == "chat") {
-            uri.lastPathSegment?.let(::openChatLink)
+            uri.lastPathSegment?.let { openChatLink(it, waits = uri.query == "waits") }
             return
         }
         if (uri.host == "widget") return app.homeWidgets.open(uri)
@@ -1279,16 +1279,29 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     /** Opens a chat by its id, once the lists have it: a link can start the app. */
-    private fun openChatLink(chatId: String) = action {
+    private fun openChatLink(chatId: String, waits: Boolean) = action {
         val row =
             withTimeoutOrNull(CHAT_LINK_WAIT_MS) {
                 snapshotFlow { chatRows().firstOrNull { !it.archived && it.goesBy(chatId) } }.filterNotNull().first()
             }
-        if (row != null) showChat(row)
+        val card = if (row != null && waits && cloudChat(row) == null) leadCard(chatId) else null
+        val lead = interns.lead
+        if (card != null && lead != null) {
+            interns.leadPicked = card.id
+            interns.openConversation(lead)
+            chatsShown++
+        } else if (row != null) showChat(row)
         else {
             error = "That chat isn’t on this phone."
             sharing.chatMissing(chatId)
         }
+    }
+
+    /** The lead's card for a chat. A computer that can't say doesn't keep the chat closed for long. */
+    private suspend fun leadCard(chatId: String): LeadCase? {
+        fun card() = interns.leadCases.firstOrNull { it.chatId == chatId }
+        withTimeoutOrNull(LEAD_WAIT_MS) { snapshotFlow { card() != null || interns.loaded }.first { it } }
+        return card()
     }
 
     /** A cloud chat's computer and the server's pushes know it by its session. */
@@ -4918,6 +4931,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
 
         /** How long a chat a link names may take to be listed: its computer answers first. */
         private const val CHAT_LINK_WAIT_MS = 15_000L
+        private const val LEAD_WAIT_MS = 4_000L
 
         /** The same for a paired computer that is on the account too. */
         private const val DIRECT_BEFORE_ACCOUNT_MS = 4_000L

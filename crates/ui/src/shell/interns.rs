@@ -482,7 +482,8 @@ pub(super) fn waiting_items(intern: &Intern) -> usize {
         .issues
         .iter()
         .filter(|i| i.details.status == InternIssueStatus::NeedsYou);
-    decisions.count() + issues.count()
+    let lead = intern.lead.as_ref().map_or(0, |lead| lead.cases.len());
+    decisions.count() + issues.count() + lead
 }
 
 /// The Intern whose coordinator chat is selected, if any.
@@ -493,83 +494,6 @@ pub(super) fn selected_intern(state: &AppState) -> Option<Intern> {
 }
 
 impl Shell {
-    pub(super) fn experimental_settings(
-        &self,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        use settings::widgets;
-        let theme = Theme::of(cx).for_settings_surface();
-        let scope = self.state.read(cx).experiment_scope();
-        let enabled = self.state.read(cx).interns_enabled(cx);
-        let toggle = widgets::toggle_switch(&theme, enabled, "experimental-interns")
-            .id("experimental-interns-toggle")
-            .debug_selector(|| "experimental-interns-toggle".into())
-            .role(gpui::Role::Switch)
-            .aria_label("Interns")
-            .aria_toggled(if enabled {
-                gpui::Toggled::True
-            } else {
-                gpui::Toggled::False
-            })
-            .when(scope.is_none(), |toggle| toggle.opacity(0.4))
-            .when_some(scope, |toggle, scope| {
-                toggle
-                    .cursor_pointer()
-                    .tab_index(0)
-                    .focus_visible(|s| s.border_2().border_color(theme.accent))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if this.state.read(cx).experiment_scope().as_ref() != Some(&scope) {
-                            return;
-                        }
-                        settings::update(settings::SavePolicy::Immediate, cx, |settings| {
-                            if !settings.experimental_interns.remove(&scope) {
-                                settings.experimental_interns.insert(scope.clone());
-                            }
-                        });
-                        cx.notify();
-                    }))
-            });
-        let row = widgets::card_row(&theme, true)
-            .child(widgets::row_copy(&theme, "Interns", "Show Interns in the sidebar. Turning this off hides them without stopping their work."))
-            .child(toggle);
-        let rail_enabled = self.settings.experimental_navigation_rail;
-        let rail_toggle =
-            widgets::toggle_switch(&theme, rail_enabled, "experimental-navigation-rail")
-                .id("experimental-navigation-rail-toggle")
-                .debug_selector(|| "experimental-navigation-rail-toggle".into())
-                .role(gpui::Role::Switch)
-                .aria_label("Navigation rail")
-                .aria_toggled(if rail_enabled {
-                    gpui::Toggled::True
-                } else {
-                    gpui::Toggled::False
-                })
-                .cursor_pointer()
-                .tab_index(0)
-                .focus_visible(|s| s.border_2().border_color(theme.accent))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    let next = !this.settings.experimental_navigation_rail;
-                    this.settings.experimental_navigation_rail = next;
-                    this.sidebar_controls
-                        .update(cx, |controls, cx| controls.set_stacked(next, cx));
-                    this.schedule_save(cx);
-                    cx.notify();
-                }));
-        let rail_row = widgets::card_row(&theme, false)
-            .child(widgets::row_copy(
-                &theme,
-                "Navigation rail",
-                "Show an icon rail beside the sidebar for sections, settings, and account controls.",
-            ))
-            .child(rail_toggle);
-        div().id("experimental-settings").size_full().overflow_y_scroll()
-            .child(widgets::settings_page_column(window)
-                .child(widgets::section_title(&theme, "Experimental", "Try features that are still in development. Your choices apply on this computer."))
-                .child(widgets::section_card(&theme).child(row).child(rail_row)))
-            .into_any_element()
-    }
-
     pub(super) fn hidden_intern_entry(&self, entry: &NavEntry, cx: &App) -> bool {
         let state = self.state.read(cx);
         !state.interns_enabled(cx)
@@ -605,6 +529,12 @@ impl Shell {
             self.intern_ui.enabled_scope = scope;
         }
         if self.intern_ui.enabled_scope.is_some() {
+            if self.front_chat(cx).is_some_and(|front| {
+                let state = self.front_source(cx).read(cx);
+                state.hides_lead_chat(&front.chat, cx)
+            }) {
+                self.show_front(super::front_conversation::Front::Canvas, cx);
+            }
             return;
         }
         if self.settings_return_route == Route::Intern {
@@ -676,8 +606,9 @@ impl Shell {
     pub(super) fn listed_interns<'a>(
         &self,
         state: &'a AppState,
+        cx: &App,
     ) -> impl Iterator<Item = &'a Intern> {
-        state.listed_interns().filter(move |intern| {
+        state.listed_interns(cx).filter(move |intern| {
             self.sidebar_owns_device(state, &intern.config.home_device_id)
                 || state.cloud_intern_workspaces.contains_key(&intern.id)
         })
@@ -712,7 +643,15 @@ impl Shell {
     ) -> AnyElement {
         let state_entity = on.source.client(cx);
         let state = state_entity.read(cx);
-        let interns: Vec<_> = self.listed_interns(state).cloned().collect();
+        // This computer's lead has its own row above these.
+        let lead = (on.key == crate::computers::LOCAL)
+            .then(|| crate::lead::intern(state).map(|lead| lead.id.clone()))
+            .flatten();
+        let interns: Vec<_> = self
+            .listed_interns(state, cx)
+            .filter(|intern| Some(&intern.id) != lead.as_ref())
+            .cloned()
+            .collect();
         if interns.is_empty() {
             return Empty.into_any_element();
         }

@@ -15,6 +15,7 @@ import { IconButton } from "@/ui/primitives";
 import { CommandAlert } from "./Alert";
 import { Avatar, avatarOf, moodOf } from "./Avatar";
 import { hostedInterns } from "./cloud";
+import { LeadPage } from "@/features/lead/Page";
 import { CloudInternPage } from "./CloudIntern";
 import { InternCost, InternPanel } from "./InternPanel";
 import { showPage } from "./panel";
@@ -57,7 +58,7 @@ function LocalInternPage() {
   });
   return (
     <Show when={selectedIntern()} fallback={<div class="zp-empty">Loading Intern…</div>}>
-      {intern => <Split intern={intern()} />}
+      {intern => <Show when={intern().lead} fallback={<Split intern={intern()} />}><LeadPage /></Show>}
     </Show>
   );
 }

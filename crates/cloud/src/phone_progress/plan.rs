@@ -65,6 +65,19 @@ impl Shown {
             .any(|told| told.id == chat.id && told.state == chat.state)
     }
 
+    /// Whether `chat` already waited below the rows the phone shows, and only
+    /// moved up because another was dealt with.
+    fn hid(&self, chat: &ProgressChat) -> bool {
+        let told = self.chats.iter().flatten();
+        let waiting: Vec<i64> = told
+            .filter(|told| told.state == ProgressState::Waiting)
+            .map(|told| told.since)
+            .collect();
+        // Those that wait come with the latest first.
+        self.waiting > waiting.len()
+            && (waiting.iter().min()).is_none_or(|oldest| chat.since <= *oldest)
+    }
+
     /// What is worth telling at once: states and steps.
     fn headlines(&self) -> Vec<Headline<'_>> {
         let steps = |run: &Run| (run.done, run.steps);
@@ -148,7 +161,7 @@ pub(super) fn plan(shown: &Shown, picture: Picture, now: i64) -> Next {
         shown.chats.is_some()
             && !shown.says(chat)
             && match chat.state {
-                ProgressState::Waiting => true,
+                ProgressState::Waiting => !shown.hid(chat),
                 ProgressState::Done | ProgressState::Failed => now - chat.since < FRESH_MS,
                 ProgressState::Working => false,
             }
@@ -252,6 +265,20 @@ mod tests {
         let late = [("a", Done, NOW - FRESH_MS), ("b", Working, NOW)];
         let old = push(&told(&[("b", Working, NOW)]), picture(&late), NOW);
         assert!(old.news && old.buzz.is_none());
+    }
+
+    #[test]
+    fn a_chat_that_waited_out_of_sight_does_not_buzz_when_it_comes_into_view() {
+        let four = [1, 2, 3, 4].map(|n| (["a", "b", "c", "d"][n - 1], Waiting, NOW + n as i64));
+        let shown = told(&four);
+        let answered = push(&shown, picture(&four[..3]), NOW + 10);
+        assert_eq!(answered.picture.chats[2].id, "a");
+        assert_eq!(answered.buzz, None);
+        let another = [four[0], four[1], four[2], ("e", Waiting, NOW + 9)];
+        assert_eq!(
+            push(&shown, picture(&another), NOW + 10).buzz.unwrap().id,
+            "e"
+        );
     }
 
     #[test]

@@ -538,6 +538,14 @@ pub(crate) fn interns_enabled(scope: &str, cx: &App) -> bool {
         .is_some_and(|store| store.current.experimental_interns.contains(scope))
 }
 
+/// The lead is an Intern, so it needs both.
+pub(crate) fn lead_enabled(scope: &str, cx: &App) -> bool {
+    interns_enabled(scope, cx)
+        && cx
+            .try_global::<SettingsStore>()
+            .is_some_and(|store| store.current.experimental_lead.contains(scope))
+}
+
 pub(crate) fn navigation_rail_enabled(cx: &App) -> bool {
     cx.try_global::<SettingsStore>()
         .is_some_and(|store| store.current.experimental_navigation_rail)
@@ -1412,6 +1420,9 @@ pub struct UiSettings {
     /// opt-in survives an upgrade and a downgrade.
     #[serde(rename = "experimentalZappers", alias = "experimentalInterns")]
     pub experimental_interns: std::collections::BTreeSet<String>,
+    /// Who opted in to the lead (experimental). It also needs Interns.
+    #[serde(default)]
+    pub experimental_lead: std::collections::BTreeSet<String>,
     /// Show the extra vertical icon rail beside the sidebar (experimental).
     #[serde(default)]
     pub experimental_navigation_rail: bool,
@@ -1633,6 +1644,7 @@ impl Default for UiSettings {
             pull_requests: Default::default(),
             cloud_desktop_enabled: false,
             experimental_interns: Default::default(),
+            experimental_lead: Default::default(),
             experimental_navigation_rail: false,
             intern_reactions: Default::default(),
             right_pane_width: RIGHT_PANE_DEFAULT,
@@ -2594,6 +2606,7 @@ impl UiSettings {
             pull_requests,
             cloud_desktop_enabled,
             experimental_interns,
+            experimental_lead,
             experimental_navigation_rail,
             intern_reactions,
             right_pane_width,

@@ -334,6 +334,26 @@ pub(super) fn move_file(
     relocate(tx, intern, path, to, expected)
 }
 
+/// The files and folders every new Intern starts with on this computer.
+pub(super) fn seed(tx: &rusqlite::Transaction<'_>, intern: &Intern) -> Result<()> {
+    for (path, content) in [
+        (PURPOSE_FILE, intern.config.purpose.as_str()),
+        (RULES_FILE, ""),
+        (WORKERS_FILE, ""),
+        (NOTES_FILE, ""),
+        (DIGEST_FILE, ""),
+        ("SOUL.md", ""),
+        ("USER.md", ""),
+        ("MEMORY.md", ""),
+    ] {
+        insert(tx, &intern.id, path, 1, content)?;
+    }
+    for folder in DEFAULT_FOLDERS {
+        create_folder(tx, &intern.id, folder)?;
+    }
+    Ok(())
+}
+
 pub(super) fn create_folder(
     tx: &rusqlite::Transaction<'_>,
     intern: &str,

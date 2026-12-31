@@ -55,6 +55,8 @@ struct WorkspaceView: View {
   @State private var linkedInvitation: String?
   /// A chat opened from the lock screen or a widget, until the lists have it.
   @State private var linkedChat: String?
+  /// It was opened to answer it.
+  @State private var linkedChatWaits = false
   @State private var addingToMessage = false
   @State private var choosingModel = false
   @State private var choosingReasoning = false
@@ -201,6 +203,14 @@ struct WorkspaceView: View {
       workspace.openCloud(chat)
     }
   }
+  /// Where a link leads once that is known. A chat that waits for an answer the lead has ready
+  /// opens on the lead's card.
+  private func linkedPlace(_ id: String) -> Sharing.Chat.Place? {
+    guard let place = workspace.linkedChat(id) else { return nil }
+    guard linkedChatWaits, case .computer = place else { return place }
+    if workspace.leadCard(for: id) != nil { return workspace.leadChat.map { .computer($0) } }
+    return workspace.lead.loaded ? place : nil
+  }
   private func closeSheets() {
     addingToMessage = false
     connectionMethod = nil
@@ -251,7 +261,11 @@ struct WorkspaceView: View {
       }
       .onOpenURL { url in
         if url == ShareInbox.link { return workspace.sharing.refresh() }
-        if let chat = ChatLink.chat(in: url) { return linkedChat = chat }
+        if let chat = ChatLink.chat(in: url) {
+          linkedChatWaits = ChatLink.waits(in: url)
+          linkedChat = chat
+          return
+        }
         #if os(iOS)
           if let link = workspace.homeWidgets.link(in: url) { return openURL(link) }
         #endif
@@ -438,6 +452,7 @@ struct WorkspaceView: View {
         case "usage": morePath.append(MoreRoute.usage)
         case "tailscale": morePath.append(MoreRoute.tailscale)
         case "appearance": morePath.append(MoreRoute.appearance)
+        case "experimental": morePath.append(MoreRoute.experimental)
         case "account": morePath.append(MoreRoute.account)
         case "workspace": morePath.append(MoreRoute.workspace)
         case "privacy": morePath.append(MoreRoute.privacy)
@@ -627,12 +642,18 @@ struct WorkspaceView: View {
   private var observedWorkspace: some View {
     navigatedWorkspace
       .task(id: linkedChat) {
+        guard linkedChat != nil, (try? await Task.sleep(for: .seconds(4))) != nil else { return }
+        // A computer that can't say whether its lead has a card doesn't keep the chat closed.
+        linkedChatWaits = false
         // By then something else is being done.
-        guard linkedChat != nil, (try? await Task.sleep(for: .seconds(20))) != nil else { return }
+        guard (try? await Task.sleep(for: .seconds(16))) != nil else { return }
         linkedChat = nil
       }
-      .onChange(of: linkedChat.flatMap(workspace.linkedChat) != nil) { _, listed in
-        guard listed, let id = linkedChat, let place = workspace.linkedChat(id) else { return }
+      .onChange(of: linkedChat.flatMap(linkedPlace) != nil) { _, listed in
+        guard listed, let id = linkedChat, let place = linkedPlace(id) else { return }
+        if linkedChatWaits, let card = workspace.leadCard(for: id) {
+          workspace.lead.leadPicked = card.id
+        }
         linkedChat = nil
         closeSheets()
         open(place)
@@ -975,7 +996,8 @@ struct WorkspaceView: View {
       columnVisibility: $chatsVisibility, preferredCompactColumn: $chatsColumn
     ) {
       ChatsListView(
-        workspace: workspace, selection: $selection, connect: { connectionMethod = .add },
+        workspace: workspace, selection: $selection, openChat: openChat,
+        connect: { connectionMethod = .add },
         newChat: { prompt in openNewChat(cloud: false, prompt: prompt) },
         newCloudChat: { openNewChat(cloud: true) }, addProject: { showProject = true },
         openComputers: { showComputers = true },
@@ -1029,6 +1051,7 @@ struct WorkspaceView: View {
         case .appearance: AppearanceSettingsView()
         case .archived: ArchivedChatsView(workspace: workspace, open: openChat)
         case .privacy: PrivacySettingsView()
+        case .experimental: ExperimentalSettingsView(workspace: workspace, open: openChat)
         #if os(iOS)
           case .progress:
             LiveProgressSettingsView(
@@ -1240,7 +1263,21 @@ struct WorkspaceView: View {
   @ToolbarContentBuilder private func chatToolbar(
     _ session: SessionRow, front: SessionRow, deck: ChatPaneDeck
   ) -> some ToolbarContent {
-    if let intern = coordinatedBy(session) {
+    if let intern = coordinatedBy(session), intern.lead != nil {
+      ToolbarItem(placement: .principal) {
+        VStack(spacing: 3) {
+          LeadTitle(workspace: workspace, lead: intern)
+          if !deck.panes.isEmpty {
+            ChatPageDots(
+              count: deck.panes.count + 1, index: deck.focusIndex,
+              position: { panes.swipePosition(session.id) }
+            ) {
+              togglePaneOverview(session)
+            }
+          }
+        }
+      }
+    } else if let intern = coordinatedBy(session) {
       // An Intern's conversation: its face and name lead to the overview.
       ToolbarItem(placement: .principal) {
         VStack(spacing: 3) {
@@ -1332,8 +1369,36 @@ struct WorkspaceView: View {
       ? workspace.shownMessages : kept
     let settle: ((String, Bool) -> Void)? =
       live ? { id, retry in Task { await workspace.settle(id, retry: retry) } } : nil
+    let lead = coordinatedBy(session).flatMap { $0.lead == nil ? nil : $0 }
+    // It asks with cards, so its chat has only begun once one of the two said something.
+    let talked =
+      lead == nil || !workspace.sendingMessages.isEmpty || Lead.talked(messages)
+    let held =
+      live
+      && !(workspace.waitingMessages.isEmpty && workspace.messageNotices.isEmpty
+        && workspace.unansweredMessages.isEmpty && workspace.refusedMessages.isEmpty
+        && workspace.heldMessages.isEmpty)
+    let asked =
+      live && workspace.viewOnlyNote == nil && !workspace.transcript.interactions.isEmpty
+    let openFile: OpenChatFile = { target, name in
+      composerFocused = false
+      paneContext(chat).open(.filePreview, target: target.identity, title: name)
+    }
     return ChatColumn {
-      Isolated { if live { composer } else { restingComposer(session) } }
+      Isolated {
+        if live, lead != nil {
+          LeadDock(
+            workspace: workspace, files: ChatFiles(sessionID: session.id, rpc: workspace.rpc),
+            talked: talked, openFile: openFile, openChat: openChat
+          ) {
+            composer
+          }
+        } else if live {
+          composer
+        } else {
+          restingComposer(session)
+        }
+      }
     } conversation: { composerHeight in
       if live, workspace.transcript.olderSequence != nil {
         Button(workspace.paging ? "Loading…" : "Load earlier messages") {
@@ -1350,22 +1415,19 @@ struct WorkspaceView: View {
         }
       #endif
       TranscriptView(
-        messages: messages, sending: live ? workspace.sendingMessages : [],
+        messages: talked ? messages : [], sending: live ? workspace.sendingMessages : [],
         sessionID: session.id, rpc: workspace.rpc,
         running: live && workspace.transcript.activeTurnID != nil,
         starting: live ? workspace.startingInChat : nil,
         // Clear of the fade above the composer, so the latest line reads at full strength.
-        bottomInset: composerHeight + 44,
+        bottomInset: held || asked ? 12 : composerHeight + 44,
         hasEarlier: live && workspace.hasEarlierMessages, loadingEarlier: workspace.loadingEarlier,
         front: front,
         loadEarlier: { workspace.loadEarlierMessages() },
         respond: { message, text in try await workspace.respondToUI(message, text: text) },
         openChanges: workspace.rpc != nil && workspace.connectionState == "Connected"
           && !workspace.interns.keepsChat(chat.id) ? { showDiff = true } : nil,
-        openFile: { target, name in
-          composerFocused = false
-          paneContext(chat).open(.filePreview, target: target.identity, title: name)
-        }
+        openFile: openFile
       )
       #if os(iOS)
         .environment(\.conversationAvatar, conversationOwner(chat)?.avatar)
@@ -1379,7 +1441,12 @@ struct WorkspaceView: View {
       // With no rows yet the list has no width of its own.
       .frame(maxWidth: .infinity, maxHeight: .infinity)
       .overlay {
-        if live && messages.isEmpty && workspace.sendingMessages.isEmpty
+        if live, let lead, !talked,
+          !opening || !workspace.lead.leadCases.isEmpty || workspace.lead.preview
+        {
+          LeadGreeting(store: workspace.lead, lead: lead)
+            .padding(.bottom, composerHeight).allowsHitTesting(false)
+        } else if live && messages.isEmpty && workspace.sendingMessages.isEmpty
           && workspace.transcript.activeTurnID == nil
         {
           ChatEmptyState(
@@ -1391,11 +1458,7 @@ struct WorkspaceView: View {
           .allowsHitTesting(false)
         }
       }
-      if live,
-        !workspace.waitingMessages.isEmpty || !workspace.messageNotices.isEmpty
-          || !workspace.unansweredMessages.isEmpty || !workspace.refusedMessages.isEmpty
-          || !workspace.heldMessages.isEmpty
-      {
+      if held {
         ScrollView(.horizontal) {
           HStack {
             ForEach(workspace.messageNotices) { notice in
@@ -1467,7 +1530,7 @@ struct WorkspaceView: View {
           }.padding(.horizontal)
         }.frame(maxHeight: 100)
       }
-      if live, workspace.viewOnlyNote == nil, !workspace.transcript.interactions.isEmpty {
+      if asked {
         ForEach(workspace.transcript.interactions, id: \.interactionIdentity) { interaction in
           if interaction["_tag"].string == "Permission", let id = interaction["id"].string {
             PermissionView(
@@ -1480,6 +1543,8 @@ struct WorkspaceView: View {
           }
         }
       }
+      // The composer lies over the end of the conversation, and these have to be read and pressed.
+      if held || asked { Color.clear.frame(height: composerHeight) }
     }
     .task(id: drawn && !live && workspace.sessionPages[session.id] == nil) {
       if drawn && !live { await workspace.loadSessionPage(session.id) }
@@ -1517,7 +1582,7 @@ struct WorkspaceView: View {
   }
   /// Worker threads and earlier conversations share the Intern's chat presentation.
   private func conversationOwner(_ session: SessionRow) -> Intern? {
-    workspace.interns.interns.first { intern in
+    (workspace.lead.everyone + workspace.interns.interns).first { intern in
       let ids = intern.memberChatIDs
       return ids.contains(session.id) || session.threadId.map(ids.contains) == true
     }
@@ -1525,7 +1590,9 @@ struct WorkspaceView: View {
 
   /// The Intern whose coordinator conversation this is, if any.
   private func coordinatedBy(_ session: SessionRow) -> Intern? {
-    workspace.interns.interns.first { $0.coordinatorChatId == session.id }
+    (workspace.lead.everyone + workspace.interns.interns).first {
+      $0.coordinatorChatId == session.id
+    }
   }
   /// The composer rests on one line and opens while you write.
   private var composerExpanded: Bool {

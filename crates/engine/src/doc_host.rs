@@ -1648,6 +1648,10 @@ impl DocHost {
         let _ = self.inner.uploads.set(uploads);
     }
 
+    pub(crate) fn uploads(&self) -> Option<&crate::uploads::Uploads> {
+        self.inner.uploads.get()
+    }
+
     /// Wire the peer-link cache (engine assembly, edge runtimes only) — the
     /// transport for queued attachment transfers to a remote host.
     pub fn set_links(&self, links: Arc<zuse_rpc::LinkCache>) {

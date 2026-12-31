@@ -201,8 +201,20 @@ The **Conflicts on** column says what `expectedRevision` protects. **Any change*
 | `unlinkIssueThread` | `issueId`, `chatId` | Never |
 | `linkIssuePullRequest` | `issueId`, `url`, `title` | Never |
 | `unlinkIssuePullRequest` | `issueId`, `url` | Never |
+| `lead` | `lead`, a lead command (below). Only on the Intern with id `lead` | Never |
 
 `delegate` with an `issueId` links the new worker thread and moves the issue to in progress in the same step. Restoring a file creates a new version rather than rewriting history.
+
+#### Lead commands
+
+The lead is the Intern with the id `lead`. Setting its mode the first time creates it on `targetDeviceId`. Its `lead` field in a snapshot holds the `mode` and the `cases` waiting for its owner. The `kind` field selects the command:
+
+| `kind` | Fields | Does |
+| --- | --- | --- |
+| `setMode` | `mode`: `ask`, `auto` or `off`, optional `model` | Starts the lead or changes how it works |
+| `answer` | `caseId`, `ask`, `reply`, optional `images`, `asksOwner` | The lead's answer to a stopped chat: a card for the owner, or in `auto` a sent reply |
+| `send` | `caseId`, `text` | Sends the owner's reply to that chat |
+| `skip` | `caseId` | Drops the card |
 
 ### Shared shapes
 

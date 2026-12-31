@@ -4,12 +4,14 @@ import { frameId } from "@/features/connection/multi/model";
 import { createEffect, createRoot, createSignal, createStore, untrack } from "solid-js";
 import { state } from "./store";
 import { hiddenInternChat, internForChat } from "./interns";
-import { experimentScope, internsEnabled } from "./experiments";
+import { experimentScope, internsEnabled, leadEnabled } from "./experiments";
 
 export type Route =
   | { kind: "chat" }
   | { kind: "cloudTask"; workspaceId: string }
   | { kind: "interns"; internId: string }
+  /** The lead before it is started; afterwards it is its own chat. */
+  | { kind: "lead" }
   | { kind: "newProject" }
   | { kind: "settings"; section?: string; device?: string; focus?: string }
   | { kind: "plugins" }
@@ -134,15 +136,18 @@ export function setSidebarVisible(open: boolean) {
   else setView(draft => { draft["preferences"]!["sidebarOpen"] = open; });
 }
 
+/** A page of an experiment that is off. */
+const hiddenRoute = (route: Route) => (route.kind === "interns" && !internsEnabled()) || (route.kind === "lead" && !leadEnabled());
+
 createRoot(() => {
   createEffect(() => {
-    if (!experimentScope() || internsEnabled()) return false;
-    return hiddenInternChat(view.selectedChatId) || view.route.kind === "interns";
+    if (!experimentScope()) return false;
+    return hiddenInternChat(view.selectedChatId) || hiddenRoute(view.route);
   }, blocked => {
     if (blocked) setView(draft => {
       draft.selectedChatId = null;
       draft.rightPanel = null;
-      if (draft.route.kind === "interns") draft.route = { kind: "chat" };
+      if (draft.route.kind === "interns" || draft.route.kind === "lead") draft.route = { kind: "chat" };
     });
   });
   createEffect(() => view.route.kind === "chat" ? internForChat(view.selectedChatId)?.id : undefined, id => {
@@ -185,7 +190,7 @@ export function openChat(chatId: string | null) {
   setView(draft => { draft.selectedChatId = chatId; draft.route = next; });
 }
 export function navigate(route: Route) {
-  if (route.kind === "interns" && !internsEnabled()) return;
+  if (hiddenRoute(route)) return;
   if (route.kind === "chat") {
     const owner = internForChat(view.selectedChatId);
     if (owner) route = { kind: "interns", internId: owner.id };

@@ -27,7 +27,13 @@ struct UnconfirmedInternCommand: Identifiable, Equatable {
   private(set) var loaded = false
   /// Why the last attempt to read this computer's Interns failed, until one succeeds.
   private(set) var loadProblem: String?
+  /// The Interns people make, without the `lead`, which has its own place.
   private(set) var interns: [Intern] = []
+  /// The Intern that answers the owner's own chats, once it was started.
+  private(set) var lead: Intern?
+  /// Whether this computer can run a lead.
+  private(set) var leadOffered = false
+  var everyone: [Intern] { (lead.map { [$0] } ?? []) + interns }
   private(set) var members: Set<String> = []
   private(set) var chats: [String: InternChatInfo] = [:]
   private(set) var sessionRows: [String: (status: InternRunStatus, updatedAt: Date)] = [:]
@@ -46,7 +52,7 @@ struct UnconfirmedInternCommand: Identifiable, Equatable {
   private var previewFiles: [String: [InternFile]] = [:]
   private var previewEvents: [String: [InternEvent]] = [:]
 
-  func intern(_ id: String) -> Intern? { interns.first { $0.id == id } }
+  func intern(_ id: String) -> Intern? { everyone.first { $0.id == id } }
 
   /// Whether a chat belongs under an Intern rather than in its project.
   func keepsChat(_ id: String, parentChatId: String? = nil, threadId: String? = nil) -> Bool {
@@ -115,6 +121,13 @@ struct UnconfirmedInternCommand: Identifiable, Equatable {
         }
         guard let self, !Task.isCancelled, self.rpc === client else { return }
         self.available = true
+        self.tasks.append(
+          Task { [weak self] in
+            // Failing means the connection is ending; the next one asks again.
+            guard let info = try? await client.call("EngineInfo"), let self, self.rpc === client
+            else { return }
+            self.leadOffered = info["capabilities"].array.contains(.string(Lead.capability))
+          })
         self.watch(client) {
           try await client.stream(InternProtocol.Legacy.watch)
         } apply: { store, value in
@@ -149,6 +162,8 @@ struct UnconfirmedInternCommand: Identifiable, Equatable {
     loaded = false
     loadProblem = nil
     interns = []
+    lead = nil
+    leadOffered = false
     members = []
     chats = [:]
     sessionRows = [:]
@@ -195,8 +210,10 @@ struct UnconfirmedInternCommand: Identifiable, Equatable {
 
   private func apply(interns value: JSONValue) {
     loadProblem = nil
-    interns = Intern.snapshot(value)
-    members = InternMembership.members(interns)
+    let all = Intern.snapshot(value)
+    interns = all.filter { $0.lead == nil }
+    lead = all.first { $0.lead != nil }
+    members = InternMembership.members(all)
     loaded = true
   }
   private nonisolated static func chatInfo(_ rows: [JSONValue]) async -> [String: InternChatInfo] {
@@ -284,6 +301,100 @@ struct UnconfirmedInternCommand: Identifiable, Equatable {
     } catch { failure[internID] = error.localizedDescription }
   }
 
+  // MARK: Lead
+
+  /// Cards answered or skipped here. An id names one stop of one chat, so it never comes back for
+  /// another.
+  private var leadAnswered: Set<String> = []
+  /// What the owner wrote on each card, kept until it is sent.
+  var leadDrafts: [String: String] = [:]
+  /// The card on top; without one, the chat that waits longest.
+  var leadPicked: String?
+  private(set) var leadChanging = false
+  /// Cards can be answered faster than a computer confirms them, so they go one after the other.
+  @ObservationIgnored private var leadTurn: Task<Intern?, Never>?
+
+  var leadMode: LeadMode? { lead?.lead?.mode }
+  /// The chats that wait for the owner, longest waiting first.
+  var leadCases: [LeadCase] {
+    lead?.lead?.cases.filter { !leadAnswered.contains($0.id) } ?? []
+  }
+
+  func answer(_ card: LeadCase, _ text: String) {
+    settle(card, .send(caseID: card.id, text: text))
+  }
+  func skip(_ card: LeadCase) { settle(card, .skip(caseID: card.id)) }
+
+  /// The card goes at once, and comes back with its reply when the computer couldn't take it.
+  private func settle(_ card: LeadCase, _ command: LeadCommand) {
+    guard leadAnswered.insert(card.id).inserted else { return }
+    Task {
+      if await tell(command) != nil {
+        leadDrafts.removeValue(forKey: card.id)
+      } else {
+        leadAnswered.remove(card.id)
+      }
+    }
+  }
+
+  /// Starts the lead when the computer has none. Returns it once its mode is set.
+  @discardableResult func setLeadMode(_ mode: LeadMode) async -> Intern? {
+    guard !leadChanging else { return nil }
+    leadChanging = true
+    defer { leadChanging = false }
+    return await tell(.setMode(mode))
+  }
+
+  private func tell(_ command: LeadCommand) async -> Intern? {
+    let action = InternAction.lead(command)
+    if action.sharesWithAI {
+      guard await AIConsent.shared.request() else { return nil }
+    }
+    let before = leadTurn
+    let turn = Task { [weak self] in
+      _ = await before?.value
+      return await self?.deliver(action)
+    }
+    leadTurn = turn
+    return await turn.value
+  }
+
+  /// The lead after `action`, or nil when it wasn't applied; `failure` then says why.
+  private func deliver(_ action: InternAction) async -> Intern? {
+    failure.removeValue(forKey: Lead.internID)
+    if preview {
+      applyPreview(action)
+      return lead
+    }
+    do {
+      let command = InternCommand(internId: Lead.internID, expectedRevision: nil, action: action)
+      let result = try await InternCommands.send(command) { [weak self] method, payload in
+        guard let rpc = await self?.rpc else {
+          throw ClientError("The connection is unavailable.")
+        }
+        return try await rpc.call(method, payload)
+      }
+      if let result, (lead?.revision ?? -1) <= result.revision {
+        lead = result
+        members = InternMembership.members(everyone)
+      }
+      return result ?? lead
+    } catch {
+      failure[Lead.internID] = error.localizedDescription
+      return nil
+    }
+  }
+
+  private func applyPreview(_ action: InternAction) {
+    guard case .lead(let command) = action, var next = lead else { return }
+    switch command {
+    case .setMode(let mode): next.lead?.mode = mode
+    case .send(let id, _), .skip(let id): next.lead?.cases.removeAll { $0.id == id }
+    }
+    next.revision += 1
+    lead = next
+  }
+
   // MARK: Commands
 
   /// Runs `action` against the revision on screen. Returns whether it was applied.
@@ -317,7 +428,7 @@ struct UnconfirmedInternCommand: Identifiable, Equatable {
         id: draft.internID, revision: 0, config: config, status: .active,
         coordinatorChatId: "intern-\(draft.internID)-0")
       interns.insert(intern, at: 0)
-      members = InternMembership.members(interns)
+      members = InternMembership.members(everyone)
       return intern.id
     }
     // An earlier attempt whose answer was lost may already have landed.
@@ -349,7 +460,7 @@ struct UnconfirmedInternCommand: Identifiable, Equatable {
       }
       if let result, !interns.contains(where: { $0.id == result.id }) {
         interns.insert(result, at: 0)
-        members = InternMembership.members(interns)
+        members = InternMembership.members(everyone)
       }
       return draft.internID
     } catch {
@@ -386,7 +497,7 @@ struct UnconfirmedInternCommand: Identifiable, Equatable {
       } else if result == nil, case .delete = command.action {
         interns.removeAll { $0.id == id }
       }
-      members = InternMembership.members(interns)
+      members = InternMembership.members(everyone)
       return true
     } catch {
       switch error {
@@ -419,7 +530,7 @@ struct UnconfirmedInternCommand: Identifiable, Equatable {
       }
     }
     func loadPreview(
-      interns: [Intern], chats: [String: InternChatInfo],
+      interns: [Intern], lead: Intern? = nil, chats: [String: InternChatInfo],
       running: [String: InternRunStatus], files: [String: [InternFile]],
       events: [String: [InternEvent]]
     ) {
@@ -427,7 +538,9 @@ struct UnconfirmedInternCommand: Identifiable, Equatable {
       available = true
       loaded = true
       self.interns = interns
-      members = InternMembership.members(interns)
+      self.lead = lead
+      leadOffered = lead != nil
+      members = InternMembership.members(everyone)
       self.chats = chats
       sessionRows = running.mapValues { ($0, Date.distantFuture) }
       settleRunning()
@@ -477,12 +590,12 @@ struct UnconfirmedInternCommand: Identifiable, Equatable {
       intern.coordinatorChatId = "intern-\(intern.id)-\(intern.revision + 1)"
     case .delete:
       interns.remove(at: index)
-      members = InternMembership.members(interns)
+      members = InternMembership.members(everyone)
       return
     default: break
     }
     intern.revision += 1
     interns[index] = intern
-    members = InternMembership.members(interns)
+    members = InternMembership.members(everyone)
   }
 }

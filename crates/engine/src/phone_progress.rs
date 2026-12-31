@@ -6,9 +6,15 @@
 //! chat that starts, waits or ends is reported at once, and how far a run has
 //! come now and then. While a chat runs the report repeats, so the server can
 //! tell a computer that went to sleep from one that is working.
+//!
+//! A chat the lead has a card for needs the person, like one that asked a
+//! question, whatever its agent's last turn came to.
 
 use crate::cloud::identity::CloudIdentity;
-use crate::{SessionsEngine, WorkspaceHost};
+use crate::{
+    SessionsEngine, WorkspaceHost,
+    interns::{Interns, LeadOnPhones},
+};
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -41,6 +47,7 @@ struct Inner {
     computer: String,
     workspace: WorkspaceHost,
     sessions: SessionsEngine,
+    interns: Interns,
     wake: Arc<Notify>,
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
@@ -57,6 +64,7 @@ impl PhoneProgress {
         computer: String,
         workspace: WorkspaceHost,
         sessions: SessionsEngine,
+        interns: Interns,
     ) -> Self {
         Self {
             inner: Arc::new(Inner {
@@ -64,6 +72,7 @@ impl PhoneProgress {
                 computer,
                 workspace,
                 sessions,
+                interns,
                 wake: Arc::default(),
                 task: Mutex::new(None),
             }),
@@ -150,10 +159,17 @@ impl Inner {
     /// The chats a person sees in their chat list that have something to show.
     fn progress(&self, sessions: &[Session], now: DateTime<Utc>) -> Vec<Progress> {
         let runs = self.sessions.watch_runs();
+        let lead = self
+            .interns
+            .lead_on_phones(now.timestamp_millis())
+            .unwrap_or_else(|error| {
+                tracing::warn!(%error, "phones are not told of the lead's cards");
+                Default::default()
+            });
         let mut progress: Vec<Progress> = sessions
             .iter()
             .filter_map(|session| {
-                let (state, since) = ProgressState::of(session, now)?;
+                let (state, since) = shown_state(session, &lead, now)?;
                 let chat = self.workspace.chat(&session.chat_id).ok().flatten()?;
                 (chat.is_top_level() && !chat.archived).then(|| Progress {
                     id: chat.id,
@@ -199,6 +215,29 @@ impl Inner {
     }
 }
 
+/// The state a phone shows `session` in, and since when.
+fn shown_state(
+    session: &Session,
+    lead: &LeadOnPhones,
+    now: DateTime<Utc>,
+) -> Option<(ProgressState, DateTime<Utc>)> {
+    match ProgressState::of(session, now) {
+        // The lead reads along all day, which is nothing to show.
+        Some((ProgressState::Working, _))
+            if lead.coordinator.as_deref() == Some(&*session.chat_id) =>
+        {
+            None
+        }
+        Some((state, since)) if state.live() => Some((state, since)),
+        ended => {
+            let card = lead.cards.get(&session.chat_id);
+            card.and_then(|at| DateTime::from_timestamp_millis(*at))
+                .map(|at| (ProgressState::Waiting, at))
+                .or(ended)
+        }
+    }
+}
+
 /// What a report says before its words are sealed: sealing never gives the
 /// same text twice, so this is what tells whether something changed.
 #[derive(Clone, PartialEq)]
@@ -239,10 +278,11 @@ impl Server for CloudIdentity {
 }
 
 async fn run(inner: Weak<Inner>, auth: CloudIdentity, server: impl Server) {
-    let Some((mut statuses, mut runs, wake)) = inner.upgrade().map(|inner| {
+    let Some((mut statuses, mut runs, mut interns, wake)) = inner.upgrade().map(|inner| {
         (
             inner.sessions.watch_sessions(),
             inner.sessions.watch_runs(),
+            inner.interns.watch(),
             inner.wake.clone(),
         )
     }) else {
@@ -254,6 +294,7 @@ async fn run(inner: Weak<Inner>, auth: CloudIdentity, server: impl Server) {
     loop {
         let sessions = statuses.borrow_and_update().clone();
         runs.mark_unchanged();
+        interns.mark_unchanged();
         let Some(strong) = inner.upgrade() else {
             return;
         };
@@ -293,6 +334,7 @@ async fn run(inner: Weak<Inner>, auth: CloudIdentity, server: impl Server) {
                 tokio::select! {
                     changed = statuses.changed() => changed.ok()?,
                     changed = runs.changed() => changed.ok()?,
+                    changed = interns.changed() => changed.ok()?,
                     () = tokio::time::sleep_until(run_due), if further => return Some(()),
                 }
                 let sessions = statuses.borrow_and_update().clone();

@@ -1,5 +1,6 @@
 import type { SessionMessageEntry } from "@/core/protocol";
 import type { InternAvatar } from "@/core/intern-types";
+import { LEAD_ID } from "@/core/lead-types";
 export interface InternSender {
   internId: string;
   chatId: string;
@@ -137,15 +138,15 @@ export function attribution(entry: SessionMessageEntry, raw: string): Attributio
 export function typedText(entry: SessionMessageEntry): string | null {
   const raw = entry.parts.flatMap(part => (part.kind === "text" ? [part.text] : [])).join("\n");
   const from = attribution(entry, raw);
-  if (from?.sender || isIntroduction(entry)) return null;
+  if (from?.sender || isUnseen(entry)) return null;
   return sourceOf(entry)?.typed && from ? from.text : raw;
 }
 
-/** The prompt that has a new Intern introduce itself: the engine wrote it, so nobody should see it. */
-export const isIntroduction = (entry: SessionMessageEntry) => {
+/** A prompt the engine wrote that nobody should see: the one that has a new Intern introduce itself, and what the lead is told about, which shows as cards. */
+export const isUnseen = (entry: SessionMessageEntry) => {
   const source = sourceOf(entry);
-  return entry.role === "user" && (entry.id.startsWith("intern-introduction-") || entry.id.startsWith("zapper-introduction-"))
-    && isInternSource(source?._tag) && source?.typed !== true;
+  return entry.role === "user" && isInternSource(source?._tag) && source?.typed !== true
+    && (entry.id.startsWith("intern-introduction-") || entry.id.startsWith("zapper-introduction-") || readSender(source?.sender)?.internId === LEAD_ID);
 };
 
 export const REACTIONS = [["👍", "Like"], ["👎", "Dislike"], ["❤️", "Love"], ["😂", "Laugh"], ["🎉", "Celebrate"]] as const;

@@ -86,8 +86,9 @@ impl ChatSurface {
     /// on the computer in front: a remote conversation stays in front.
     pub(super) fn show_front(&mut self, front: Front, cx: &mut Context<Self>) {
         if let Front::Chat(id) = &front
-            && !self.local_state.read(cx).interns_enabled(cx)
-            && self.source().read(cx).is_intern_chat(id)
+            && (self.source().read(cx).hides_lead_chat(id, cx)
+                || !self.local_state.read(cx).interns_enabled(cx)
+                    && self.source().read(cx).is_intern_chat(id))
         {
             return;
         }
@@ -279,7 +280,9 @@ impl ChatSurface {
             state
                 .overview_chats(Utc::now())
                 .into_iter()
-                .find(|(_, chat)| interns || !state.is_intern_row(chat))
+                .find(|(_, chat)| {
+                    (interns || !state.is_intern_row(chat)) && !state.hides_lead_chat(&chat.id, cx)
+                })
                 .map(|(_, c)| c.id.clone())
         };
         if let Some(first) = first {

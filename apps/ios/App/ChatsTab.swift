@@ -41,6 +41,7 @@ extension WorkspaceModel {
 struct ChatsListView: View {
   @Bindable var workspace: WorkspaceModel
   @Binding var selection: SessionRow?
+  let openChat: (SessionRow) -> Void
   let connect: () -> Void
   /// Opens a new chat, with any text already typed into the ask field.
   let newChat: (String) -> Void
@@ -49,6 +50,8 @@ struct ChatsListView: View {
   let openComputers: () -> Void
   /// The ask field under the list; the wide layout starts chats from the detail column.
   var showsAsk = true
+  /// The Lead above the chats; the wide layout has it in the sidebar.
+  var showsLead = true
   /// Highlights the open chat, for layouts that show it beside the list.
   var highlightsSelection = false
   @Environment(\.tabletLists) private var tablet
@@ -103,6 +106,12 @@ struct ChatsListView: View {
       }
       if let problem = workspace.cloudCatalogProblem {
         ChatsNotice(text: problem, icon: "cloud.bolt")
+      }
+      if showsLead, view == .all, workspace.lead.lead != nil, workspace.lead.leadMode != .off {
+        LeadRow(store: workspace.lead) {
+          if let chat = workspace.leadChat { openChat(chat) }
+        }
+        .padding(.vertical, 6).chatsRow(minHeight: 0)
       }
       ForEach(Array(sections.enumerated()), id: \.element.id) { index, section in
         let folded = folds.contains(section.id)

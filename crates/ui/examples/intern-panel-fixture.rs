@@ -397,6 +397,7 @@ fn sample_intern(device: &str) -> Intern {
             ]
         },
         folder_ids: None,
+        lead: None,
         folders: vec![
             "handoffs".into(),
             "handoffs/design-references".into(),
@@ -768,6 +769,11 @@ fn main() -> anyhow::Result<()> {
                 let run: anyhow::Result<()> = async {
                     pause(cx, 1500).await;
                     for step in &steps {
+                        // Time to use the window by hand on a display of its own.
+                        if let Some(seconds) = step.strip_prefix("hold-") {
+                            pause(cx, seconds.parse::<u64>()? * 1000).await;
+                            continue;
+                        }
                         state.update(cx, |s, cx| {
                             (s.interns, s.chats, s.sessions) = seeded.clone();
                             s.selected_chat = Some(COORDINATOR.into());

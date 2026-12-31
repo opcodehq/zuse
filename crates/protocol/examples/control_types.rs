@@ -1,6 +1,6 @@
 //! Generate the public SDK contracts from Rust. Run with --check in CI.
 use ts_rs::TS;
-use zuse_protocol::{attention::*, control::*, interns::*};
+use zuse_protocol::{attention::*, control::*, interns::*, lead::*};
 fn main() {
     let sdk = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/sdk");
     for manifest in ["package.json", "package-lock.json"] {
@@ -45,6 +45,11 @@ fn main() {
         InternIssueChange,
         InternIssueActivity,
         InternIssue,
+        LeadMode,
+        LeadImage,
+        LeadCase,
+        Lead,
+        LeadCommand,
         Intern,
         InternFile,
         InternFileVersion,

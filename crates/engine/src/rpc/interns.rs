@@ -1,5 +1,6 @@
 use super::*;
 use zuse_protocol::interns::InternAction;
+use zuse_protocol::lead::LeadCommand;
 
 /// A new Intern's first turn, for its computer to admit.
 type Introduction = (String, zuse_doc::SessionCommandEntry);
@@ -467,7 +468,10 @@ impl EngineRpc {
         let introduce = actor.is_none() && worker.is_none() && params["introduce"] == true;
         let mut command =
             zuse_protocol::interns::parse_command(params).map_err(RpcError::BadParams)?;
-        let introduce = introduce && matches!(command.action, InternAction::Create { .. });
+        // The lead always opens its own chat; the repair below runs once, for
+        // the command that made it.
+        let introduce = (introduce && matches!(command.action, InternAction::Create { .. }))
+            || (actor.is_none() && worker.is_none() && sets_lead_mode(&command.action));
         let interns = self
             .interns
             .as_ref()
@@ -530,6 +534,16 @@ impl EngineRpc {
                 reasoning,
                 ..
             } => self.choose_thread_model(interns, &command.intern_id, worker, model, reasoning)?,
+            InternAction::Lead {
+                lead: LeadCommand::SetMode { model, .. },
+            } if interns.get(&command.intern_id).is_err() => {
+                if model.is_none() {
+                    *model = Some(self.lead_model()?);
+                }
+                if let Some(model) = model {
+                    claude_model(model, None)?;
+                }
+            }
             _ => {}
         }
         if let InternAction::Create { config } | InternAction::Configure { config } =
@@ -612,6 +626,19 @@ impl EngineRpc {
         {
             // Looked at again before the message leaves.
             tracing::warn!(chat = %chat_id, %error, "thread's Stops not read yet");
+        }
+        // Whether the owner answered the lead's card is read from its chat.
+        if let (InternAction::Lead { .. }, Some(intern), true) =
+            (&command.action, &old, from_coordinator)
+        {
+            interns
+                .read_person(
+                    &self.doc_host,
+                    &self.workspace,
+                    intern,
+                    &intern.coordinator_chat_id,
+                )
+                .map_err(failed)?;
         }
         let result = interns
             .command_received(
@@ -725,6 +752,54 @@ impl EngineRpc {
                 .map_err(|error| RpcError::Failed(error.to_string()))?;
         }
         Ok(())
+    }
+
+    /// What a new lead runs on, on its own default model: the agent the owner
+    /// used last, a signed in one before one that isn't known to be. One they
+    /// never used comes after all of those.
+    fn lead_model(&self) -> Result<zuse_protocol::interns::InternModel, RpcError> {
+        let agents = tokio::runtime::Handle::current().block_on(self.descriptors_with_logins());
+        let signed_in = |harness: HarnessId| {
+            agents
+                .iter()
+                .find(|agent| {
+                    agent.id == harness
+                        && harness != HarnessId::Mock
+                        && agent.installed
+                        && agent.enabled != Some(false)
+                })
+                .map(|agent| agent.signed_in)
+        };
+        let mut chats = self
+            .workspace
+            .read_chats()
+            .map_err(|e| RpcError::Failed(e.to_string()))?;
+        chats.sort_by_key(|chat| std::cmp::Reverse(chat.last_message_at));
+        let used: Vec<HarnessId> = chats
+            .iter()
+            .filter(|chat| chat.is_top_level())
+            .filter_map(|chat| chat.config.as_ref())
+            .map(|config| config.harness)
+            .collect();
+        let harness =
+            used.iter()
+                .copied()
+                .find(|harness| signed_in(*harness) == Some(Some(true)))
+                .or_else(|| {
+                    used.into_iter()
+                        .find(|harness| signed_in(*harness).is_some())
+                })
+                .or_else(|| {
+                    agents.iter().map(|agent| agent.id).find(|harness| {
+                        signed_in(*harness).is_some_and(|known| known != Some(false))
+                    })
+                })
+                .ok_or_else(|| RpcError::Failed("Sign in to an agent first".into()))?;
+        Ok(zuse_protocol::interns::InternModel {
+            harness: zuse_protocol::thread_launch::harness_id(harness),
+            model: None,
+            model_options: None,
+        })
     }
 
     /// Decide what a delegated thread runs on before anything is stored: the
@@ -932,7 +1007,12 @@ impl EngineRpc {
                 })
             })
             .collect();
-        let text = interns.introduction(intern, owner.as_deref(), &projects)?;
+        let replies = intern
+            .lead
+            .is_some()
+            .then(|| interns.owner_replies(&self.doc_host, &self.workspace))
+            .transpose()?;
+        let text = interns.introduction(intern, owner.as_deref(), &projects, replies)?;
         let id = zuse_protocol::presentation::intern_message::introduction_id(chat);
         interns.record_turn_summary(&id, "Introduction")?;
         let notice = zuse_protocol::presentation::intern_message::activity(intern, &text);
@@ -1041,6 +1121,15 @@ fn accepted_intern(
 
 fn sealed_id(sealed: &serde_json::Value) -> String {
     sealed["internId"].as_str().unwrap_or_default().to_owned()
+}
+
+fn sets_lead_mode(action: &InternAction) -> bool {
+    matches!(
+        action,
+        InternAction::Lead {
+            lead: LeadCommand::SetMode { .. }
+        }
+    )
 }
 
 fn claude_model(

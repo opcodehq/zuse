@@ -37,7 +37,8 @@ fun registerInternPanes() {
     ChatPaneProviders.tiles += { scope ->
         val store = scope.workspace.interns
         val intern = store.coordinating(scope.chatId)
-        if (intern == null) emptyList()
+        // The lead's chat is only its cards and what is said there.
+        if (intern == null || intern.lead != null) emptyList()
         else {
             store.refreshDocuments(intern)
             buildList {

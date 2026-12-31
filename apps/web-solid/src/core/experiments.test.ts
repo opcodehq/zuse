@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { flush } from "solid-js";
-import { setInternsEnabled, internsEnabled } from "./experiments";
+import { setInternsEnabled, internsEnabled, leadEnabled, setLeadEnabled } from "./experiments";
 import { setState } from "./store";
 import { navigate, openChat, view } from "./view";
 import { hiddenInternChat } from "./interns";
@@ -29,7 +29,9 @@ test("Interns require an explicit opt-in for each account and do not expose disa
     setState(draft => {
       draft.interns = [{
         id: "one", coordinatorChatId: "captain", previousCoordinatorChats: ["former"], workers: [{ chatId: "worker" }],
-      } as Intern];
+      } as Intern, {
+        id: "lead", coordinatorChatId: "zapper-lead-0", previousCoordinatorChats: [], workers: [], lead: { mode: "ask", cases: [] },
+      } as unknown as Intern];
     });
     account("test-first");
     assert.equal(internsEnabled(), false);
@@ -49,13 +51,32 @@ test("Interns require an explicit opt-in for each account and do not expose disa
     flush();
     assert.deepEqual({ ...view.route }, { kind: "interns", internId: "one" });
     assert.equal(values.get("zuse.web.experimental.zappers:user:test-first"), "true");
+    // Interns don't bring the lead along: it has its own switch.
+    assert.equal(leadEnabled(), false);
+    assert.equal(hiddenInternChat("zapper-lead-0"), true);
+    assert.equal(hiddenInternChat("worker"), false);
+    setLeadEnabled(true);
+    openChat("zapper-lead-0");
+    flush();
+    assert.equal(view.selectedChatId, "zapper-lead-0");
+    openChat(null);
+    setLeadEnabled(false);
+    openChat("zapper-lead-0");
+    navigate({ kind: "lead" });
+    flush();
+    assert.equal(view.selectedChatId, null);
+    assert.equal(view.route.kind, "chat");
+    assert.equal(internsEnabled(), true);
+    setInternsEnabled(false);
+    setLeadEnabled(true);
+    assert.equal(internsEnabled(), true);
     account("test-second");
-    assert.equal(internsEnabled(), false);
+    assert.equal(internsEnabled() || leadEnabled(), false);
     account("test-first");
     assert.equal(internsEnabled(), true);
     setInternsEnabled(false);
     flush();
-    assert.equal(internsEnabled(), false);
+    assert.equal(internsEnabled() || leadEnabled(), false);
     assert.equal(hiddenInternChat("captain"), true);
     assert.equal(values.has("zuse.web.experimental.zappers:user:test-first"), false);
   } finally {

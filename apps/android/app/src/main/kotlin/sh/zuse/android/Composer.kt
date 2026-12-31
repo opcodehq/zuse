@@ -85,6 +85,7 @@ fun Composer(workspace: WorkspaceViewModel) {
             dictation.active -> "Listening…"
             workspace.source != null && !workspace.connected && !workspace.cloudTakesMessages -> "Reconnecting to your computer…"
             running -> "Send a follow-up…"
+            workspace.interns.lead?.coordinatorChatId.let { it != null && it == workspace.selectedSession?.id } -> "Ask Lead"
             else -> "Ask Zuse"
         }
     val sendEnabled =

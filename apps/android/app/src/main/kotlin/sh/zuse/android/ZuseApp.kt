@@ -107,7 +107,10 @@ fun ZuseApp(workspace: WorkspaceViewModel, openUri: (Uri) -> Unit) {
         LocalPullRequestOpener provides { workspace.pullRequests.linked = it },
         LocalChatOpener provides { id ->
             val session = workspace.sessions.firstOrNull { it.id == id }
-            if (session == null) workspace.error = "That chat isn’t on this computer."
+            // An Intern's conversation is listed with the Interns, not among the chats.
+            val intern = workspace.interns.coordinating(id)
+            if (intern != null) workspace.interns.openConversation(intern)
+            else if (session == null) workspace.error = "That chat isn’t on this computer."
             else {
                 workspace.openListedElsewhere(session)
                 scope.launch { navigator.navigateTo(ListDetailPaneScaffoldRole.Detail, id) }
@@ -170,7 +173,7 @@ fun ZuseApp(workspace: WorkspaceViewModel, openUri: (Uri) -> Unit) {
                     // An Intern's overview sits beside its conversation when there is room for both.
                     val inspected =
                         if (layout == ShellLayout.Regular && shell.section == ShellSection.Intern && !workspace.newChatOpen)
-                            workspace.pagerChat?.id?.let(workspace.interns::owner)
+                            workspace.pagerChat?.id?.let(workspace.interns::owner)?.takeIf { it.lead == null }
                         else null
                     BoxWithConstraints(Modifier.fillMaxSize()) {
                     val roomy = maxWidth >= 760.dp
@@ -364,6 +367,7 @@ internal fun ChatsPane(
     onOpen: (ChatRow) -> Unit,
     search: String = "",
     showHeader: Boolean = true,
+    showLead: Boolean = true,
 ) {
     var project by rememberSaveable { mutableStateOf<String?>(null) }
     // A project picked in one workspace would hide every chat of the next.
@@ -477,6 +481,14 @@ internal fun ChatsPane(
                     Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(top = 2.dp, bottom = 12.dp),
                 ) {
+                    if (
+                        showLead &&
+                            showHeader &&
+                            archive == ArchiveFilter.Active &&
+                            project == null &&
+                            (filter == null || filter == workspace.currentPlace)
+                    )
+                        item(key = "lead") { LeadRow(workspace) { workspace.interns.openConversation(it) } }
                     groups.forEach { group ->
                         val page =
                             group.page(
@@ -1053,8 +1065,17 @@ private fun ConversationPane(
     }
     // A thread opened on its Intern's stack goes back to the Intern.
     BackHandler(workspace.interns.returnsTo != null) { workspace.interns.back() }
+    val lead = workspace.interns.lead?.takeIf { it.coordinatorChatId == chat?.id }
+    val leading: @Composable () -> Unit = {
+        val under = workspace.interns.returnsTo
+        if (under != null)
+            RoundIconButton(ZuseIcons.ArrowLeft, "Back to ${under.title}", { workspace.interns.back() })
+        else if (showBack)
+            RoundIconButton(ZuseIcons.ArrowLeft, "Back to chats", onBack)
+    }
     Column(Modifier.fillMaxHeight().widthIn(max = 760.dp).fillMaxWidth()) {
-        ChatHeader(
+        if (lead != null) LeadHeader(workspace, lead, leading)
+        else ChatHeader(
             title = session?.title?.ifBlank { null } ?: if (session != null) "Chat" else "Zuse",
             subtitle =
                 if (session != null)
@@ -1079,13 +1100,7 @@ private fun ConversationPane(
                         }
                     }
                 } else null,
-            leading = {
-                val under = workspace.interns.returnsTo
-                if (under != null)
-                    RoundIconButton(ZuseIcons.ArrowLeft, "Back to ${under.title}", { workspace.interns.back() })
-                else if (showBack)
-                    RoundIconButton(ZuseIcons.ArrowLeft, "Back to chats", onBack)
-            },
+            leading = leading,
         ) {
             if (overview != null)
                 RoundIconButton(
@@ -1201,15 +1216,45 @@ private fun ConversationPane(
 /** About five screens of prose: quick to lay out, and more than a screen ahead. */
 private const val TRANSCRIPT_PAGE = 4_000
 
+/** The session in front: its live transcript, what it is waiting on, and the composer. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun LiveConversation(workspace: WorkspaceViewModel, session: Session) {
+    val takesFiles = workspace.inputsReady && !workspace.uploading && workspace.openCloudChat?.viewOnlyNote == null
+    val lead = workspace.interns.lead?.takeIf { it.coordinatorChatId == session.id }
+    // Writing on a card, the keyboard takes the message box's place.
+    var replying by remember(session.id) { mutableStateOf(false) }
+    val typing = lead != null && replying && WindowInsets.isImeVisible
+    Column(Modifier.fillMaxSize().composerDrop(takesFiles, workspace::attach)) {
+        if (lead == null) LiveTranscript(workspace, session, Modifier.weight(1f))
+        else
+            LeadConversation(workspace, lead, typing, { replying = it }, Modifier.weight(1f)) {
+                LiveTranscript(workspace, session, it)
+            }
+        if (typing) return@Column
+        // A chat a teammate shared for viewing has nothing to answer or write with.
+        val viewOnly = workspace.openCloudChat?.viewOnlyNote
+        if (viewOnly == null) InteractionBar(workspace)
+        QueuedMessages(workspace)
+        if (viewOnly == null) Composer(workspace)
+        else
+            Text(
+                viewOnly,
+                Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 16.dp),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            )
+    }
+}
+
 /**
- * The session in front: its live transcript, what it is waiting on, and the composer.
- *
  * The list is laid out from the bottom, so a chat opens on its latest message however tall the
  * replies are, and rows added above (earlier messages) leave what the reader sees in place. Only the
  * newest page is projected; another is added each time the reader nears the top.
  */
 @Composable
-private fun LiveConversation(workspace: WorkspaceViewModel, session: Session) {
+private fun LiveTranscript(workspace: WorkspaceViewModel, session: Session, modifier: Modifier) {
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val following = rememberChatFollowing(list, workspace.sends)
@@ -1263,9 +1308,7 @@ private fun LiveConversation(workspace: WorkspaceViewModel, session: Session) {
         }
     }
     val surface = MaterialTheme.colorScheme.surface
-    val takesFiles = workspace.inputsReady && !workspace.uploading && workspace.openCloudChat?.viewOnlyNote == null
-    Column(Modifier.fillMaxSize().composerDrop(takesFiles, workspace::attach)) {
-            Box(Modifier.weight(1f)) {
+            Box(modifier) {
                 LazyColumn(
                     state = list,
                     modifier =
@@ -1480,6 +1523,7 @@ private fun LiveConversation(workspace: WorkspaceViewModel, session: Session) {
                 val coordinator = workspace.interns.coordinating(session.id)
                 if (
                     coordinator != null &&
+                        coordinator.lead == null &&
                         workspace.synced &&
                         workspace.messages.isEmpty() &&
                         workspace.pending.isEmpty() &&
@@ -1527,20 +1571,6 @@ private fun LiveConversation(workspace: WorkspaceViewModel, session: Session) {
                     }
                 }
             }
-            // A chat a teammate shared for viewing has nothing to answer or write with.
-            val viewOnly = workspace.openCloudChat?.viewOnlyNote
-            if (viewOnly == null) InteractionBar(workspace)
-            QueuedMessages(workspace)
-            if (viewOnly == null) Composer(workspace)
-            else
-                Text(
-                    viewOnly,
-                    Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 16.dp),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                )
-    }
 }
 
 /** How a settled turn ends: the files it changed, then quiet actions and how long it took. */

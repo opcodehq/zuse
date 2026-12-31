@@ -237,6 +237,13 @@ export const SETTING_SEARCH_ENTRIES: readonly SettingSearchEntry[] = [
     description: "Coordinate work across multiple threads with experimental Interns.",
     keywords: ["beta", "labs", "flags", "experimental", "multi-thread", "coordinator"],
   },
+  {
+    section: "experimental",
+    group: "Agents",
+    title: "Lead",
+    description: "One chat that answers your other chats when they stop.",
+    keywords: ["beta", "labs", "flags", "experimental", "auto", "reply", "interns"],
+  },
   // ---- Archived ----
   {
     section: "archived",

@@ -72,6 +72,7 @@ pub mod capabilities {
         crate::visual_session::CAPABILITY,
         SECRET_REFERENCES_V1,
         crate::rewind::CAPABILITY,
+        crate::lead::CAPABILITY,
     ];
 
     pub fn current() -> Vec<String> {

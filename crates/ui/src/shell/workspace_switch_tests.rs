@@ -243,7 +243,7 @@ impl<'a> App<'a> {
                 state.cloud_organization_id().map(str::to_owned),
                 state.chats.iter().map(|chat| chat.id.clone()).collect(),
                 shell
-                    .listed_interns(state)
+                    .listed_interns(state, cx)
                     .map(|intern| intern.id.clone())
                     .collect(),
             )

@@ -2262,6 +2262,8 @@ pub struct ComposerInput {
     /// Typed text in the muted foreground, for secondary fields such as a
     /// description under a title.
     muted_text: bool,
+    /// Drawn on the theme's solid fill, as in the bubble of a reply.
+    on_solid: bool,
     sensitive_text: bool,
     single_line: bool,
     enter_inserts_newline: bool,
@@ -2396,6 +2398,7 @@ impl ComposerInput {
             text_size: INPUT_TEXT_SIZE,
             configured_line_height: INPUT_LINE_HEIGHT,
             muted_text: false,
+            on_solid: false,
             sensitive_text: false,
             single_line: false,
             enter_inserts_newline: false,
@@ -2470,6 +2473,12 @@ impl ComposerInput {
     /// quieter still), for a secondary line such as a description.
     pub(crate) fn with_muted_text(mut self) -> Self {
         self.muted_text = true;
+        self
+    }
+
+    /// Ink and caret for a field on [`Theme::solid`].
+    pub(crate) fn on_solid(mut self) -> Self {
+        self.on_solid = true;
         self
     }
 
@@ -5648,7 +5657,11 @@ impl gpui::Element for ComposerTextElement {
         let scroll = px(input.scroll_top);
         let origin = point(bounds.left() - px(input.scroll_left), bounds.top() - scroll);
         let selection_color = Theme::of(cx).selection;
-        let caret_color = Theme::of(cx).caret;
+        let caret_color = if input.on_solid {
+            Theme::of(cx).on_solid
+        } else {
+            Theme::of(cx).caret
+        };
 
         let mut mention_chips = Vec::new();
         let appearance = Theme::of(cx).appearance;
@@ -6070,7 +6083,10 @@ impl Render for ComposerInput {
         let theme = if search { &popup_theme } else { theme };
         // Placeholders read in the muted foreground; search fields a step
         // quieter so the typed query stands apart.
-        let text_color = if !self.content.is_empty() {
+        let text_color = if self.on_solid {
+            let empty = self.content.is_empty();
+            theme.on_solid.opacity(if empty { 0.62 } else { 1.0 })
+        } else if !self.content.is_empty() {
             if self.muted_text {
                 theme.text_muted
             } else {
@@ -6196,6 +6212,8 @@ impl Render for ComposerInput {
 /// Events the shell listens for.
 #[derive(Debug, Clone)]
 pub enum ComposerEvent {
+    /// The lead's card asked for the chat it is about.
+    OpenChat(String),
     DraftCleared {
         key: String,
         text: String,
@@ -7008,6 +7026,8 @@ pub struct Composer {
     parked_launch_run: bool,
     pub(crate) state: Entity<AppState>,
     pub(crate) input: Entity<ComposerInput>,
+    /// The chats the lead asks about, in its own conversation.
+    lead_deck: Entity<crate::lead::LeadDeck>,
     /// Composer actions row plus the new-session floating target tab
     /// ([`Pickers::render_new_thread_target_selectors`]).
     pickers: Entity<Pickers>,
@@ -7771,6 +7791,32 @@ impl Composer {
         &self.pickers
     }
 
+    /// Whether the lead's card took its reply from a Tab pressed outside it.
+    pub(crate) fn take_lead_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.lead_deck
+            .update(cx, |deck, cx| deck.take_from_outside(window, cx))
+    }
+
+    /// The stopped chats waiting in the lead's conversation, on the box's width.
+    fn render_lead_deck(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        if !self.lead_deck.read(cx).has_cards(cx) {
+            // The last card took the caret with it.
+            if self.lead_deck.focus_handle(cx).is_focused(window) {
+                window.focus(&self.input.focus_handle(cx), cx);
+            }
+            return None;
+        }
+        let width = (self.last_available_width.unwrap_or(COMPOSER_MAX_WIDTH))
+            .min(COMPOSER_MAX_WIDTH)
+            - 2.0 * COMPOSER_OUTER_PAD;
+        self.lead_deck.update(cx, |deck, _| deck.set_width(width));
+        Some(self.lead_deck.clone().into_any_element())
+    }
+
     /// Feed the shell's current outer width into responsive composer controls.
     /// During a route transition this is the interpolated width, including
     /// when returning from a wider conversation to the new-chat composer.
@@ -7853,6 +7899,7 @@ impl Composer {
     /// A chat that already has messages.
     const CHAT_FOLLOWUP_HINT: &'static str = "Ask anything, @ files, / commands or sessions";
     const INTERN_HINT: &'static str = "Message your Intern…";
+    const LEAD_HINT: &'static str = "Ask Lead…";
 
     pub fn new(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
         let mut websites = zuse_engine::website::watch_requests();
@@ -7867,6 +7914,13 @@ impl Composer {
             this.flush_drafts(true, cx);
             this.input.update(cx, |input, _| input.cancel_dictation());
             this.release_queue_previews(cx);
+        })
+        .detach();
+        let lead_deck = cx.new(|cx| crate::lead::LeadDeck::new(state.clone(), cx));
+        cx.subscribe(&lead_deck, |_, _, event, cx| match event {
+            crate::lead::LeadDeckEvent::OpenChat(chat) => {
+                cx.emit(ComposerEvent::OpenChat(chat.clone()))
+            }
         })
         .detach();
         let input = cx.new(|cx| {
@@ -8111,6 +8165,7 @@ impl Composer {
             wizard: None,
             kept_questions: Default::default(),
             intern_prompt: Default::default(),
+            lead_deck,
             private_input: None,
             website: None,
             website_scope: None,
@@ -14981,6 +15036,10 @@ impl crate::popover::ScrollRailHost for Composer {
 /// the focused terminal panel is hidden — route here).
 impl Focusable for Composer {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
+        // What the lead wants answered comes before a message to the lead.
+        if self.lead_deck.read(cx).has_cards(cx) {
+            return self.lead_deck.focus_handle(cx);
+        }
         self.input.focus_handle(cx)
     }
 }
@@ -15089,6 +15148,7 @@ impl Render for Composer {
             Self::CHAT_HINT
                 | Self::CHAT_FOLLOWUP_HINT
                 | Self::INTERN_HINT
+                | Self::LEAD_HINT
                 | "Do anything…"
                 | ANSWER_HINT
                 | OTHER_HINT
@@ -15111,12 +15171,17 @@ impl Render for Composer {
                     OTHER_HINT
                 }
             } else if intern_coordinator {
-                Self::INTERN_HINT
+                if crate::lead::open_in(self.state.read(cx)).is_some() {
+                    Self::LEAD_HINT
+                } else {
+                    Self::INTERN_HINT
+                }
             } else if matches!(
                 hint,
                 Self::CHAT_HINT
                     | Self::CHAT_FOLLOWUP_HINT
                     | Self::INTERN_HINT
+                    | Self::LEAD_HINT
                     | ANSWER_HINT
                     | OTHER_HINT
             ) {
@@ -15239,7 +15304,8 @@ impl Render for Composer {
         }
         let container = container
             .children(self.render_answer_morph(window, cx))
-            .children(self.render_intern_prompt(window, cx));
+            .children(self.render_intern_prompt(window, cx))
+            .children(self.render_lead_deck(window, cx));
         // A cloud chat's computer command waits for approval in the
         // composer's place, as a local permission prompt does.
         if let Some(approval) = self.render_computer_approval(window, cx) {

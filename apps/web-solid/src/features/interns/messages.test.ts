@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import type { SessionMessageEntry } from "@/core/protocol";
-import { attribution, typedText, isEnvelopeTitle, isIntroduction, messageLine, reactionReply, internMessage } from "./messages";
+import { attribution, typedText, isEnvelopeTitle, isUnseen, messageLine, reactionReply, internMessage } from "./messages";
 
 const sender = { internId: "z", chatId: "c", name: "Release" };
 const entry = (over: Partial<SessionMessageEntry> & { source?: unknown; text?: string }): SessionMessageEntry => {
@@ -30,10 +30,10 @@ test("shows the source's words, never the assembled prompt", () => {
 
 test("hides only the engine's own introduction prompt", () => {
   const source = { _tag: "intern", text: "x", sender };
-  assert.equal(isIntroduction(entry({ id: "intern-introduction-z", source })), true);
-  assert.equal(isIntroduction(entry({ id: "intern-introduction-z", source: { ...source, typed: true } })), false);
-  assert.equal(isIntroduction(entry({ id: "intern-introduction-z" })), false);
-  assert.equal(isIntroduction(entry({ source })), false);
+  assert.equal(isUnseen(entry({ id: "intern-introduction-z", source })), true);
+  assert.equal(isUnseen(entry({ id: "intern-introduction-z", source: { ...source, typed: true } })), false);
+  assert.equal(isUnseen(entry({ id: "intern-introduction-z" })), false);
+  assert.equal(isUnseen(entry({ source })), false);
 });
 
 test("a lone emoji answers the person's message", () => {

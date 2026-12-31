@@ -225,7 +225,8 @@ function Live() {
     return () => cleanups.forEach(cleanup => cleanup());
   });
   // Opening a chat or the new-chat canvas puts the caret in the composer.
-  createEffect(() => view.selectedChatId, () => queueMicrotask(() => editor?.focus()));
+  // A lead with chats waiting starts in the reply on its card instead.
+  createEffect(() => view.selectedChatId, () => queueMicrotask(() => { if (!intern()?.lead?.cases.length) editor?.focus(); }));
 
   const hasFiles = (event: DragEvent) => Array.from(event.dataTransfer?.types ?? []).includes("Files");
   let dragDepth = 0;
@@ -317,7 +318,7 @@ function Live() {
           >
             <Editor
               draftKey={key()}
-              placeholder={editing() ? "Edit queued message" : composerList()?.kind === "history" ? "Search sent messages…" : intern() ? "Message your Intern…" : started() ? "Ask anything, @ files, / commands or sessions" : "Describe what you want to build, @ files, / commands or sessions"}
+              placeholder={editing() ? "Edit queued message" : composerList()?.kind === "history" ? "Search sent messages…" : intern() ? (intern()!.lead ? "Ask Lead…" : "Message your Intern…") : started() ? "Ask anything, @ files, / commands or sessions" : "Describe what you want to build, @ files, / commands or sessions"}
               suppressSuggestion={editing() || !!composerList()}
               onSubmit={(steer) => send(steer)}
               onModifiedSubmit={modifiedSubmit}

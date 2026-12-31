@@ -109,7 +109,11 @@
         ]
         cloudChats = Self.previewHomeCloudChats()
       }
-      if ProcessInfo.processInfo.arguments.contains("--intern-preview") { loadInternPreview() }
+      if ProcessInfo.processInfo.arguments.contains("--intern-preview")
+        || ProcessInfo.processInfo.arguments.contains("--lead-preview")
+      {
+        loadInternPreview()
+      }
       if ProcessInfo.processInfo.arguments.contains("--home-preview") {
         // Minutes since each sample chat's last message, for the list's order and ages.
         let ago = [
@@ -230,14 +234,30 @@
                 ? PreviewConversation.badgeEntries()
                 : arguments.contains("--pictures-preview")
                   ? PreviewConversation.pictureEntries()
-                  : selected?.threadId == nil
-                    ? PreviewConversation.entries(running: running)
-                    : session.id == "preview-session"
-                      ? PreviewConversation.cloudEntries(finished: true) : [])
+                  : session.id == Self.previewLeadChat
+                    ? PreviewConversation.leadEntries()
+                    : selected?.threadId == nil
+                      ? PreviewConversation.entries(running: running)
+                      : session.id == "preview-session"
+                        ? PreviewConversation.cloudEntries(finished: true) : [])
           ]))
         transcript = Transcript()
+        // `--approval-preview`: the agent waits to be allowed a command.
+        let approval: [JSONValue] =
+          arguments.contains("--approval-preview")
+          ? [
+            .object([
+              "_tag": .string("Permission"), "id": .string("approval"),
+              "request": .object([
+                "id": .string("approval"),
+                "kind": .object([
+                  "_tag": .string("Bash"), "command": .string("bun run deploy --preview"),
+                ]),
+              ]),
+            ])
+          ] : []
         transcript.replaceCanonical(
-          fold.messages(sessionID: session.id), interactions: fold.interactions)
+          fold.messages(sessionID: session.id), interactions: fold.interactions + approval)
         if running {
           transcript.applyCanonicalRuntime(
             .object([
@@ -469,6 +489,41 @@
     }
 
     /// Sample Interns for `--intern-preview`: one busy release coordinator and one paused one.
+    private static let previewLeadChat = "zapper-lead-0"
+    /// `--lead-preview`: the Lead with three chats waiting, one with pictures to choose from.
+    private static func previewLead(_ config: InternConfig, now: Int64) -> Intern {
+      func card(
+        _ chat: Int, _ title: String, _ ask: String, _ reply: String, ago: Int64,
+        images: [LeadImage] = []
+      ) -> LeadCase {
+        LeadCase(
+          id: "card-\(chat)", chatId: "preview-\(chat)", title: title, ask: ask, images: images,
+          reply: reply, stoppedAt: now - ago * 60_000)
+      }
+      return Intern(
+        id: Lead.internID, revision: 1, config: config, status: .active,
+        coordinatorChatId: previewLeadChat,
+        lead: Lead(
+          mode: .ask,
+          cases: [
+            card(
+              3, "Fix reconnect after sleep",
+              "The reconnect fix is done and its tests pass. It wants to push.",
+              "Yes, push it. Don't merge yet", ago: 42),
+            card(
+              5, "Refresh the pricing page",
+              "It made three versions of the pricing page. Which one should it finish?",
+              "Go with Quiet", ago: 9,
+              images: ["Quiet", "Bold", "Split"].map {
+                LeadImage(
+                  name: $0, path: "/preview/pricing-\($0.lowercased())", reply: "Go with \($0)")
+              }),
+            card(
+              2, "Add workspace search",
+              "Search is 7 times faster, but the search box still uses the old index.",
+              "Yes, switch it over", ago: 3),
+          ]))
+    }
     func loadInternPreview() {
       let now = Int64(Date().timeIntervalSince1970 * 1000)
       let minute: Int64 = 60_000
@@ -601,7 +656,7 @@
         "intern-worker-onboarding": "Tighten onboarding copy",
         "intern-worker-guide": "Document the Interns page",
         "intern-release-2": "Release lead", "intern-release-0": "Release lead · planning",
-        "intern-docs-0": "Docs gardener",
+        "intern-docs-0": "Docs gardener", Self.previewLeadChat: "Lead",
       ]
       var chats: [String: InternChatInfo] = [:]
       for (id, title) in titles {
@@ -616,7 +671,8 @@
       // Ordinary chats get ages too, so the Chats list reads like a live one.
       for (index, minutes) in [4.0, 50, 180, 1_500, 4_400, 13_000].enumerated() {
         chats["preview-\(index)"] = InternChatInfo(
-          spaceId: index == 5 ? "preview-website" : "preview-project", archived: false,
+          spaceId: index == 5 ? "preview-website" : "preview-project", harness: "claude-code",
+          archived: false,
           lastMessageAt: Date().addingTimeInterval(-minutes * 60))
       }
       let notes = """
@@ -682,7 +738,10 @@
       // Opening a chat reloads the preview; keep changes made on the Intern screens.
       if !interns.preview {
         interns.loadPreview(
-          interns: [release, docs], chats: chats,
+          interns: [release, docs],
+          lead: ProcessInfo.processInfo.arguments.contains("--lead-preview")
+            ? Self.previewLead(config("Lead", "", "hex", "violet"), now: now) : nil,
+          chats: chats,
           running: ["intern-worker-sync": .working, "intern-worker-notes": .awaitingInput],
           files: ["release": files], events: ["release": events])
       }

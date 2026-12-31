@@ -6,18 +6,30 @@ import ZuseCore
   import UIKit
 #endif
 
+extension EnvironmentValues {
+  /// How tall a conversation is with what is over its end, above the keyboard.
+  @Entry var chatRoom: CGFloat = .infinity
+}
+
 /// A conversation with the composer over its end.
 struct ChatColumn<Composer: View, Conversation: View>: View {
   @ViewBuilder let composer: () -> Composer
   @ViewBuilder let conversation: (_ composerHeight: CGFloat) -> Conversation
   @State private var composerHeight: CGFloat = 56
+  @State private var room: CGFloat = .infinity
   var body: some View {
     VStack(spacing: 0) { conversation(composerHeight) }
       // An empty conversation is as narrow as its rows, and the composer would be too.
       .frame(maxWidth: .infinity, maxHeight: .infinity)
+      .onGeometryChange(for: CGFloat.self) {
+        $0.size.height
+      } action: {
+        room = $0
+      }
       .background(AppTheme.surface)
       .overlay(alignment: .bottom) {
         composer()
+          .environment(\.chatRoom, room)
           // Before its text field is set up the composer would take all the height there is, and
           // making room for that would give it more.
           .fixedSize(horizontal: false, vertical: true)

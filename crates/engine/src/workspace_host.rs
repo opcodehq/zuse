@@ -914,6 +914,31 @@ impl WorkspaceHost {
         })
     }
 
+    /// Whether the owner put this conversation aside (snoozed or settled).
+    pub(crate) fn chat_is_quiet(
+        &self,
+        chat_id: &str,
+        sessions: &[Session],
+        now: chrono::DateTime<Utc>,
+    ) -> bool {
+        let interns = self.captains();
+        self.read(|doc| {
+            let entries = doc.attention_preferences();
+            if entries.is_empty() {
+                return false;
+            }
+            let chats = doc.read_chats().unwrap_or_default();
+            zuse_protocol::attention::AttentionView {
+                chats: &chats,
+                interns: &interns,
+                entries: &entries,
+                bindings: &doc.intern_bindings(),
+                sessions,
+            }
+            .quiet(chat_id, now)
+        })
+    }
+
     /// Drop a removed captain's or cloud workspace's stored policy.
     pub fn delete_attention(&self, target: &zuse_protocol::AttentionTarget) {
         if self.mutate(|doc| doc.delete_attention(target)) {

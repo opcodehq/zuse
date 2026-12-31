@@ -235,7 +235,9 @@ fn changes_the_intern(action: &InternAction) -> Option<String> {
         | UnlinkIssuePullRequest { .. }
         | CommentIssue { .. }
         | AskUser { .. }
-        | CloseIssue { .. } => None,
+        | CloseIssue { .. }
+        // The engine decides which of these the lead may do.
+        | Lead { .. } => None,
     }
 }
 

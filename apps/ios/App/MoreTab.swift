@@ -4,6 +4,7 @@ import ZuseCore
 /// Pages pushed from the More tab.
 enum MoreRoute: Hashable {
   case account, workspace, issues, computers, usage, tailscale, appearance, archived, privacy, help
+  case experimental
   #if os(iOS)
     case progress, widgets
   #endif
@@ -129,6 +130,10 @@ struct MoreView: View {
         MoreRow(title: "Privacy", icon: "hand.raised")
       }
       .accessibilityIdentifier("more-privacy")
+      NavigationLink(value: MoreRoute.experimental) {
+        MoreRow(title: "Experimental", icon: "wand.and.stars")
+      }
+      .accessibilityIdentifier("more-experimental")
       NavigationLink(value: MoreRoute.help) {
         MoreRow(title: "Help", icon: "questionmark.circle")
       }

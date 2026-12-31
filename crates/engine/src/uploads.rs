@@ -789,7 +789,7 @@ pub struct ImportedImage {
 
 const MAX_GENERATED_IMAGE_BYTES: u64 = 24 * 1024 * 1024;
 
-fn raster_signature(bytes: &[u8]) -> Option<(&'static str, &'static str)> {
+pub(crate) fn raster_signature(bytes: &[u8]) -> Option<(&'static str, &'static str)> {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         Some(("png", "image/png"))
     } else if bytes.starts_with(b"\xff\xd8\xff") {
@@ -981,22 +981,26 @@ impl Uploads {
         stored
     }
 
+    /// The files stored with a visual, in the order it was given them.
+    pub(crate) fn visual_asset_files(&self, id: &str) -> Vec<PathBuf> {
+        let id = sanitize(id);
+        std::fs::read(self.dir().join(format!("{id}-assets.json")))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Vec<String>>(&bytes).ok())
+            .unwrap_or_default()
+            .iter()
+            .map(|name| self.dir().join(format!("{id}-asset-{}", sanitize(name))))
+            .collect()
+    }
+
     /// Remove a visual's script and its assets.
     pub fn remove_visual(&self, id: &str) {
         let id = sanitize(id);
         let _ = std::fs::remove_file(self.dir().join(format!("{id}-visual.luau")));
-        let manifest = self.dir().join(format!("{id}-assets.json"));
-        if let Some(names) = std::fs::read(&manifest)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Vec<String>>(&bytes).ok())
-        {
-            for name in names {
-                let _ = std::fs::remove_file(
-                    self.dir().join(format!("{id}-asset-{}", sanitize(&name))),
-                );
-            }
+        for file in self.visual_asset_files(&id) {
+            let _ = std::fs::remove_file(file);
         }
-        let _ = std::fs::remove_file(manifest);
+        let _ = std::fs::remove_file(self.dir().join(format!("{id}-assets.json")));
     }
 
     /// Materialize bounded inline provider media into the same attachment store

@@ -267,6 +267,7 @@ mod tests {
             }],
             decisions: vec![],
             issues: vec![],
+            lead: None,
             folders: vec![],
             folder_ids: None,
         }

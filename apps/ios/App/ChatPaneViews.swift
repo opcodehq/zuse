@@ -726,7 +726,10 @@ struct ChatPaneHost<Conversation: View>: View {
   var body: some View {
     let store = context.store
     let deck = store.deck(context.chatID)
-    ChatPanePager(store: store, chatID: context.chatID, label: label) { page in
+    // The lead's chat has nothing to add, only what a link in it opened.
+    ChatPanePager(
+      store: store, chatID: context.chatID, adds: context.intern?.lead == nil, label: label
+    ) { page in
       switch page {
       case .main: conversation(nil)
       case .pane(let pane) where pane.kind == .session: conversation(pane)

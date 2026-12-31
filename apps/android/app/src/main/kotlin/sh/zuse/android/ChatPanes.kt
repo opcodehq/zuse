@@ -156,8 +156,11 @@ fun ChatPaneHost(
     val scope = remember(workspace, chat.id) { ChatPaneScope(workspace, chat) }
     val store = workspace.panes
     val deck = store.deck(chat.id)
-    val pages = deck.pages
-    val pager = rememberPagerState(initialPage = deck.focusIndex) { store.deck(chat.id).pages.size }
+    // The lead's chat has nothing to add, only what a link in it opened.
+    val adds = workspace.interns.coordinating(chat.id)?.lead == null
+    fun shown(): List<ChatPanePage> = store.deck(chat.id).pages.filter { adds || it != ChatPanePage.Selection }
+    val pages = shown()
+    val pager = rememberPagerState(initialPage = deck.focusIndex.coerceAtMost(pages.lastIndex)) { shown().size }
     val added = workspace.addedSessions(chat)
     val complete = workspace.knowsAllSessions()
     // Sessions started elsewhere get their pages here too.
@@ -263,7 +266,7 @@ fun ChatPaneHost(
             beyondViewportPageCount = if (progress > 0f) 2 else 0,
             userScrollEnabled = magnification == null,
         ) { index ->
-            val page = store.deck(chat.id).pages.getOrNull(index) ?: return@HorizontalPager
+            val page = shown().getOrNull(index) ?: return@HorizontalPager
             val selected = workspace.selectedSession?.id
             val lifted = lift?.takeIf { it.first == page.id }?.second ?: 0f
             val picker = page == ChatPanePage.Selection

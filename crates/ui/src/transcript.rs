@@ -1785,11 +1785,20 @@ pub fn rows_for_entry(
             .collect::<Vec<_>>()
             .join("\n\n");
         let full_prompt = intern_full_prompt(source.as_ref(), &raw);
-        let intern = matches!(
-            source,
-            Some(zuse_protocol::slack::MessageSource::Intern { typed: false, .. })
-        );
-        if intern && zuse_protocol::presentation::intern_message::is_introduction(&entry.id) {
+        let wake = match &source {
+            Some(zuse_protocol::slack::MessageSource::Intern {
+                typed: false,
+                sender,
+                ..
+            }) => Some(sender),
+            _ => None,
+        };
+        let intern = wake.is_some();
+        // What the lead was told about shows as cards, not again as messages.
+        if wake.is_some_and(|sender| {
+            sender.intern_id == zuse_protocol::lead::INTERN_ID
+                || zuse_protocol::presentation::intern_message::is_introduction(&entry.id)
+        }) {
             return rows;
         }
         // Subagent transcripts saved before the adapter dropped the CLI's

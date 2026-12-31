@@ -134,6 +134,34 @@ class InternTests {
         assertEquals(36, InternCommand("z", 1, InternAction.Delete).commandId.length)
     }
 
+    // As `lead::Lead` in crates/protocol serializes it: no `images` without pictures, no `reply` on a
+    // picture that isn't a version to choose.
+    @Test
+    fun theLeadCarriesItsCardsLongestWaitingFirst() {
+        val plain = internJson.jsonObject
+        assertNull(Intern.from(plain)!!.lead)
+        val cases =
+            """
+            {"mode":"ask","cases":[
+             {"id":"b","chatId":"c2","title":"Fix login","ask":"Merge it?","reply":"yes, merge","stoppedAt":1764103600000},
+             {"id":"a","chatId":"c1","title":"New logo","ask":"Which one?","reply":"the first","stoppedAt":1764100000000,
+              "images":[{"name":"one","path":"uploads/lead/a/1.png","reply":"one"},{"name":"two","path":"uploads/lead/a/2.png"}]}]}
+            """
+        val lead = Intern.from(JsonObject(plain + ("lead" to Json.parseToJsonElement(cases))))!!.lead!!
+        assertEquals(LeadMode.Ask, lead.mode)
+        assertEquals(listOf("a", "b"), lead.cases.map { it.id })
+        assertEquals(listOf("one", "the first"), listOf(0, 1).map(lead.cases[0]::suggestion))
+        assertEquals("yes, merge", lead.cases[1].suggestion(0))
+        assertEquals(
+            Json.parseToJsonElement("""{"type":"lead","lead":{"kind":"send","caseId":"a","text":"one"}}"""),
+            InternAction.ToLead(LeadCommand.Send("a", "one")).json,
+        )
+        assertEquals(
+            Json.parseToJsonElement("""{"type":"lead","lead":{"kind":"setMode","mode":"auto"}}"""),
+            InternAction.ToLead(LeadCommand.SetMode(LeadMode.Auto)).json,
+        )
+    }
+
     @Test
     fun configRoundTripsWithoutOptionalFields() {
         val config = snapshot()[1].config

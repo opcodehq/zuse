@@ -1,7 +1,7 @@
 // Ownership is shared by navigation, the sidebar, search, and Intern controls.
 import { state } from "./store";
 import { isInternChatId } from "./attention-model";
-import { internsEnabled } from "./experiments";
+import { internsEnabled, leadEnabled } from "./experiments";
 
 function findOwner(chatId: string | null | undefined, includeReserved: boolean) {
   const visited = new Set<string>();
@@ -31,4 +31,5 @@ export function internForChat(chatId: string | null | undefined) {
 }
 
 export const isInternChat = (chatId: string) => !!findOwner(chatId, !internsEnabled());
-export const hiddenInternChat = (chatId: string | null) => !!chatId && !internsEnabled() && isInternChat(chatId);
+export const hiddenInternChat = (chatId: string | null) =>
+  !!chatId && (internsEnabled() ? !leadEnabled() && !!internForChat(chatId)?.lead : isInternChat(chatId));

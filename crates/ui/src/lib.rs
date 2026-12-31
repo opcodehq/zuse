@@ -60,6 +60,7 @@ mod html_visual;
 pub mod icons;
 pub(crate) mod image_media;
 pub(crate) mod image_viewer;
+mod lead;
 pub mod links;
 pub mod loaders;
 pub mod localization;

@@ -52,7 +52,7 @@ export function InternSidebar() {
   const hosted = hostedInterns();
   const [removing, setRemoving] = createSignal<{ intern: Intern; kind: Removal } | null>(null);
   const [starting, setStarting] = createSignal<Intern | null>(null);
-  const interns = createMemo(() => state.interns.filter(z => z.status !== "archived")
+  const interns = createMemo(() => state.interns.filter(z => z.status !== "archived" && !z.lead)
     .sort((a, b) => a.config.name.toLowerCase().localeCompare(b.config.name.toLowerCase()) || a.id.localeCompare(b.id)));
   const cloud = createMemo(() => (hosted ? cloudInterns.rows.filter(row => row.intern.status !== "archived") : []));
   const cloudNote = (row: CloudIntern) =>

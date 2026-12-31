@@ -1157,6 +1157,7 @@ impl ChatSurface {
                 chat.is_top_level() && !chat.archived && chat.id != self.chat.active_chat
             })
             .filter(|chat| interns || !state.is_intern_row(chat))
+            .filter(|chat| !state.hides_lead_chat(&chat.id, cx))
             .filter(|chat| {
                 state
                     .conversation_gone(crate::state::Conversation::Chat(&chat.id))
@@ -1190,6 +1191,7 @@ impl ChatSurface {
             .iter()
             .filter(|chat| chat.is_top_level())
             .filter(|chat| interns || !state.is_intern_row(chat))
+            .filter(|chat| !state.hides_lead_chat(&chat.id, cx))
             .filter(|chat| {
                 state
                     .conversation_gone(crate::state::Conversation::Chat(&chat.id))

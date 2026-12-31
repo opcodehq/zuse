@@ -101,6 +101,45 @@ enum PictureDecoder {
   }()
 }
 
+/// Reads a picture on the chat's computer, once for every place that draws it.
+@MainActor enum ChatPicture {
+  private static let longest = 2048
+
+  private static func key(_ path: String, attached: Bool, files: ChatFiles?) -> NSString {
+    "\(files?.chatID ?? "")|\(attached)|\(path)" as NSString
+  }
+  static func kept(_ path: String, attached: Bool, files: ChatFiles?) -> NativeImage? {
+    if let cached = PictureCache.images.object(
+      forKey: key(path, attached: attached, files: files))
+    {
+      return cached
+    }
+    #if DEBUG
+      return PreviewImages.image(for: path)
+    #else
+      return nil
+    #endif
+  }
+  static func read(_ path: String, attached: Bool, files: ChatFiles?) async throws -> NativeImage {
+    guard let files, let rpc = files.rpc else {
+      throw ClientError("Shown once your computer is connected")
+    }
+    let data =
+      attached
+      ? try await Attachments.read(path, sessionID: files.chatID, rpc: rpc).0
+      : try await FilePreviews.read(path, chatID: files.chatID, rpc: rpc)
+    let decoded = await PictureDecoder.decode(data, maxPixel: longest)
+    try Task.checkCancellation()
+    guard let decoded = decoded?.image else {
+      throw ClientError("This picture's format can't be shown here.")
+    }
+    PictureCache.images.setObject(
+      decoded, forKey: key(path, attached: attached, files: files),
+      cost: Int(decoded.size.width * decoded.size.height * 4))
+    return decoded
+  }
+}
+
 /// A picture on the chat's computer, at its own proportions: as wide as the column allows, never
 /// wider than its pixels or taller than `tallest`. One that isn't here yet keeps a line's height.
 struct InlinePicture: View {
@@ -115,7 +154,6 @@ struct InlinePicture: View {
   @State private var image: NativeImage?
   @State private var error: String?
   @State private var attempt = 0
-  private static let longest = 2048
 
   private struct Load: Equatable {
     let key: String
@@ -163,37 +201,11 @@ struct InlinePicture: View {
   }
 
   private func load() async {
-    let key = key
-    if let cached = PictureCache.images.object(forKey: key as NSString) {
-      image = cached
-      return
-    }
-    image = nil
-    #if DEBUG
-      if let sample = PreviewImages.image(for: path) {
-        image = sample
-        return
-      }
-    #endif
-    guard let files, let rpc = files.rpc else {
-      error = "Shown once your computer is connected"
-      return
-    }
+    image = ChatPicture.kept(path, attached: attached, files: files)
+    guard image == nil else { return }
     error = nil
     do {
-      let data =
-        attached
-        ? try await Attachments.read(path, sessionID: files.chatID, rpc: rpc).0
-        : try await FilePreviews.read(path, chatID: files.chatID, rpc: rpc)
-      let decoded = await PictureDecoder.decode(data, maxPixel: Self.longest)
-      try Task.checkCancellation()
-      guard let decoded = decoded?.image else {
-        throw ClientError("This picture's format can't be shown here.")
-      }
-      PictureCache.images.setObject(
-        decoded, forKey: key as NSString,
-        cost: Int(decoded.size.width * decoded.size.height * 4))
-      image = decoded
+      image = try await ChatPicture.read(path, attached: attached, files: files)
     } catch {
       if !Task.isCancelled { self.error = error.localizedDescription }
     }

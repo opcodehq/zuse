@@ -24,6 +24,12 @@ engine ── report ──▶ cloud API ── push ──▶ APNs / FCM ──
    person's cloud chats, which it reads from their turns. A worker compares the picture with what
    each phone was last told and pushes the difference.
 
+A chat the lead has written a card for ([interns.md](interns.md#the-lead)) is reported as waiting for
+the person, so phones buzz for it like for a question, and one chat buzzes once however many cards
+come. Tapping it opens the lead's card on that chat; the link says `waits`, because other links to
+the chat should open the chat. A card is news for an hour and then only waits in the lead's chat.
+The lead's own turns are left out: it reads along all day.
+
 Nothing is queued: a wake says that something changed, and the worker reads the state of that
 moment. A phone that was hard to reach hears only the latest.
 

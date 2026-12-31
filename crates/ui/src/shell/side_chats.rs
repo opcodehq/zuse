@@ -432,6 +432,7 @@ impl ChatSurface {
                         | ComposerEvent::NewThreadTransitionStarted
                         | ComposerEvent::WorktreeSetup { .. }
                         | ComposerEvent::OpenFile(_)
+                        | ComposerEvent::OpenChat(_)
                         | ComposerEvent::OpenInternThread { .. } => {}
                         ComposerEvent::OpenSubagent {
                             chat_id,

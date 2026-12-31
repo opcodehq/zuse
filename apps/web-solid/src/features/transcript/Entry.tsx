@@ -4,7 +4,7 @@ import { viewOnly } from "@/core/shared-view";
 import { state } from "@/core/store";
 import { internsEnabled } from "@/core/experiments";
 import { Avatar, avatarOf, defaultAvatar } from "@/features/interns/Avatar";
-import { attribution, isChat, isIntroduction, reactionReply } from "@/features/interns/messages";
+import { attribution, isChat, isUnseen, reactionReply } from "@/features/interns/messages";
 import { settingsKept, unrunRecords } from "@/features/composer/messages";
 import { ReactButton, ReactionBadge } from "@/features/interns/Reactions";
 import { coordinatorOf, shownReport } from "@/features/interns/state";
@@ -64,7 +64,7 @@ export function Entry(props: { entry: SessionMessageEntry; ctx: EntryContext }) 
   });
   return (
     <Show when={props.entry.role === "user"} fallback={<Show when={!nothingToShow(props.entry)}><AssistantEntry entry={props.entry} ctx={props.ctx} /></Show>}>
-      <Show when={!nothingToShow(props.entry) && !isImageNote(props.entry) && !isIntroduction(props.entry)}>
+      <Show when={!nothingToShow(props.entry) && !isImageNote(props.entry) && !isUnseen(props.entry)}>
         <Show when={report()} fallback={<UserEntry entry={props.entry} ctx={props.ctx} />}>
           {line => (
             <div class="t-entry" data-role="user">

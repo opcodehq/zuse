@@ -128,10 +128,12 @@ pub(crate) use remote_workspaces::shared_project_key;
 pub(crate) use settings_cloud::SETUP_PROJECT_FLAG;
 mod agent_usage;
 mod discord_link;
+mod experiments;
 mod intern_avatar;
 mod intern_forms;
 mod intern_thread_strip;
 mod interns;
+mod lead;
 mod side_chats;
 mod sidebar_controls;
 mod sidebar_fit;
@@ -2638,6 +2640,7 @@ pub struct Shell {
     update_restart: Option<update_restart::RestartPlan>,
     update_restart_task: Option<Task<()>>,
     intern_ui: interns::InternUi,
+    lead_ui: lead::LeadUi,
     state: Entity<AppState>,
     desktop_import: Entity<crate::desktop_import::Onboarding>,
     t3_import: Entity<crate::t3_import::T3Import>,
@@ -3212,6 +3215,7 @@ impl ConversationViews {
                     false,
                     cx,
                 ),
+                ComposerEvent::OpenChat(chat) => this.open_chat(chat.clone(), cx),
                 ComposerEvent::OpenInternThread { thread, title } => {
                     this.open_intern_thread_beside(thread, title.clone(), cx)
                 }
@@ -3610,6 +3614,7 @@ impl Shell {
             onboarding,
             pending_open_chat: None,
             intern_ui: interns::InternUi::default(),
+            lead_ui: Default::default(),
             sidebar_pane,
             rail_pane,
             last_conversations: Default::default(),
@@ -14023,7 +14028,7 @@ impl Shell {
             cx.notify();
             return true;
         }
-        if self.dismiss_intern_overlay(cx) {
+        if self.dismiss_intern_overlay(cx) || self.dismiss_lead_overlay(cx) {
             return true;
         }
         if self.harness_update_expanded {
@@ -14262,7 +14267,7 @@ impl Shell {
             }
             if modifiers.shift {
                 window.focus_prev(cx);
-            } else {
+            } else if !self.take_lead_reply(window, cx) {
                 window.focus_next(cx);
             }
             cx.stop_propagation();
@@ -14324,6 +14329,7 @@ impl Shell {
         }
         overlays.extend(self.render_intern_dialog(viewport, window, cx));
         overlays.extend(self.render_intern_overlays(viewport, cx));
+        overlays.extend(self.render_lead_overlays(viewport, cx));
 
         if let Some(menu_state) = self.chat_menu.get().cloned()
             && let Some(on) = self.row_computer(&menu_state.computer, cx)
