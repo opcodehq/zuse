@@ -89,6 +89,13 @@ fn shared_catalogs(cx: &mut App) -> Entity<CloudCatalogs> {
     cx.set_global(SharedCatalogs(catalogs.clone()));
     catalogs
 }
+/// The newest list asked for so far: only one asked for later can know of
+/// anything that happens from now on.
+pub(super) fn newest_read(cx: &App) -> Read {
+    read_catalogs(cx)
+        .map(|catalogs| Read(catalogs.reads))
+        .unwrap_or_default()
+}
 fn read_catalogs(cx: &App) -> Option<&CloudCatalogs> {
     Some(cx.try_global::<SharedCatalogs>()?.0.read(cx))
 }
@@ -1219,7 +1226,7 @@ impl AppState {
         let reader = cx.weak_entity();
         let pending_denials = std::mem::take(&mut self.cloud_feed.pending_denials);
         let pending_revocations = std::mem::take(&mut self.cloud_feed.pending_revocations);
-        self.update_cloud_catalogs(cx, |catalogs, cx| {
+        let (accepted, notified) = self.update_cloud_catalogs(cx, |catalogs, cx| {
             catalogs.join(&scope, reader);
             for part in [Part::Projects, Part::Workspaces] {
                 if let Some((denied_read, label)) = pending_denials[part.index()] {
@@ -1236,7 +1243,19 @@ impl AppState {
                 cx.notify();
             }
             (accepted, notified)
-        })
+        });
+        // An archived chat this list names active was restored, here or on
+        // another device: it is back in every list.
+        let mut restored = false;
+        if accepted && part == Part::Workspaces && value["provisional"] != true {
+            for row in value["workspaces"].as_array().into_iter().flatten() {
+                restored |= !archived_row(row) && self.ended.listed_active(row.key(), read);
+            }
+        }
+        if restored {
+            cx.notify();
+        }
+        (accepted, notified || restored)
     }
     // Compatibility reducer for fixture/seed callers; the live pump uses independent parts.
     pub(crate) fn apply_cloud_sidebar_catalog(
@@ -2248,6 +2267,38 @@ mod tests {
             assert!(state.cloud_sidebar_workspace("task", cx).is_none());
             accepted.take_back(cx);
             assert!(state.cloud_sidebar_workspace("task", cx).is_some());
+        });
+    }
+    /// REGRESSION GUARD (2026-12-31): a chat archived while it was open stayed
+    /// out of every list after Unarchive in Settings, until the app restarted.
+    #[gpui::test]
+    fn a_restored_chat_is_listed_again(cx: &mut gpui::TestAppContext) {
+        let list = json!({"accountId":"owner","organizationId":null,"apiOrigin":"https://cloud.test","workspaces":[{"workspaceId":"task","state":"ready"}]});
+        let state = cx.new(|_| AppState::new());
+        state.update(cx, |state, cx| {
+            state.apply_cloud_account(json!({"user":{"id":"owner"},"orgId":null}));
+            let read = state.begin_cloud_sidebar_read(cx);
+            assert!(state.apply_sidebar_part(Part::Workspaces, &list, read, cx));
+            // Asked for before the archive, answered after it.
+            let early = state.begin_cloud_sidebar_read(cx);
+            assert!(state.end_cloud_conversation("task", crate::state::Ended::Archived, cx));
+            assert!(state.apply_sidebar_part(Part::Workspaces, &list, early, cx));
+            assert!(state.cloud_sidebar_workspace("task", cx).is_none());
+            // A saved copy proves nothing either.
+            let mut saved = list.clone();
+            saved["provisional"] = json!(true);
+            let read = state.begin_cloud_sidebar_read(cx);
+            state.apply_sidebar_part(Part::Workspaces, &saved, read, cx);
+            assert!(state.cloud_sidebar_workspace("task", cx).is_none());
+            // Restored in Settings or on another device: the next list says so.
+            let read = state.begin_cloud_sidebar_read(cx);
+            assert!(state.apply_sidebar_part(Part::Workspaces, &list, read, cx));
+            assert!(state.cloud_sidebar_workspace("task", cx).is_some());
+            // A deleted computer never comes back.
+            assert!(state.end_cloud_conversation("task", crate::state::Ended::Deleted, cx));
+            let read = state.begin_cloud_sidebar_read(cx);
+            assert!(state.apply_sidebar_part(Part::Workspaces, &list, read, cx));
+            assert!(state.cloud_sidebar_workspace("task", cx).is_none());
         });
     }
     /// Two computers signed in to one account read one catalog: what either

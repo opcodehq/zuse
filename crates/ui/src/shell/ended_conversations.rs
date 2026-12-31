@@ -280,7 +280,7 @@ mod tests {
                 assert!(open_workspaces(shell, cx).iter().all(|w| w == "task"));
                 assert!(shell.chat(cx).front.cloud().is_some());
                 shell.state.update(cx, |state, cx| {
-                    assert!(state.end_cloud_conversation("task", Ended::Deleted));
+                    assert!(state.end_cloud_conversation("task", Ended::Deleted, cx));
                     cx.notify();
                 });
             })
@@ -319,7 +319,7 @@ mod tests {
                     shell.open_new_intern(cx);
                     assert!(matches!(shell.route, Route::Intern));
                     shell.state.update(cx, |state, cx| {
-                        assert!(state.end_cloud_conversation(chat, Ended::Deleted));
+                        assert!(state.end_cloud_conversation(chat, Ended::Deleted, cx));
                         cx.notify();
                     });
                 })

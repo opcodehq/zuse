@@ -149,6 +149,7 @@ fn cache_path(path: &Path) -> bool {
 /// A folder inside retained files that tools rebuild on their own. Narrower
 /// than [`cache_path`]: here a `build` or `dist` may be the user's own work,
 /// so only names no one uses for that count, or a cache that says it is one.
+/// One with a checkout inside is kept: see [`holds_checkout`].
 fn rebuildable_dir(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_dir())
         && (matches!(
@@ -164,6 +165,29 @@ fn rebuildable_dir(path: &Path) -> bool {
                     | ".gradle"
             )
         ) || marked_cache(path))
+        && !holds_checkout(path)
+}
+/// Whether a repository was checked out somewhere below `dir`. It can hold
+/// commits and edits nothing else has, so no tool makes it again. A folder
+/// that can't be read counts as one.
+fn holds_checkout(dir: &Path) -> bool {
+    if std::fs::symlink_metadata(dir.join(".git")).is_ok() {
+        return true;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return true;
+    };
+    entries.into_iter().any(|entry| {
+        entry
+            .and_then(|entry| Ok((entry.file_type()?.is_dir(), entry.path())))
+            .map_or(true, |(is_dir, path)| is_dir && holds_checkout(&path))
+    })
+}
+/// Whether an archive goes without the ignored `path` below `root`.
+fn left_out(root: &Path, path: &Path) -> bool {
+    let full = root.join(path);
+    let folder = std::fs::symlink_metadata(&full).is_ok_and(|metadata| metadata.is_dir());
+    cache_path(path) && !(folder && holds_checkout(&full))
 }
 fn marked_cache(dir: &Path) -> bool {
     let tag = dir.join("CACHEDIR.TAG");
@@ -636,7 +660,7 @@ impl Archives {
                     if !app_bundle(&saved) {
                         removed += trim_caches(&saved)?;
                     }
-                } else if std::fs::read_dir(&saved)?.next().is_some() {
+                } else if std::fs::read_dir(&saved)?.next().is_some() && !holds_checkout(&saved) {
                     // The record names this folder, and older versions of Zuse
                     // expect to find everything it names.
                     std::fs::remove_dir_all(&saved)?;
@@ -833,7 +857,7 @@ impl Archives {
         .await?;
         let mut found = paths(&bytes)?
             .into_iter()
-            .filter(|path| !cache_path(path))
+            .filter(|path| !left_out(checkout, path))
             .collect::<Vec<_>>();
         if std::fs::symlink_metadata(checkout.join(".context")).is_ok() {
             found.push(PathBuf::from(".context"));
@@ -1103,7 +1127,7 @@ impl Archives {
         let entries: Vec<_> = record
             .retained
             .iter()
-            .filter(|path| !cache_path(path))
+            .filter(|path| !left_out(&source, path))
             .cloned()
             .collect();
         tokio::task::spawn_blocking(move || {
@@ -1810,6 +1834,27 @@ mod tests {
                 .join("Test.app/Contents/node_modules/dep/index.js")
                 .exists()
         );
+    }
+    /// A dependency someone works on has commits of its own.
+    #[tokio::test]
+    async fn a_checkout_inside_a_cache_is_archived_and_restored() {
+        let f = Fixture::new().await;
+        let context = f.checkout.join(".context/tool/.venv");
+        let modules = f.checkout.join("node_modules");
+        for folder in [&context, &modules] {
+            put(folder.join("src/mine/.git/HEAD"));
+            put(folder.join("src/mine/work.py"));
+        }
+        put(f.checkout.join(".context/other/.venv/lib.py"));
+        let mut record = f.remove().await;
+        assert!(!f.checkout.exists());
+        assert_eq!(f.archives.trim_caches_now().unwrap(), 0);
+        f.archives.restore(&mut record).await.unwrap();
+        for folder in [&context, &modules] {
+            assert!(folder.join("src/mine/.git/HEAD").exists());
+            assert!(folder.join("src/mine/work.py").exists());
+        }
+        assert!(!f.checkout.join(".context/other/.venv").exists());
     }
     #[tokio::test]
     async fn trimming_old_archives_frees_caches_and_they_still_restore() {

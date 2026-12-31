@@ -7,8 +7,10 @@
 //! Three things learn that a conversation ended, and each writes it here:
 //! deleting an Intern (this app's own command, or another app's, which the
 //! Intern computer list shows as gone), and a cloud conversation reading its
-//! computer's row or its controller's stop as deleted or archived. A record
-//! never ends on its own: only reopening an archived chat lifts its mark.
+//! computer's row or its controller's stop as deleted or archived. Only an
+//! archived chat comes back: its mark lifts when it is opened again, or when
+//! a list asked for after it ended names it active, wherever it was restored.
+use super::cloud_sidebar::Read;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
@@ -73,7 +75,9 @@ impl Ended {
 /// reconcile only when something ended.
 #[derive(Debug, Default)]
 pub(crate) struct EndedConversations {
-    workspaces: HashMap<String, Ended>,
+    /// Why each ended, and the newest list asked for by then: an answer to
+    /// that one or an earlier one says nothing about a restore since.
+    workspaces: HashMap<String, (Ended, Read)>,
     interns: HashSet<String>,
     revision: u64,
 }
@@ -82,7 +86,7 @@ impl EndedConversations {
     /// `workspace`'s conversations ended. A final end is never replaced by
     /// a weaker one (a deleted computer read again as archived stays
     /// deleted). Returns whether anything changed.
-    pub(crate) fn end_workspace(&mut self, workspace: &str, why: Ended) -> bool {
+    pub(super) fn end_workspace(&mut self, workspace: &str, why: Ended, read: Read) -> bool {
         if workspace.is_empty() {
             return false;
         }
@@ -92,9 +96,9 @@ impl EndedConversations {
             Ended::InternDeleted => 2,
         };
         match self.workspaces.get(workspace) {
-            Some(known) if rank(*known) >= rank(why) => false,
+            Some((known, _)) if rank(*known) >= rank(why) => false,
             _ => {
-                self.workspaces.insert(workspace.to_owned(), why);
+                self.workspaces.insert(workspace.to_owned(), (why, read));
                 self.revision += 1;
                 true
             }
@@ -111,15 +115,23 @@ impl EndedConversations {
     /// The user reopens an archived chat (restored, or opened from its live
     /// row): its mark lifts. Deletion is final and stays.
     pub(crate) fn reopen(&mut self, workspace: &str) -> bool {
-        if self.workspaces.get(workspace) == Some(&Ended::Archived) {
+        if self.workspace(workspace) == Some(Ended::Archived) {
             self.workspaces.remove(workspace);
             self.revision += 1;
             return true;
         }
         false
     }
+    /// The account's list asked for at `read` names `workspace` active. An
+    /// archived chat was restored if the list was asked for after it ended.
+    pub(super) fn listed_active(&mut self, workspace: &str, read: Read) -> bool {
+        match self.workspaces.get(workspace) {
+            Some((Ended::Archived, ended)) if read > *ended => self.reopen(workspace),
+            _ => false,
+        }
+    }
     pub(crate) fn workspace(&self, workspace: &str) -> Option<Ended> {
-        self.workspaces.get(workspace).copied()
+        self.workspaces.get(workspace).map(|(why, _)| *why)
     }
     pub(crate) fn intern_deleted(&self, intern: &str) -> bool {
         self.interns.contains(intern)
@@ -199,13 +211,14 @@ mod tests {
     #[test]
     fn deletion_is_final_and_only_archiving_lifts() {
         let mut ended = EndedConversations::default();
-        assert!(ended.end_workspace("computer", Ended::Archived));
+        let read = Read::default();
+        assert!(ended.end_workspace("computer", Ended::Archived, read));
         assert!(ended.reopen("computer"), "a restored chat comes back");
         assert_eq!(ended.workspace("computer"), None);
-        assert!(ended.end_workspace("computer", Ended::InternDeleted));
+        assert!(ended.end_workspace("computer", Ended::InternDeleted, read));
         let revision = ended.revision();
-        assert!(!ended.end_workspace("computer", Ended::Archived));
-        assert!(!ended.end_workspace("computer", Ended::Deleted));
+        assert!(!ended.end_workspace("computer", Ended::Archived, read));
+        assert!(!ended.end_workspace("computer", Ended::Deleted, read));
         assert!(!ended.reopen("computer"), "deletion is final");
         assert_eq!(ended.workspace("computer"), Some(Ended::InternDeleted));
         assert_eq!(ended.revision(), revision);
