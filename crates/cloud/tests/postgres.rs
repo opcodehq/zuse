@@ -5651,9 +5651,20 @@ struct ProjectionObjects {
     gets: std::sync::atomic::AtomicUsize,
     attempts: std::sync::Mutex<Vec<(String, Vec<u8>)>>,
     fail: std::sync::atomic::AtomicBool,
+    /// Copy 2 is saved, and copy 1 deleted, during the next read.
+    replaced_during_get: std::sync::Mutex<Option<sqlx::PgPool>>,
+}
+impl ProjectionObjects {
+    fn has(&self, end: &str) -> bool {
+        self.bytes.lock().unwrap().keys().any(|k| k.ends_with(end))
+    }
 }
 #[async_trait]
 impl zuse_cloud::objects::Objects for ProjectionObjects {
+    async fn delete_object(&self, key: &str) -> Result<(), ApiError> {
+        self.bytes.lock().unwrap().remove(key);
+        Ok(())
+    }
     fn supports_purge(&self) -> bool {
         true
     }
@@ -5678,6 +5689,11 @@ impl zuse_cloud::objects::Objects for ProjectionObjects {
     }
     async fn get(&self, key: &str) -> Result<Option<Vec<u8>>, ApiError> {
         self.gets.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let replaced = self.replaced_during_get.lock().unwrap().take();
+        if let Some(pool) = replaced {
+            sqlx::query("UPDATE api_cloud_transcript_checkpoints SET stream_version=2,object_key=replace(object_key,'/1.json','/2.json')").execute(&pool).await.unwrap();
+            return Ok(None);
+        }
         Ok(self.bytes.lock().unwrap().get(key).cloned())
     }
     async fn put(&self, key: &str, bytes: &[u8]) -> Result<(), ApiError> {
@@ -5810,12 +5826,34 @@ async fn encrypted_transcript_publication_and_archived_reads_preserve_original_c
     objects
         .fail
         .store(false, std::sync::atomic::Ordering::SeqCst);
+    // The copy a newer one replaces goes with its pages, and only then.
+    let first = objects
+        .bytes
+        .lock()
+        .unwrap()
+        .keys()
+        .find(|k| k.ends_with("/1.json"))
+        .cloned()
+        .expect("kept while it is the newest");
+    let pages = first.strip_suffix(".json").unwrap();
+    for other in [format!("{pages}/pages/10.json"), format!("{pages}0.json")] {
+        objects.bytes.lock().unwrap().insert(other, vec![1]);
+    }
     assert_eq!(
         runtime_post(&app, upload, bearer, &fixture["head2"])
             .await
             .1["applied"],
         true
     );
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while objects.has("/1.json") {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the replaced copy is deleted");
+    assert!(!objects.has("/1/pages/10.json"));
+    assert!(objects.has("/2.json") && objects.has("/10.json"));
     assert_eq!(
         runtime_post(&app, upload, bearer, &fixture["head1"])
             .await
@@ -5948,6 +5986,15 @@ async fn encrypted_transcript_publication_and_archived_reads_preserve_original_c
     assert_eq!(
         objects.gets.load(std::sync::atomic::Ordering::SeqCst),
         gets + 1
+    );
+    // A copy replaced while it is being opened: the newer one is opened.
+    sqlx::query("UPDATE api_cloud_transcript_checkpoints SET stream_version=1,object_key=replace(object_key,'/2.json','/1.json'),rust_hot_head=NULL").execute(&pool).await.unwrap();
+    *objects.replaced_during_get.lock().unwrap() = Some(pool.clone());
+    let (status, body) = request(&read_app, read, "bob", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["checkpoint"]["ciphertext"],
+        fixture["head2"]["ciphertext"]
     );
     let key = objects
         .bytes

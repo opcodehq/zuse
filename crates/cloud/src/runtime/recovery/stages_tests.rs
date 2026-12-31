@@ -8,6 +8,7 @@ fn capture_stops_a_parked_runtime_before_launching_the_helper() {
         workspace_id: "ws-bob".into(),
         source_machine_id: "machine-bob".into(),
         config: Zeroizing::new("{}".into()),
+        leave_caches: true,
     };
     let (_, command) = capture_command(&plan);
     let stop = command
@@ -37,6 +38,7 @@ fn capture_leaves_agent_clis_out_and_opens_read_only_directories() {
         workspace_id: "ws-bob".into(),
         source_machine_id: "machine-bob".into(),
         config: Zeroizing::new("{}".into()),
+        leave_caches: true,
     };
     let (_, command) = capture_command(&plan);
     let prepare = command.find(PREPARE_DISK).expect("prepare step present");
@@ -77,6 +79,97 @@ fn capture_leaves_agent_clis_out_and_opens_read_only_directories() {
     for dir in kept.ancestors().skip(1).take(2) {
         assert_eq!(now(dir), 0o755);
     }
+}
+
+/// Installed packages and build output were most of the largest backups. What
+/// a person may have made themselves always stays.
+#[test]
+fn an_archived_computer_is_backed_up_without_what_tools_make_again() {
+    let mut plan = CapturePlan {
+        operation_id: "archive-original".into(),
+        workspace_id: "ws-bob".into(),
+        source_machine_id: "machine-bob".into(),
+        config: Zeroizing::new("{}".into()),
+        leave_caches: true,
+    };
+    let (_, command) = capture_command(&plan);
+    let leave = command.find(LEAVE_CACHES).expect("caches are left out");
+    assert!(command.find(PREPARE_DISK).unwrap() < leave);
+    assert!(leave < command.find("launch-rust-recovery").unwrap());
+    // "Update computer" backs up a chat in use the same way.
+    plan.leave_caches = false;
+    assert!(!capture_command(&plan).1.contains(LEAVE_CACHES));
+
+    let home = tempfile::tempdir().unwrap();
+    let workspace = home.path().join("workspace");
+    let put = |relative: &str, text: &str| {
+        let file = workspace.join(relative);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    };
+    let tag = "Signature: 8a477f597d28d172789f06886806bc55\n";
+    let gone = [
+        ("node_modules/a/index.js", "x"),
+        ("web app/it's/node_modules/b/index.js", "x"),
+        ("web app/.next/page", "x"),
+        ("target/CACHEDIR.TAG", tag),
+        ("target/debug/object", "x"),
+    ];
+    let kept = [
+        ("src/main.rs", "x"),
+        // Committed on purpose.
+        ("vendored/node_modules/kept.js", "x"),
+        ("build/mine", "x"),
+        ("dist/mine", "x"),
+        // A file of that name alone doesn't make a folder a cache.
+        ("notes/CACHEDIR.TAG", "mine"),
+        // A built application needs what is inside it.
+        ("Some.app/Contents/node_modules/kept.js", "x"),
+    ];
+    for (file, text) in gone.iter().chain(&kept) {
+        put(file, text);
+    }
+    for args in [
+        &["init", "--quiet"][..],
+        &[
+            "add",
+            "--force",
+            "src/main.rs",
+            "vendored/node_modules/kept.js",
+        ],
+    ] {
+        let ran = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&workspace)
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(ran.success());
+    }
+    let run = || {
+        let script = LEAVE_CACHES
+            .replace("sudo -n -u zuse ", "")
+            .replace("/home/zuse", home.path().to_str().unwrap());
+        let ran = std::process::Command::new("sh")
+            .args(["-eu", "-c", &script])
+            .status()
+            .unwrap();
+        assert!(ran.success(), "never stops a backup");
+    };
+    run();
+    for (file, _) in gone {
+        assert!(!workspace.join(file).exists(), "{file} is made again");
+    }
+    for (file, _) in kept {
+        assert!(workspace.join(file).is_file(), "{file} stays");
+    }
+    // Git can't say whether these are tracked, so they stay.
+    std::fs::remove_dir_all(workspace.join(".git")).unwrap();
+    put("node_modules/a/index.js", "x");
+    run();
+    assert!(workspace.join("node_modules/a/index.js").is_file());
+    std::fs::remove_dir_all(&workspace).unwrap();
+    run();
 }
 
 /// Run the stop step against a fake supervisor (`ping` is its Python
@@ -160,6 +253,7 @@ fn capture_steps_name_their_failures() {
         workspace_id: "ws-bob".into(),
         source_machine_id: "machine-bob".into(),
         config: Zeroizing::new("{}".into()),
+        leave_caches: true,
     };
     let (_, command) = capture_command(&plan);
     for code in [

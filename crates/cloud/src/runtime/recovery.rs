@@ -143,6 +143,8 @@ pub struct CapturePlan {
     pub workspace_id: String,
     pub source_machine_id: String,
     pub config: Zeroizing<String>,
+    /// Remove what can be made again from the computer first ([`LEAVE_CACHES`]).
+    pub leave_caches: bool,
 }
 /// Internal seam: the only production adapter is
 /// [`crate::runtime::provider::RuntimeProvider`], which translates these calls
@@ -267,6 +269,8 @@ impl RuntimeControl {
             workspace_id: required(row, "workspace_id")?.into(),
             source_machine_id: a.source_sandbox_id.clone(),
             config: Zeroizing::new(config.to_string()),
+            // "Update computer" backs up a chat in use, which keeps them.
+            leave_caches: row["desired_state"] == "archived",
         })
     }
     /// Expiry only admits a recovery job. It never independently authorizes destruction.
@@ -633,7 +637,7 @@ pub(super) fn capture_command(plan: &CapturePlan) -> (String, String) {
     let directory = format!("/var/lib/zuse/recovery/{}", plan.operation_id);
     let command = format!(
         // Each step names its own failure: the last stderr line is the logged reason.
-        "set -eu\nsudo -n install -d -o zuse -g zuse -m 700 {} || {{ echo recovery_status_directory_failed >&2; exit 1; }}\nsudo -n install -o zuse -g zuse -m 600 {} {}/config.json || {{ echo recovery_config_install_failed >&2; exit 1; }}\nsudo -n rm -- {} || {{ echo recovery_config_cleanup_failed >&2; exit 1; }}\nsudo -n rm -f -- {}/failed || {{ echo recovery_failed_marker_reset_failed >&2; exit 1; }}\n{}{}sudo -n -u zuse /usr/local/lib/zuse/launch-rust-recovery {}",
+        "set -eu\nsudo -n install -d -o zuse -g zuse -m 700 {} || {{ echo recovery_status_directory_failed >&2; exit 1; }}\nsudo -n install -o zuse -g zuse -m 600 {} {}/config.json || {{ echo recovery_config_install_failed >&2; exit 1; }}\nsudo -n rm -- {} || {{ echo recovery_config_cleanup_failed >&2; exit 1; }}\nsudo -n rm -f -- {}/failed || {{ echo recovery_failed_marker_reset_failed >&2; exit 1; }}\n{}{}{}sudo -n -u zuse /usr/local/lib/zuse/launch-rust-recovery {}",
         quote(&directory),
         quote(&staged),
         quote(&directory),
@@ -641,6 +645,7 @@ pub(super) fn capture_command(plan: &CapturePlan) -> (String, String) {
         quote(&directory),
         STOP_PARKED_RUNTIME,
         PREPARE_DISK,
+        if plan.leave_caches { LEAVE_CACHES } else { "" },
         quote(&plan.operation_id)
     );
     (staged, command)
@@ -661,6 +666,33 @@ pub(super) fn capture_command(plan: &CapturePlan) -> (String, String) {
 /// `cd /` first: `find -exec` changes nothing when the task user cannot enter
 /// the directory the command starts in.
 pub(super) const PREPARE_DISK: &str = "(cd / && sudo -n -u zuse find /home/zuse -xdev -type d ! -perm -u+w -exec chmod u+w {} + && sudo -n -u zuse rm -rf /home/zuse/.zuse-data/harnesses) || { echo recovery_prepare_disk_failed >&2; exit 1; }\n";
+/// Remove what tools make again on their own before an archived chat's
+/// capture: installed packages, build output and caches. They were most of the
+/// largest backups (up to 10 GB for one chat).
+///
+/// The folders an archived chat on a person's own computer leaves out
+/// (`zuse_engine::archives::rebuildable_dir`): names no one uses for their own
+/// work, or a folder that says it is a cache (`CACHEDIR.TAG`). A folder with
+/// files the repository tracks stays, and so does one Git can't answer for.
+/// Nothing here ever stops a backup: what isn't removed in time is backed up.
+///
+/// The inner script is an argument because `find` refuses a second `{}`.
+pub(super) const LEAVE_CACHES: &str = r#"leave='kind=$1; shift
+export GIT_LITERAL_PATHSPECS=1
+for dir do
+  if [ "$kind" = tagged ]; then
+    [ "$dir" != ./CACHEDIR.TAG ] || continue
+    [ "$(head -c 43 "$dir")" = "Signature: 8a477f597d28d172789f06886806bc55" ] || continue
+    dir=${dir%/*}
+  fi
+  tracked=$(git -C "${dir%/*}" ls-files -- "${dir##*/}") || continue
+  [ -n "$tracked" ] || rm -rf -- "$dir"
+done'
+sudo -n -u zuse timeout 30 sh -c 'cd /home/zuse/workspace || exit
+find . -xdev -type d \( \( -name "*.app" -o -name .git \) -prune -o \( -name node_modules -o -name DerivedData -o -name .next -o -name .nuxt -o -name .turbo -o -name .venv -o -name .gradle \) -prune -exec sh -c "$1" sh named {} + \)
+find . -xdev -type d \( -name "*.app" -o -name .git \) -prune -o -type f -name CACHEDIR.TAG -exec sh -c "$1" sh tagged {} +
+' sh "$leave" 2>/dev/null || true
+"#;
 /// Stop a runtime that is still alive before capture.
 ///
 /// A computer slept with memory keeps its runtime process parked in memory,

@@ -9,6 +9,7 @@ use std::sync::Arc;
 pub const HEAD_LIMIT: usize = 1024 * 1024;
 pub const HOT_HEAD_LIMIT: usize = 256 * 1024;
 pub const PAGE_LIMIT: usize = 4 * 1024 * 1024;
+const COPY_MISSING: &str = "cloud_transcript_checkpoint_missing";
 pub use zuse_cloud_projection::{Cursor, Upload};
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -169,6 +170,22 @@ impl Store {
         query: ReadQuery,
         page: bool,
     ) -> Result<Value, ApiError> {
+        let read = || self.transcript_read_saved(access, id, session, &query, page);
+        match read().await {
+            // A newer copy was saved while this one was being fetched, and the
+            // replaced one is deleted: read the newer.
+            Err(error) if error.code == COPY_MISSING => read().await,
+            result => result,
+        }
+    }
+    async fn transcript_read_saved(
+        &self,
+        access: &Access,
+        id: &str,
+        session: &str,
+        query: &ReadQuery,
+        page: bool,
+    ) -> Result<Value, ApiError> {
         let workspace = self.workspace(access, id).await?;
         if matches!(
             workspace.row["state"].as_str(),
@@ -275,7 +292,7 @@ impl Store {
             return if page {
                 Ok(empty)
             } else {
-                Err(ApiError::unavailable("cloud_transcript_checkpoint_missing"))
+                Err(ApiError::unavailable(COPY_MISSING))
             };
         }
         let stored_ciphertext = bytes
