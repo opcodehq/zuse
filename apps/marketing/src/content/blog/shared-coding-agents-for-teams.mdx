@@ -1,0 +1,146 @@
+---
+title: "Shared coding agents for engineering teams: who can pick up a task"
+seoTitle: "Shared coding agents: pick up a teammate's task"
+description: "Which coding agents let a teammate continue your task with its context, and which plan and split work into pull requests. Devin, Copilot, Factory and Zuse."
+date: "2026-12-31"
+updated: "2026-12-31"
+category: "Guide"
+related: ["share-a-coding-agent-with-your-team", "best-ai-coding-agents-for-slack", "ai-interns-with-shared-team-memory"]
+timeToRead: "8 min read"
+authorName: "Zuse team"
+authorRole: "Product and engineering"
+authorAvatar: "/app-icon.png"
+labels: [{ name: "Comparison", hex: "#c9f34e" }]
+faq:
+  - q: "Can a teammate continue my coding agent's task?"
+    a: "In several tools, yes, but only when the share lets them send messages. In Zuse, share a cloud chat with Write access and your teammate can send the next message, or they can mention @Zuse in the Slack thread. Factory multiplayer sessions and Grok Build cloud agents with team follow-ups also let teammates steer. A Copilot cloud agent session shared on GitHub is view-only."
+  - q: "Can I hand off a chat that runs on my laptop?"
+    a: "Not in Zuse. A link to a chat on your own computer is watch-only, so the person who opens it can follow along but can't write in it. Handoff in Zuse works for cloud chats in a team workspace."
+  - q: "Which agent can plan a project and split it into pull requests for my team?"
+    a: "A Devin Bot plans the work for an outcome and starts a Devin session for each piece, and you can share the Bot with teammates. A Zuse Intern keeps a backlog of issues and hands code changes to worker threads, and in a team workspace the whole team can message it, but Interns are experimental and off by default. Claude Code Projects also split related work into parallel sessions, but a project belongs to one user and can't be shared."
+  - q: "Does a shared agent use my account or my teammate's?"
+    a: "It depends on the tool and on how the work is shared. In a shared Zuse chat, each message runs as the person who sent it, while a Zuse team Intern always works as its owner. Factory multiplayer sessions run as an Agent Profile, and a Devin Bot runs with its own connections."
+  - q: "How much do team plans for shared coding agents cost?"
+    a: "Devin Teams is $80 a month with shared on-demand credits for up to 100 members. Factory Teams is $60 a month per team plus $40 a month per person, for up to 10 seats. Zuse Cloud is $1 for the first week, then $20 a month, and a Zuse team workspace shares one pool of cloud usage."
+---
+
+import AnswerTiles from "@/components/blog/kit/AnswerTiles.astro";
+
+**Short answer:** a teammate can pick up an agent's task and keep steering it in Devin on its Teams plan, Factory, Grok Build cloud agents, Copilot in Slack or Microsoft Teams, and Zuse. In Claude Tag, anyone in a Slack channel can tag Claude and hand it work. The catch is that some sharing is view-only: a Copilot cloud agent session shared on GitHub, and a Claude Code session shared by link, can be read but not steered. For planning a project and splitting it into pull requests, look at Devin Bots and Zuse Interns, and check whether the planner can be shared with your team.
+
+Pick by three things: whether your teammate can send messages or only read, whose access the shared work runs with, and where your team already talks. We make Zuse.
+
+<AnswerTiles
+	label="Which one fits"
+	tiles={[
+		{ icon: "handoff", when: "A teammate should continue your cloud chat", pick: "Zuse, Factory or Grok Build" },
+		{ icon: "chat", when: "Your team works in Slack", pick: "Claude Tag, Copilot or Zuse" },
+		{ icon: "branch", when: "You want a shared planner that splits work", pick: "Devin Bots or Zuse Interns" },
+		{ icon: "review", when: "Teammates only need to watch", pick: "Copilot or Claude Code" },
+	]}
+/>
+
+## Which tool fits your situation
+
+| Your situation | Pick | Why |
+| --- | --- | --- |
+| You want a teammate to continue a cloud chat you started | Zuse, Factory or Grok Build | A Zuse cloud chat shared with Write lets the teammate send messages. Factory members with write access can steer a multiplayer session. Grok Build lets a teammate follow up when the team's Team Followups setting allows it. |
+| Your team hands work to agents from Slack | Claude Tag, Copilot, Grok Build or Zuse | Anyone in a Slack channel can tag Claude and hand it work. In Zuse, a teammate continues someone else's task by mentioning @Zuse in a reply. |
+| You want one agent to plan a project and split it into pull requests for the team | Devin Bots or Zuse Interns | A Devin Bot plans the work and starts a session for each piece, and a Bot can be shared. A Zuse team Intern is shared with the whole team. |
+| Teammates only need to see what an agent did | GitHub Copilot or Claude Code | Copilot cloud agent sessions are shared by default with anyone who has access to the repository, for viewing. A shared Claude Code session can be read by the people who receive it. |
+| Your team works in Microsoft Teams | Devin, Copilot or Grok Build | A Devin group chat is linked to one session shared by everyone in it; Devin's Microsoft Teams integration needs a Devin Enterprise plan. In Copilot in Teams, anyone in the conversation can help plan or steer. |
+| You want unpushed local changes to come along in the handoff | Factory | When you share a personal Factory session, the shared copy can carry your uncommitted and unpushed code changes. |
+
+## At a glance
+
+| Tool | Can a teammate continue a task? | Shared planner | Whose access the work uses | Team price |
+| --- | --- | --- | --- | --- |
+| [Devin](https://devin.ai/pricing) | Multiplayer sessions on Teams; a Microsoft Teams group chat shares one session (needs Devin Enterprise) | Devin Bots, which can be shared | A Bot runs with its own connections | Teams $80/month |
+| [GitHub Copilot](https://docs.github.com/en/copilot/how-tos/use-copilot-agents/manage-agents) | View-only on GitHub; steer in Slack or Teams with repository write access | — | Its app identity in shared Slack threads and channels | Business $19 per seat/month |
+| [Codex cloud](https://learn.chatgpt.com/docs/third-party/slack) | In Slack, only with the same account | — | The account that runs the task | ChatGPT Business $20 per user/month, billed annually |
+| [Claude](https://code.claude.com/docs/en/share-sessions) | Shared sessions are for reading; anyone in a Slack channel can tag Claude | Claude Code Projects, which can't be shared | — | Team standard seat $20/month, billed annually |
+| [Grok Build](https://cursor.com/docs/cloud-agent) (formerly Cursor) | Team follow-ups, if the team setting allows and the teammate has repository access | — | A team-owned service account on shared surfaces; each message uses the sender's billing | Premium $30/month |
+| [Factory](https://docs.factory.ai/factory-app/multiplayer-sessions) | Multiplayer sessions; members with write access can steer | — | An Agent Profile, not a person | Teams $60/month per team plus $40/month per person |
+| Zuse | Cloud chat shared with Write; in Slack, a teammate mentions @Zuse | Team Intern, experimental | Shared chat: the sender. Team Intern: its owner | Cloud $1 first week, then $20/month |
+
+## Read-only sharing and steering are different things
+
+"Shared" means two different things across these tools. Some shares let a teammate read the conversation. Others let them send the next message, which is what picking up a task needs.
+
+**View-only.** [Copilot cloud agent sessions](https://docs.github.com/en/copilot/how-tos/use-copilot-agents/manage-agents) are shared by default with anyone who has access to the repository. People they're shared with can view the prompts, responses and file changes, but can't steer or modify the session. [Claude Code](https://code.claude.com/docs/en/share-sessions) lets you share a cloud session or a Remote Control session with a link so other people can read the conversation. In Zuse, a chat shared with Read access opens read-only for your teammate.
+
+![Zuse docs page "Share a link to a chat", whose Goal says people who open the link "need only a browser, and they can't write in the chat", and whose Applicability says "Cloud chats are shared with people in your workspace from the same Share button."](/blog/shared-coding-agents-for-teams/zuse-share-chat-docs.png)
+
+*Zuse docs on sharing a chat: a link to a chat on your computer lets people watch, and they can't write in it.*
+
+**Steering.** In Zuse, share a cloud chat with Write access, and your teammate can send the next message. In [Factory](https://docs.factory.ai/factory-app/multiplayer-sessions), several people work in one Droid session, and members with write access can send messages and steer Droid while it works. [Grok Build](https://cursor.com/docs/cloud-agent/settings) lets team members send follow-ups to a teammate's cloud agent to pick up where they left off, when the team's Team Followups setting allows it. Teams default to allowing this, except Enterprise teams, where it defaults to service-account agents only. The teammate also needs their own access to the repository.
+
+![Factory docs page "Multiplayer Sessions", saying "Members with write access can send messages and steer Droid while it works" and listing Shared identity, Shared transcript, Shared control and Shared workspace.](/blog/shared-coding-agents-for-teams/factory-multiplayer-sessions.png)
+
+*Factory's multiplayer sessions docs: members with write access can send messages and steer Droid while it works.*
+
+**From Slack.** In Copilot, only users with write access to every repository in the session can steer it, though any participant can add input. In Codex, related requests in the same Slack thread continue the task only when they use the same account, and a request from another account may start a separate task. In [OpenHands](https://docs.openhands.dev/openhands/usage/cloud/slack-installation), only the user who started a conversation can send follow-ups. In Zuse, the person who started a task can reply in the thread without a mention, and a teammate continues it by mentioning @Zuse in their reply.
+
+![Zuse docs page "Start a task from Slack", with step 7: "To continue, reply in the same thread. If someone else started it, mention @Zuse in your reply."](/blog/shared-coding-agents-for-teams/zuse-slack-start-task.png)
+
+*Zuse's Slack task guide, step 7: if someone else started the task, mention @Zuse in your reply to continue it.*
+
+## Whose account the shared work runs as
+
+When a teammate steers an agent, the work runs with someone's access. Check whose before you share.
+
+- **Zuse shared chat.** Messages in a shared chat run as the person who sent them. Only the person who started the chat can change who has access. People with Write access can use the sharer's personal secrets and plugins on that computer, so share Write only with people you trust with those.
+- **Zuse team Intern.** A team Intern always works as its owner, with the owner's GitHub access and agent accounts, whoever sends the message. Only its owner manages it.
+- **Zuse from Slack, unlinked accounts.** In a team, requests from people who haven't connected a Zuse account run on the account of whoever connected Slack, and use the team's plan.
+- **Devin Bot.** A Bot works with its own access, not the access of whoever messages it.
+- **Factory.** A multiplayer session doesn't run as any one person. It runs as an Agent Profile.
+- **Grok Build.** Agents started from shared surfaces like Slack run under a team-owned service account by default, so personal secrets stay off the machine. Every message still uses the sender's own billing and pull request credit. Grok Build warns that a personal agent runs on a machine holding its creator's personal secrets, so letting teammates follow up means another user can tell the agent to read those.
+- **Copilot.** In a shared Slack thread or channel, Copilot opens pull requests under its app identity rather than your personal account.
+
+## Agents that plan a project and split it into pull requests
+
+Devin Bots and Zuse Interns each take a larger goal, split it into pieces and run the pieces separately. The question for a team is whether teammates can work with that coordinator too.
+
+**Devin Bots.** Give a [Devin Bot](https://docs.devin.ai/work-with-devin/bots) an outcome to own, and it plans the work, starts Devin sessions and keeps going until it's done. Each piece runs in its own child session with its own machine. You can [share a Bot](https://docs.devin.ai/work-with-devin/bots/access-and-security) so other people work with the same Bot, with one conversation, one memory and one set of connections. People with "Can use" can message the Bot and direct its sessions. A new Bot is private to its creator until it's shared. Bots and multiplayer sessions come with Devin Teams; Free, Pro and Max are single-user plans.
+
+**Zuse Interns.** An Intern is a coordinator with a backlog of issues. It hands code changes to worker threads, and each thread keeps its own computer, agent, checkout and history. You can open or merge the pull request from the Intern's panel. In a team workspace, an Intern is shared with the whole team, and teammates can message it in Slack or the app. Interns in a workspace share team memory. The limits: Interns are experimental and off by default, behind **Settings → Experimental → Interns**, and a team Intern always acts as its owner.
+
+**Claude Code Projects.** A [project](https://code.claude.com/docs/en/claude-projects) is one ongoing conversation where Claude coordinates related work and starts a thread for each task. A project belongs to one user and can't be shared with another user, so it suits one person planning their own work, not a team sharing a plan.
+
+## What each team pays
+
+| Tool | Team price |
+| --- | --- |
+| Devin | Teams $80/month, with shared on-demand credits for up to 100 members |
+| GitHub Copilot | Business $19 per granted seat/month; Enterprise $39 per granted seat/month |
+| Codex cloud | ChatGPT Business $20 per user/month billed annually, $25 monthly |
+| Claude | Team standard seat $20/month billed annually, $25 monthly; Premium $100 or $125 |
+| Grok Build | Premium $30/month for personal use; cloud agents need Premium or higher, Teams, Enterprise or a legacy paid plan |
+| Factory | Teams $60/month per team plus $40/month per person, up to 10 seats |
+| OpenHands | Teams (self-hosted) $500/month with 10 users included, plus $50/month per extra seat |
+| Zuse | Local free during beta; Cloud $1 first week, then $20/month; Cloud Max $50, $100 or $200/month |
+
+A Zuse team workspace shares one pool of cloud usage, split by who sent each turn, and owners can set a monthly limit per member. Model usage runs on your own agent subscriptions. Team workspaces without a plan work on members' own computers, and cloud computers need a plan. Zuse team workspaces are in [early access](/teams).
+
+## Zuse for team handoff
+
+In a Zuse team workspace, cloud chats are private until their creator shares them, as Read or Write, with named people or everyone in the workspace.
+
+![Zuse for teams page section "The context stays with the work.", with steps "Start a cloud task", "Review the conversation and diff" and "A teammate continues the chat", and cards titled "Pick up where a teammate left off.", "Set up once. Build together.", "Give people the access they need." and "Keep cloud spending in view."](/blog/shared-coding-agents-for-teams/zuse-teams-handoff.png)
+
+*The Zuse for teams page: "Pick up where a teammate left off."*
+
+For the setup steps, see [how to share a coding agent with your team](/blog/share-a-coding-agent-with-your-team). For Slack agents side by side, see [the best AI coding agents for Slack](/blog/best-ai-coding-agents-for-slack).
+
+## Who should not pick Zuse
+
+- **You need to hand off a chat that runs on your laptop.** A Zuse link to a chat on your own computer is watch-only. Factory can share a personal session as a shared copy that carries unpushed changes.
+- **You don't want teammates to reach your personal secrets and plugins.** People with Write access to a shared Zuse chat can use the sharer's personal secrets and plugins on that computer. Grok Build runs agents started from shared surfaces under a team-owned service account by default, so personal secrets stay off the machine.
+- **You want a shared planner that isn't experimental.** Zuse Interns are experimental and off by default. Devin Bots come with the Teams plan and can be shared.
+- **You don't want a shared agent to act with its owner's access.** A Zuse team Intern always works as its owner. A Devin Bot runs with its own connections, and a Factory multiplayer session runs as an Agent Profile.
+- **You want to steer agents from Jira, Linear or Microsoft Teams.** Grok Build cloud agents let teammates steer the same agent from Slack, Microsoft Teams, Jira, Linear and GitHub.
+- **You want questions and approvals answered inside Slack.** In Zuse, questions and approvals that need a person still have to be answered in Zuse.
+
+## Next step
+
+Pick one unfinished cloud chat and share it with one teammate using Write access, then ask them to send the next message. The steps are in [how to share a coding agent with your team](/blog/share-a-coding-agent-with-your-team), and the Slack side is in the [Slack task guide](https://docs.zuse.sh/how-to/slack-start-task).

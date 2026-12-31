@@ -98,7 +98,7 @@ Don't pass around one person's login. Use a team plan or a company API key, and 
 
 ## How it works in Zuse
 
-We make Zuse, so here's what you can and can't share today. Team workspaces are in [early access](/teams), and Slack tasks are only in the preview release.
+We make Zuse, so here's what you can and can't share today. Team workspaces are in [early access](/teams).
 
 **You can:**
 
@@ -106,15 +106,12 @@ We make Zuse, so here's what you can and can't share today. Team workspaces are 
 - Share machine setup, secrets, plugins and instructions with the workspace.
 - Share workspace-wide team memory across all Interns and members (`TEAM.md`, `knowledge/`, and `decisions/`), so conventions learned by one Intern carry over to the rest. See [AI interns with shared team memory](/blog/ai-interns-with-shared-team-memory).
 - Use one pool of cloud minutes, with a cap for each member.
+- Share one Intern coordinator with the team. Interns are Zuse's experimental agents, off by default, that plan work and hand it to worker threads. In a team workspace, an Intern is shared with the whole team: teammates can message it in Slack or the app, only its owner manages it, and it always works as its owner.
+- Continue a teammate's task from Slack. Reply in the same thread and mention **@Zuse**; only the person who started the task can leave the mention out.
 
 Each message is recorded as the person who sent it and uses their share of the minutes. There's no seat charge. For the AI itself, people connect their own Claude, Codex or Grok account, or an admin adds a shared API key for the workspace.
 
-**You can't yet:**
-
-- Share one Intern coordinator with the team. Interns are Zuse's experimental agents that plan work and hand it to worker threads; while their shared team memory is workspace-wide, a cloud Intern itself is still private to its creator.
-- Continue a teammate's task from Slack. Open the shared chat in Zuse instead.
-
-If the whole team needs to steer one agent from Slack today, Claude Tag or Capy is a better fit. We compare them in [coding agents for Slack](/blog/best-ai-coding-agents-for-slack).
+We compare Slack agents, including Claude Tag and Capy, in [coding agents for Slack](/blog/best-ai-coding-agents-for-slack).
 
 ## A safe first week
 

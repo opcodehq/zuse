@@ -164,8 +164,8 @@ If you run Interns on Zuse Cloud, you can also right-click an Intern to link it 
 Interns and shared team memory are useful right now, but there are clear limits to know before rolling them out to a whole engineering org:
 
 - **Experimental flag.** Interns are still off by default behind **Settings -> Experimental -> Interns**.
-- **One creator per cloud Intern.** While `/team-memory/` is shared across an organization workspace, an individual cloud Intern coordinator is still private to its creator today.
-- **Slack limits.** `@Zuse` Slack tasks are in Zuse's preview release, only the person who started a `@Zuse` task can continue it from Slack (teammates continue shared chats in Zuse), and cloud repositories must be on GitHub.
+- **Team Interns are shared, and act as their owner.** In a team workspace, an Intern is shared with the whole team. Teammates can message it in Slack or the app, but only its owner manages it, and it always works as its owner, with the owner's GitHub access and agent accounts.
+- **Slack limits.** A teammate continues someone else's `@Zuse` task from Slack by mentioning `@Zuse` in a reply; the person who started it can reply without the mention. Cloud repositories must be on GitHub.
 - **No Plan mode in coordinator chats.** Worker threads use normal Zuse permissions and worktrees, but Plan mode is not available inside the coordinator chat itself.
 
 <Callout title="When to skip this for now">
