@@ -1838,6 +1838,10 @@ impl DocHost {
     pub(crate) fn set_managed_recovery(&self) {
         self.inner.managed_recovery.store(true, Ordering::Release);
     }
+    /// Whether this engine runs on a cloud computer.
+    pub(crate) fn managed_recovery(&self) -> bool {
+        self.inner.managed_recovery.load(Ordering::Acquire)
+    }
     /// Managed task v2 execution comes only from authenticated API mailboxes;
     /// peer-editable documents remain a presentation/synchronization surface.
     pub(crate) fn require_canonical_cloud_commands(&self) {
