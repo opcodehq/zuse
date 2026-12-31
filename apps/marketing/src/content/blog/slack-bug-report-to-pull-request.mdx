@@ -3,7 +3,7 @@ title: "How to turn a Slack bug report into a pull request"
 seoTitle: "Turn Slack bug reports into pull requests with AI"
 description: "A simple way to go from a bug report in Slack to a reviewed fix: what to ask for, a message to copy, how to check the result and when to automate it."
 date: "2026-12-16"
-updated: "2026-12-21"
+updated: "2026-12-31"
 category: "Guide"
 related: ["ai-interns-with-shared-team-memory", "best-ai-coding-agents-for-slack", "review-diffs-from-multiple-agents"]
 timeToRead: "4 min read"
@@ -17,7 +17,7 @@ labels:
   ]
 faq:
   - q: "Can an AI agent turn Slack messages into pull requests automatically?"
-    a: "Yes. Some agents can start from a Slack message without being mentioned, such as Capy's automations. Start by mentioning the agent yourself, and only automate a channel once its fixes are usually good."
+    a: "Yes. Some agents can start from a Slack message without being mentioned, such as Capy's automations. In Zuse, an experimental Intern on Zuse Cloud linked to the channel can pick up new messages on its check-ins, which run hourly by default. Start by mentioning the agent yourself, and only automate a channel once its fixes are usually good."
   - q: "What should I put in a bug report for a coding agent?"
     a: "Say what happened, what should have happened, how to reproduce it, and where the code lives. Then say what to send back: the cause, a test that fails without the fix, and a pull request."
   - q: "Should the agent merge its own fix?"
@@ -120,7 +120,7 @@ If you want ongoing bug triage instead of one-off mentions, you can link an expe
 
 It's tempting to send every message in `#bugs` to an agent. Try it by hand for a week or two first, and count how many pull requests you merge with no big changes.
 
-If most of them are good, you can automate. Some agents can start from a new Slack message, such as [Capy's automations](https://docs.capy.ai/automations). Set a daily limit, so a noisy day doesn't turn into a pile of pull requests nobody has time to review.
+If most of them are good, you can automate. Some agents can start from a new Slack message, such as [Capy's automations](https://docs.capy.ai/automations). Zuse can too: link an experimental Intern on Zuse Cloud to `#bugs`, and its check-ins (hourly by default) wake it when the channel has new messages. Set a daily limit, so a noisy day doesn't turn into a pile of pull requests nobody has time to review.
 
 Some reports should still go to a person first: anything about security, lost data, or a bug nobody can repeat.
 
