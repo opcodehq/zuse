@@ -6056,9 +6056,10 @@ async fn encrypted_transcript_publication_and_archived_reads_preserve_original_c
     let key =
         zuse_cloud::transcript::formatted_key("ws-bob", "session-bob", 2, &cursor, None, true);
     objects
-        .put(&key, native.ciphertext.as_bytes())
-        .await
-        .unwrap();
+        .bytes
+        .lock()
+        .unwrap()
+        .insert(key.clone(), native.ciphertext.clone().into_bytes());
     sqlx::query("UPDATE api_cloud_transcript_checkpoints SET runtime_generation=2,stream_epoch='native',stream_version=3,object_key=$1,ciphertext_sha256=$2,ciphertext_bytes=$3,rust_hot_head=NULL")
         .bind(&key)
         .bind(&native.ciphertext_sha256)
