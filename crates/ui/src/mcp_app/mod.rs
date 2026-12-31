@@ -316,6 +316,11 @@ impl McpApp {
     /// The row is far away: let the page finish what it is doing, then let go
     /// of it. It starts again from its last result.
     pub fn close(&mut self, cx: &mut Context<Self>) {
+        if let Some(page) = self.page.as_ref() {
+            page.browser.update(cx, |browser, cx| {
+                browser.set_presentation(Presentation::Hidden, cx);
+            });
+        }
         if let Some(page) = self.page.as_ref().filter(|_| self.started) {
             page.host.shell.send(&json!({ "type": "close" }));
             // Nothing else holds the view now, and its page may still call.

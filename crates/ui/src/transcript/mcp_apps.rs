@@ -60,8 +60,10 @@ pub(super) struct McpApps {
 }
 
 impl McpApps {
-    pub fn clear(&mut self) {
-        self.views.clear();
+    pub fn clear(&mut self, cx: &mut App) {
+        for (_, view) in self.views.drain() {
+            view.update(cx, |view, cx| view.close(cx));
+        }
     }
 
     /// Let go of the views whose rows are far away.

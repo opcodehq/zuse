@@ -60,6 +60,12 @@ impl HtmlVisual {
         view
     }
 
+    pub(crate) fn close(&mut self, cx: &mut Context<Self>) {
+        if let Some(preview) = self.preview.take() {
+            preview.browser.update(cx, |browser, cx| browser.close(cx));
+        }
+    }
+
     fn load(&mut self, cx: &mut Context<Self>) {
         let state = self.state.read(cx);
         let Some(engine) = state.engine().cloned() else {

@@ -5145,9 +5145,11 @@ impl Transcript {
     }
 
     /// Let go of the embedded pages: the chat is off screen.
-    pub(crate) fn release_embedded_pages(&mut self) {
-        self.html_visuals.clear();
-        self.mcp_apps.clear();
+    pub(crate) fn release_embedded_pages(&mut self, cx: &mut Context<Self>) {
+        for (_, frame) in self.html_visuals.drain() {
+            frame.update(cx, |frame, cx| frame.close(cx));
+        }
+        self.mcp_apps.clear(cx);
     }
 
     /// A read-only transcript over one SUBAGENT doc (right-pane tab). The
@@ -6857,7 +6859,7 @@ impl Transcript {
             }
             self.dismiss_selection_annotation(cx);
             crate::markdown::selection::clear_surface(cx.entity_id().as_u64());
-            self.release_embedded_pages();
+            self.release_embedded_pages(cx);
             self.clear_strip_images(cx);
             self.chat_id = selected;
             self.leave_search_result(cx);
@@ -15848,8 +15850,13 @@ impl Render for Transcript {
         self.user_markdown
             .retain(|id, _| self.recent_cache_set.contains(id));
         // Release embedded browser pages once their rows leave the viewport.
-        self.html_visuals
-            .retain(|id, _| self.rendered_rows.contains(id));
+        self.html_visuals.retain(|id, frame| {
+            let keep = self.rendered_rows.contains(id);
+            if !keep {
+                frame.update(cx, |frame, cx| frame.close(cx));
+            }
+            keep
+        });
         self.mcp_apps.retain(&self.rendered_rows, cx);
         self.rendered_rows.clear();
         // The working line rides in the last row, whose height the list

@@ -107,11 +107,16 @@ impl ProjectArchive {
         }
     }
     pub fn on_hidden(&mut self, cx: &mut Context<Self>) {
+        self.release_embedded_pages(cx);
         self.clear_files();
         self.revision = self.revision.wrapping_add(1);
         self.read = None;
         self.reading = false;
         cx.notify();
+    }
+    pub(crate) fn release_embedded_pages(&self, cx: &mut App) {
+        self.transcript
+            .update(cx, |transcript, cx| transcript.release_embedded_pages(cx));
     }
     pub fn on_visible(&mut self, cx: &mut Context<Self>) {
         if let Some(id) = self.session.clone() {
