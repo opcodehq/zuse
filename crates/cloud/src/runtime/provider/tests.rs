@@ -448,6 +448,7 @@ async fn all_recovery_adapters_keep_capabilities_private_and_preserve_original_r
             workspace_id: "task-id".into(),
             source_machine_id: "source".into(),
             config: zeroize::Zeroizing::new("fixture-private-archive-capability".into()),
+            leave_caches: true,
         };
         RecoveryProvider::capture(&adapter, &plan).await.unwrap();
         RecoveryProvider::stop_capture(&adapter, "source", "archive-id")
@@ -470,7 +471,12 @@ async fn all_recovery_adapters_keep_capabilities_private_and_preserve_original_r
             assert_eq!(bytes, b"fixture-private-archive-capability");
         }
         drop(uploads);
-        assert_eq!(remote.commands.lock().unwrap().len(), 4);
+        let commands = remote.commands.lock().unwrap().clone();
+        assert_eq!(commands.len(), 4);
+        // Only the archived computer loses its caches, never a restored one.
+        let cleared = |c: &str| c.contains(super::super::recovery::LEAVE_CACHES);
+        assert_eq!(commands.iter().filter(|(_, c)| cleared(c)).count(), 1);
+        assert!(cleared(&commands[0].1));
         for receipt in [
             RecoveryProvider::wake_receipt(&adapter, "source", &MachineState::Paused)
                 .await

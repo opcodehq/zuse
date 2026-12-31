@@ -206,6 +206,10 @@ pub fn activate(core: &EngineCore, boot: &CloudRuntimeBootstrap, d: &Directive) 
         d.action == Action::Resume && matches!(d.phase.as_str(), "waking" | "launching" | "ready"),
         "runtime_lifecycle_directive_invalid"
     );
+    reopen(core, boot)
+}
+/// The chat and its tabs are archived no more.
+pub fn reopen(core: &EngineCore, boot: &CloudRuntimeBootstrap) -> Result<()> {
     for id in family(core, boot)? {
         core.workspace.set_chat_archived(&id, false)?;
     }

@@ -1194,6 +1194,9 @@ impl RuntimeControl {
         if build["settings"]["rustToolOutputVersion"] == 1 {
             config["rustToolOutputVersion"] = json!(1);
         }
+        if build["settings"]["rustSavedCheckoutVersion"] == 1 {
+            config["rustSavedCheckoutVersion"] = json!(1);
+        }
         if build["settings"]["rustMemorySleepVersion"] == 1 {
             config["rustMemorySleepVersion"] = json!(1);
         }

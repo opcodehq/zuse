@@ -4,6 +4,7 @@ mod files;
 #[cfg(test)]
 mod tests;
 mod transport;
+use crate::saved_checkout;
 use aes_gcm::{
     Aes256Gcm, KeyInit, Nonce,
     aead::{Aead, Payload},
@@ -320,6 +321,8 @@ pub struct Recovery {
     binding: Binding,
     layout: Layout,
     key: Key,
+    /// Leave to GitHub what it can give back ([`saved_checkout`]).
+    changes_only: bool,
     _data_lock: crate::DataLock,
     _engine_lock: zuse_engine::InstanceLock,
 }
@@ -356,9 +359,26 @@ impl Recovery {
             binding,
             layout,
             key,
+            changes_only: false,
             _data_lock: data_lock,
             _engine_lock: engine_lock,
         })
+    }
+    pub fn changes_only(mut self, changes_only: bool) -> Self {
+        self.changes_only = changes_only;
+        self
+    }
+    /// The part of the checkout to hold, with the rest described in `saved`.
+    /// `None` holds all of it: nobody asked for less, a checkout this can't
+    /// describe, or one whose rest never came back from GitHub, which is
+    /// already as small and is held with its description.
+    fn leave_out(&self, saved: &Path) -> Option<saved_checkout::Kept> {
+        if !self.changes_only || saved_checkout::pending(&self.layout.home) {
+            return None;
+        }
+        saved_checkout::leave_out(&self.layout.data, &self.layout.repositories, saved)
+            .inspect_err(|error| eprintln!("recovery: keeping the whole checkout ({error})"))
+            .ok()
     }
     fn manifest(&self) -> PathBuf {
         self.layout.work.join("manifest.json")
@@ -483,7 +503,16 @@ impl Recovery {
         // moves while it reads, so this matches what the archive holds.
         let source = files::source_digest(&self.layout)?;
         let archive = self.layout.work.join("capture.tar.gz");
-        files::capture(&self.layout, &archive)?;
+        let saved = self.layout.work.join(saved_checkout::ROOT);
+        let kept = self.leave_out(&saved);
+        files::capture(
+            &self.layout,
+            &archive,
+            kept.as_ref().map(|kept| (kept, saved.as_path())),
+        )?;
+        if saved.exists() {
+            std::fs::remove_dir_all(&saved)?;
+        }
         let verify = self.layout.work.join("capture-verification");
         files::extract(&archive, &verify)?;
         files::validate_stage(&verify, &self.binding)?;
@@ -669,6 +698,9 @@ struct Config {
     key: Secret,
     mode: String,
     expires_at_ms: i64,
+    /// The computer this backup would start on can put the rest back.
+    #[serde(default)]
+    changes_only: bool,
 }
 fn repositories_default() -> PathBuf {
     PathBuf::from("/home/repos")
@@ -711,7 +743,8 @@ pub async fn run(data: PathBuf, raw: &str) -> Result<Outcome> {
         layout,
         Key::parse(&config.key.0)?,
         inherited,
-    )?;
+    )?
+    .changes_only(config.changes_only);
     let remote = Remote::new(&config.url, &config.token.0)?;
     let objects = Retrying {
         inner: &remote,

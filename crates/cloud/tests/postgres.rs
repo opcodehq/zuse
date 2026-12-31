@@ -4850,6 +4850,13 @@ for line in sys.stdin:
         api.projection_objects
             .as_ref()
             .unwrap()
+            .attempts
+            .lock()
+            .unwrap()
+            .clear();
+        api.projection_objects
+            .as_ref()
+            .unwrap()
             .fail
             .store(false, Ordering::SeqCst);
         child = guest_command(&api, &data, &checkout, None, &log)
@@ -4877,16 +4884,15 @@ for line in sys.stdin:
         })
         .await
         .unwrap();
-        assert_eq!(
+        // What it sent, not what is stored: a newer copy replaces this one.
+        assert!(
             api.projection_objects
                 .as_ref()
                 .unwrap()
-                .bytes
+                .attempts
                 .lock()
                 .unwrap()
-                .get(&pending.0)
-                .unwrap(),
-            &pending.1,
+                .contains(&pending),
             "Restart must replay the original encrypted outbox bytes"
         );
         let client = api.client().await;
@@ -5651,9 +5657,20 @@ struct ProjectionObjects {
     gets: std::sync::atomic::AtomicUsize,
     attempts: std::sync::Mutex<Vec<(String, Vec<u8>)>>,
     fail: std::sync::atomic::AtomicBool,
+    /// Copy 2 is saved, and copy 1 deleted, during the next read.
+    replaced_during_get: std::sync::Mutex<Option<sqlx::PgPool>>,
+}
+impl ProjectionObjects {
+    fn has(&self, end: &str) -> bool {
+        self.bytes.lock().unwrap().keys().any(|k| k.ends_with(end))
+    }
 }
 #[async_trait]
 impl zuse_cloud::objects::Objects for ProjectionObjects {
+    async fn delete_object(&self, key: &str) -> Result<(), ApiError> {
+        self.bytes.lock().unwrap().remove(key);
+        Ok(())
+    }
     fn supports_purge(&self) -> bool {
         true
     }
@@ -5678,6 +5695,11 @@ impl zuse_cloud::objects::Objects for ProjectionObjects {
     }
     async fn get(&self, key: &str) -> Result<Option<Vec<u8>>, ApiError> {
         self.gets.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let replaced = self.replaced_during_get.lock().unwrap().take();
+        if let Some(pool) = replaced {
+            sqlx::query("UPDATE api_cloud_transcript_checkpoints SET stream_version=2,object_key=replace(object_key,'/1.json','/2.json')").execute(&pool).await.unwrap();
+            return Ok(None);
+        }
         Ok(self.bytes.lock().unwrap().get(key).cloned())
     }
     async fn put(&self, key: &str, bytes: &[u8]) -> Result<(), ApiError> {
@@ -5810,12 +5832,38 @@ async fn encrypted_transcript_publication_and_archived_reads_preserve_original_c
     objects
         .fail
         .store(false, std::sync::atomic::Ordering::SeqCst);
+    // The copy a newer one replaces goes with its pages, and only then.
+    let first = objects
+        .bytes
+        .lock()
+        .unwrap()
+        .keys()
+        .find(|k| k.ends_with("/1.json"))
+        .cloned()
+        .expect("kept while it is the newest");
+    let pages = first.strip_suffix(".json").unwrap();
+    for other in [format!("{pages}/pages/10.json"), format!("{pages}0.json")] {
+        objects.bytes.lock().unwrap().insert(other, vec![1]);
+    }
     assert_eq!(
         runtime_post(&app, upload, bearer, &fixture["head2"])
             .await
             .1["applied"],
         true
     );
+    assert!(
+        objects.has("/1/pages/10.json"),
+        "someone may be opening the replaced copy right now"
+    );
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        while objects.has("/1.json") {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the replaced copy is deleted");
+    assert!(!objects.has("/1/pages/10.json"));
+    assert!(objects.has("/2.json") && objects.has("/10.json"));
     assert_eq!(
         runtime_post(&app, upload, bearer, &fixture["head1"])
             .await
@@ -5949,6 +5997,15 @@ async fn encrypted_transcript_publication_and_archived_reads_preserve_original_c
         objects.gets.load(std::sync::atomic::Ordering::SeqCst),
         gets + 1
     );
+    // A copy replaced while it is being opened: the newer one is opened.
+    sqlx::query("UPDATE api_cloud_transcript_checkpoints SET stream_version=1,object_key=replace(object_key,'/2.json','/1.json'),rust_hot_head=NULL").execute(&pool).await.unwrap();
+    *objects.replaced_during_get.lock().unwrap() = Some(pool.clone());
+    let (status, body) = request(&read_app, read, "bob", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["checkpoint"]["ciphertext"],
+        fixture["head2"]["ciphertext"]
+    );
     let key = objects
         .bytes
         .lock()
@@ -5978,6 +6035,64 @@ async fn encrypted_transcript_publication_and_archived_reads_preserve_original_c
         .await
         .unwrap();
     assert_eq!(jobs, 0);
+    // A copy saved as the chat was archived says so only while it is archived:
+    // an app takes no message for a chat with that mark.
+    let secret = fixture["transcriptKey"].as_str().unwrap();
+    let secret = zuse_cloud_projection::TranscriptKey::parse(secret).unwrap();
+    let cursor = zuse_cloud_projection::Cursor {
+        epoch: "native".into(),
+        version: 3,
+    };
+    let chat = json!({"id":"session-bob","archived":true});
+    let native = secret
+        .seal(
+            "ws-bob",
+            "session-bob",
+            &cursor,
+            None,
+            &json!({"chat":chat,"conversations":[chat],"queue":["kept"]}),
+        )
+        .unwrap();
+    let key =
+        zuse_cloud::transcript::formatted_key("ws-bob", "session-bob", 2, &cursor, None, true);
+    objects
+        .bytes
+        .lock()
+        .unwrap()
+        .insert(key.clone(), native.ciphertext.clone().into_bytes());
+    sqlx::query("UPDATE api_cloud_transcript_checkpoints SET runtime_generation=2,stream_epoch='native',stream_version=3,object_key=$1,ciphertext_sha256=$2,ciphertext_bytes=$3,rust_hot_head=NULL")
+        .bind(&key)
+        .bind(&native.ciphertext_sha256)
+        .bind(native.ciphertext.len() as i64)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let native_read = format!("{read}?format={}", zuse_cloud_projection::FORMAT);
+    for (state, archived) in [("archived", true), ("paused", false)] {
+        sqlx::query(
+            "UPDATE api_cloud_workspaces SET state=$1,desired_state=$1 WHERE workspace_id='ws-bob'",
+        )
+        .bind(state)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let (status, body) = request(&read_app, &native_read, "bob", None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let ciphertext = body["checkpoint"]["ciphertext"].as_str().unwrap();
+        let metadata = &body["checkpoint"]["metadata"];
+        assert_eq!(
+            metadata["ciphertextSha256"],
+            zuse_cloud_projection::digest(ciphertext.as_bytes())
+        );
+        assert_eq!(metadata["ciphertextBytes"], ciphertext.len());
+        assert_eq!(ciphertext == native.ciphertext, archived);
+        let head: Value = secret
+            .open("ws-bob", "session-bob", &cursor, None, ciphertext)
+            .unwrap();
+        assert_eq!(head["chat"]["archived"], archived);
+        assert_eq!(head["conversations"][0]["archived"], archived);
+        assert_eq!(head["queue"], json!(["kept"]));
+    }
     sqlx::query(
         "UPDATE api_cloud_workspaces SET desired_state='deleted' WHERE workspace_id='ws-bob'",
     )

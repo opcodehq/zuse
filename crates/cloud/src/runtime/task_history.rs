@@ -487,7 +487,10 @@ impl RuntimeControl {
                 // the opening page sends that read to the object checkpoint, which can
                 // be newer than this row, so only answer from the validator when the
                 // opening page is complete. Counting key-only rows skips decryption.
+                // Nor for a copy with an archive's mark: this cursor was served
+                // with and without it, as the chat was archived and reopened.
                 let known_page_complete = if orig_before.is_none()
+                    && head["chat"]["archived"] != true
                     && known_cursor_matches(&options, generation, &epoch, version)
                 {
                     let expected = (before - 1).min(limit);
@@ -510,6 +513,7 @@ impl RuntimeControl {
                     if let Some(config) = &saved_config {
                         overlay_saved_config(&mut head, session, config);
                     }
+                    crate::transcript::lift_archive_mark(&row, &mut head);
                     let records = crate::db::chat_messages::page(
                         &mut *tx,
                         id,
@@ -1172,7 +1176,7 @@ mod tests {
             .await
             .unwrap();
         let gapped = control
-            .task_history_with_options(&access, "computer", "session", None, false, known)
+            .task_history_with_options(&access, "computer", "session", None, false, known.clone())
             .await
             .unwrap();
         assert_eq!(gapped["source"], "object-fallback");
@@ -1197,6 +1201,8 @@ mod tests {
             .unwrap();
         next.cursor.version = 5;
         value["cursor"]["version"] = json!(5);
+        value["chat"]["archived"] = json!(true);
+        value["conversations"] = json!([value["chat"]]);
         next = projection_key
             .seal("computer", "session", &next.cursor, None, &value)
             .unwrap();
@@ -1211,6 +1217,43 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(stale["source"], "object-fallback");
+        // That copy was saved as the chat was archived. Reopened, it takes
+        // messages again before its computer runs, also in an app that has it.
+        let known = TaskHistoryOptions {
+            known_version: Some(5),
+            ..known
+        };
+        for (state, archived, source) in [
+            ("archived", true, "runtime"),
+            ("paused", false, "runtime"),
+            // Archived once more, an app that has it without the mark gets it.
+            ("archived", true, "runtime"),
+            ("paused", false, "runtime"),
+        ] {
+            sqlx::query("UPDATE api_cloud_workspaces SET state=$1,desired_state=$1")
+                .bind(state)
+                .execute(&pool)
+                .await
+                .unwrap();
+            let copy = control
+                .task_history(&access, "computer", "session", None)
+                .await
+                .unwrap();
+            assert_eq!(copy["head"]["chat"]["archived"], archived);
+            assert_eq!(copy["head"]["conversations"][0]["archived"], archived);
+            let again = control
+                .task_history_with_options(
+                    &access,
+                    "computer",
+                    "session",
+                    None,
+                    false,
+                    known.clone(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(again["source"], source);
+        }
         let raw: Vec<String> =
             sqlx::query_scalar("SELECT ciphertext FROM zuse_rust_task_history_messages")
                 .fetch_all(&pool)

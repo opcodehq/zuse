@@ -917,7 +917,11 @@ impl EngineRpc {
             device_name,
             workspace_scope,
             cursor_sdk_version: Some(zuse_providers::CursorHarness::sdk_version().into()),
-            capabilities: zuse_protocol::capabilities::current(),
+            capabilities: if doc_host.managed_recovery() {
+                zuse_protocol::capabilities::cloud_computer()
+            } else {
+                zuse_protocol::capabilities::current()
+            },
         };
         let github = GitHubCli::new().with_store(repos.data_dir());
         let archives = crate::archives::Archives::new(repos.data_dir());

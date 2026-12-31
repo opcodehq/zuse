@@ -101,6 +101,7 @@ fn validate_content(
         || !m.credentials_removed
         || m.rust_memory_sleep_version.is_some_and(|v| v != 1)
         || m.rust_slack_version.is_some_and(|v| !matches!(v, 1 | 2))
+        || m.rust_saved_checkout_version.is_some_and(|v| v != 1)
         || m.rust_tool_output_version.is_some_and(|v| v != 1)
         || m.rust_github_credentials_version.is_some_and(|v| v != 1)
         || m.rust_github_cli_version.is_some_and(|v| v != 1)
@@ -612,6 +613,9 @@ fn manifest_settings(
     if manifest.rust_workload_secrets_version == Some(1) {
         settings["rustWorkloadSecretsVersion"] = json!(1);
     }
+    if manifest.rust_saved_checkout_version == Some(1) {
+        settings["rustSavedCheckoutVersion"] = json!(1);
+    }
     if manifest.rust_recreation_version == Some(1) {
         settings["rustRecreationVersion"] = json!(1);
     }
@@ -740,10 +744,11 @@ pub(crate) fn recreation_compatible(
 
 /// Opt-in base features recorded on a computer. Moving to a base without one
 /// would leave its stored config claiming a feature the guest lacks.
-fn feature_versions(m: &ImageManifest) -> [Option<u32>; 15] {
+fn feature_versions(m: &ImageManifest) -> [Option<u32>; 16] {
     [
         supports_managed_inference(m).then_some(1),
         m.rust_memory_sleep_version,
+        m.rust_saved_checkout_version,
         m.rust_tool_output_version,
         m.rust_workload_secrets_version,
         m.rust_repository_fetch_version,

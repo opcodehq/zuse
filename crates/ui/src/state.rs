@@ -402,6 +402,11 @@ trait EngineBackend: Send + Sync {
     fn connection_revision(&self) -> u64 {
         0
     }
+    /// What the computer says about itself now, when it can update while
+    /// this app stays connected to it.
+    fn latest_info(&self) -> Option<EngineInfo> {
+        None
+    }
     async fn media_client(&self) -> Result<RpcClient, RpcError> {
         Err(RpcError::Failed("voice media unavailable".into()))
     }
@@ -713,6 +718,9 @@ impl EngineHandle {
     fn current_connection(&self) -> Self {
         let mut current = self.clone();
         current.connection_revision = self.inner.connection_revision();
+        if let Some(info) = self.inner.latest_info() {
+            current.engine_info = info;
+        }
         current
     }
 

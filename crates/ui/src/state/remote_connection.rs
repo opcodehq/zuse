@@ -62,9 +62,29 @@ pub(super) enum Status {
     Reconnecting,
     Blocked(String),
 }
+/// What the computer last said about itself, refreshed on every reconnect.
+type SharedInfo = Arc<std::sync::RwLock<EngineInfo>>;
+
+const RUNTIME_BINDING: &str = "workspace-runtime-binding:";
+
+fn runtime_binding(info: &EngineInfo) -> Option<&str> {
+    info.capabilities
+        .iter()
+        .find_map(|value| value.strip_prefix(RUNTIME_BINDING))
+}
+
+/// Whether `now` is the computer and workspace `before` was. Its name, its
+/// features and the versions it runs may differ: it updated.
+fn same_computer(before: &EngineInfo, now: &EngineInfo) -> bool {
+    before.device_id == now.device_id
+        && before.profile_id == now.profile_id
+        && before.workspace_scope == now.workspace_scope
+        && runtime_binding(before) == runtime_binding(now)
+}
+
 struct RemoteEngine {
     client: Arc<RpcClient>,
-    expected: EngineInfo,
+    info: SharedInfo,
     origin: Arc<std::sync::RwLock<String>>,
     source: Arc<dyn Source>,
     control: zuse_rpc::reconnect::Control,
@@ -98,6 +118,9 @@ impl EngineBackend for RemoteEngine {
     fn connection_revision(&self) -> u64 {
         self.control.generation()
     }
+    fn latest_info(&self) -> Option<EngineInfo> {
+        Some(self.info.read().unwrap_or_else(|e| e.into_inner()).clone())
+    }
     fn retry_connection(&self) -> bool {
         if self.source.cancellation().is_cancelled() || self.control.stopped().is_cancelled() {
             return false;
@@ -122,10 +145,11 @@ impl EngineBackend for RemoteEngine {
     }
     async fn media_client(&self) -> Result<RpcClient, RpcError> {
         let (channel, info, _) = verified(self.source.clone()).await?;
-        if info != self.expected {
+        let same = same_computer(&self.info.read().unwrap_or_else(|e| e.into_inner()), &info);
+        if !same {
             self.source.cancellation().cancel();
             return Err(RpcError::Failed(
-                "The computer runtime changed. Reopen this connection.".into(),
+                "This is a different computer now. Reopen this connection.".into(),
             ));
         }
         Ok(RpcClient::new(channel.outgoing, channel.incoming))
@@ -362,7 +386,7 @@ async fn wait_for_lease_end(
 
 async fn reconnect(
     source: Arc<dyn Source>,
-    expected: EngineInfo,
+    known: SharedInfo,
     origin: Arc<std::sync::RwLock<String>>,
     control: zuse_rpc::reconnect::Control,
     status: tokio::sync::watch::Sender<Status>,
@@ -434,10 +458,10 @@ async fn reconnect(
             };
             match result {
                 Ok((channel, info, next)) => {
-                    if info != expected {
+                    if !same_computer(&known.read().unwrap_or_else(|e| e.into_inner()), &info) {
                         cancelled.cancel();
                         control.close();
-                        status.send_replace(Status::Blocked("The computer identity or runtime changed. Reopen it from Remote access before continuing; local edits are preserved.".into()));
+                        status.send_replace(Status::Blocked("This is a different computer now. Reopen it from Remote access before continuing; local edits are preserved.".into()));
                         tracing::info!("remote connection identity changed; stopped");
                         return;
                     }
@@ -445,6 +469,9 @@ async fn reconnect(
                     if cancelled.is_cancelled() {
                         break;
                     }
+                    // Before the new connection is announced, so whoever takes
+                    // it up also has the features the computer has now.
+                    *known.write().unwrap_or_else(|e| e.into_inner()) = info;
                     match control.attach(channel) {
                         Ok(next) => lease = next,
                         Err(error) => {
@@ -576,18 +603,15 @@ async fn bootstrap_with_reattach_grace(
         "The controller account connection closed"
     );
     let (client, control) = RpcClient::reconnecting();
-    client.bind_workspace_profile(info.capabilities.iter().find_map(|value| {
-        value
-            .strip_prefix("workspace-runtime-binding:")
-            .map(str::to_owned)
-    }));
+    client.bind_workspace_profile(runtime_binding(&info).map(str::to_owned));
     let lease = control.attach(channel)?;
     let (status, snapshots) = tokio::sync::watch::channel(Status::Ready);
     let retry = Arc::new(tokio::sync::Notify::new());
     let origin = Arc::new(std::sync::RwLock::new(origin));
+    let known = Arc::new(std::sync::RwLock::new(info.clone()));
     let task = tokio::spawn(reconnect(
         source.clone(),
-        info.clone(),
+        known.clone(),
         origin.clone(),
         control.clone(),
         status,
@@ -600,7 +624,7 @@ async fn bootstrap_with_reattach_grace(
         connection_revision,
         inner: Arc::new(RemoteEngine {
             client: Arc::new(client),
-            expected: info.clone(),
+            info: known,
             origin,
             source,
             control,

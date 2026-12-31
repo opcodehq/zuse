@@ -192,7 +192,7 @@ fn conflict_message(code: &str) -> Option<&'static str> {
             "This computer never finished setting up. Archive or delete this chat, or start a new one."
         }
         "cloud_archive_without_computer" => {
-            "This chat was archived before its computer finished setting up, so there's no computer to bring back. Start a new chat to continue."
+            "This chat's computer and files are gone, so only its messages are left. Start a new chat to continue."
         }
         "cloud_lifecycle_provider_unsupported" => {
             "This computer's provider can't pause, archive or wake it."
