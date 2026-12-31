@@ -555,13 +555,21 @@ async fn full_backup_verification_barrier_precedes_exact_source_retirement_and_l
     let mut bytes = vec![0; 4 * 1024 * 1024 + 100000];
     rand::rngs::OsRng.fill_bytes(&mut bytes);
     std::fs::write(f.machine.repository.join("untracked-large.bin"), &bytes).unwrap();
-    let plan = f
-        .control
-        .begin_recovery("ws-bob", chrono::Utc::now().timestamp_millis())
-        .await
-        .unwrap()
-        .unwrap();
-    let config: Value = serde_json::from_str(&plan.config).unwrap();
+    let begin = || async {
+        let plan = f
+            .control
+            .begin_recovery("ws-bob", chrono::Utc::now().timestamp_millis())
+            .await
+            .unwrap()
+            .unwrap();
+        serde_json::from_str::<Value>(&plan.config).unwrap()
+    };
+    // Only a base that gets the repository from GitHub again may be asked to
+    // leave it out. This folder is no checkout, so all of it is kept below.
+    assert_eq!(begin().await["changesOnly"], false);
+    sqlx::query("UPDATE api_cloud_workspaces SET request_config=jsonb_set(request_config,'{rustSavedCheckoutVersion}','1') WHERE workspace_id='ws-bob'").execute(&f.api.pool).await.unwrap();
+    let config = begin().await;
+    assert_eq!(config["changesOnly"], true);
     let url = config["url"].as_str().unwrap();
     let token = config["token"].as_str().unwrap();
     assert_eq!(
