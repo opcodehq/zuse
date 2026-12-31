@@ -198,4 +198,30 @@ http_headers = { "X-Figma-Region" = "us-east-1" }`;
 		expect(res.notes.some((n) => n.includes("cwd") && n.includes("dropped"))).toBe(true);
 		expect(convertMcpConfig(SAMPLE_STDIO_JSON).notes.some((n) => n.includes("cwd"))).toBe(false);
 	});
+
+	it("converts Cursor env placeholders whose variable name contains a hyphen", () => {
+		const res = convertMcpConfig(
+			JSON.stringify({ mcpServers: { local: { command: "node", env: { API_KEY: "$" + "{env:api-key}" } } } }),
+		);
+		const claude = JSON.parse(res.claudeJson);
+		expect(claude.mcpServers.local.env.API_KEY).toBe("$" + "{api-key}");
+		const cursor = JSON.parse(res.cursorJson);
+		expect(cursor.mcpServers.local.env.API_KEY).toBe("$" + "{env:api-key}");
+	});
+
+	it("writes Claude placeholders as Cursor env placeholders in command, args and url, and keeps Cursor path variables", () => {
+		const res = convertMcpConfig(
+			JSON.stringify({
+				mcpServers: {
+					st: { type: "stdio", command: "$" + "{BIN_DIR}/node", args: ["$" + "{SERVER_PATH}"], env: { HOME_DIR: "$" + "{userHome}" } },
+					h: { type: "http", url: "$" + "{BASE_URL}/mcp" },
+				},
+			}),
+		);
+		const cursor = JSON.parse(res.cursorJson);
+		expect(cursor.mcpServers.st.command).toBe("$" + "{env:BIN_DIR}/node");
+		expect(cursor.mcpServers.st.args).toEqual(["$" + "{env:SERVER_PATH}"]);
+		expect(cursor.mcpServers.st.env.HOME_DIR).toBe("$" + "{userHome}");
+		expect(cursor.mcpServers.h.url).toBe("$" + "{env:BASE_URL}/mcp");
+	});
 });

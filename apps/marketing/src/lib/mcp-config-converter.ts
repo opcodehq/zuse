@@ -136,7 +136,7 @@ export function tokenizeShell(line: string): string[] {
 }
 
 /** Cursor writes environment variables as `${env:NAME}`; Claude Code and Codex-style placeholders use `${NAME}`. */
-const CURSOR_ENV_PLACEHOLDER = /\$\{env:([A-Za-z_][A-Za-z0-9_]*)\}/g;
+const CURSOR_ENV_PLACEHOLDER = /\$\{env:([A-Za-z_][A-Za-z0-9_.-]*)\}/g;
 
 /** Cursor-only variables that Claude Code and Codex have no equivalent for. */
 const CURSOR_ONLY_VARIABLE =
@@ -589,10 +589,32 @@ function toClaudeJson(servers: McpServerDef[]): string {
 
 function toCursorJson(servers: McpServerDef[]): string {
 	const mcpServers: Record<string, Record<string, unknown>> = {};
-	const rewriteCursorEnv = (val: string) => val.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, "${env:$1}");
+	const cursorOnlyNames = new Set([
+		"workspaceFolder",
+		"workspaceFolderBasename",
+		"userHome",
+		"pathSeparator",
+		"file",
+		"fileBasename",
+		"fileBasenameNoExtension",
+		"fileDirname",
+		"fileExtname",
+		"relativeFile",
+		"cwd",
+		"lineNumber",
+		"selectedText",
+		"execPath",
+	]);
+	// Cursor reads ${env:NAME} in command, args, env, url and headers. Leave Cursor path
+	// variables such as ${workspaceFolder} and ${userHome} as they are.
+	const rewriteCursorEnv = (val: string) =>
+		val.replace(/\$\{([A-Za-z_][A-Za-z0-9_.-]*)\}/g, (whole, name: string) =>
+			cursorOnlyNames.has(name) ? whole : "${env:" + name + "}",
+		);
+	const rewriteCursorEnvOpt = (val: string | undefined) => (val === undefined ? undefined : rewriteCursorEnv(val));
 	for (const s of servers) {
 		if (s.transport === "http") {
-			const obj: Record<string, unknown> = { url: s.url };
+			const obj: Record<string, unknown> = { url: rewriteCursorEnvOpt(s.url) };
 			if (s.headers && Object.keys(s.headers).length > 0) {
 				const mapped: Record<string, string> = {};
 				for (const [k, v] of Object.entries(s.headers)) mapped[k] = rewriteCursorEnv(v);
@@ -600,8 +622,8 @@ function toCursorJson(servers: McpServerDef[]): string {
 			}
 			mcpServers[s.name] = obj;
 		} else {
-			const obj: Record<string, unknown> = { command: s.command };
-			if (s.args && s.args.length > 0) obj.args = s.args;
+			const obj: Record<string, unknown> = { command: rewriteCursorEnvOpt(s.command) };
+			if (s.args && s.args.length > 0) obj.args = s.args.map((a) => rewriteCursorEnv(a));
 			if (s.env && Object.keys(s.env).length > 0) {
 				const mapped: Record<string, string> = {};
 				for (const [k, v] of Object.entries(s.env)) mapped[k] = rewriteCursorEnv(v);
