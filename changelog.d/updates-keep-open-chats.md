@@ -1,3 +1,3 @@
 ### Fixed
 
-- A chat you have open keeps working when its computer updates Zuse. Before, the app could lock it with “The computer identity or runtime changed” until you opened it again.
+- A chat you have open stays connected when its computer updates Zuse. Before, an Intern's chat could lock with “The computer identity or runtime changed”, and other cloud chats lost their live connection until you opened them again.
