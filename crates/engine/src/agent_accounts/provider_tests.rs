@@ -272,6 +272,107 @@ async fn forgetting_a_live_login_signs_out_only_that_login() {
     }
 }
 
+/// Grok's `/v1/billing?format=credits` serializes proto3 JSON, omitting
+/// zero-valued `creditUsagePercent` (and `productUsage`) when usage is 0%.
+#[tokio::test]
+async fn grok_usage_treats_omitted_proto3_zero_percent_as_zero_and_rejects_empty_config() {
+    let reply = Arc::new(Mutex::new(String::new()));
+    let server_reply = reply.clone();
+    let server = MockServer::start(move |method, path, _| match (method, path) {
+        ("GET", "/v1/billing?format=credits") => (200, lock(&server_reply).clone()),
+        _ => (404, String::new()),
+    })
+    .await;
+
+    // 1. Live unified-billing 0% payload (proto3 omits creditUsagePercent and productUsage).
+    *lock(&reply) = serde_json::json!({
+        "config": {
+            "currentPeriod": {
+                "type": "USAGE_PERIOD_TYPE_WEEKLY",
+                "start": "2026-12-26T06:46:58.979706+00:00",
+                "end": "2027-01-02T06:46:58.979706+00:00"
+            },
+            "onDemandCap": { "val": 0 },
+            "onDemandUsed": { "val": 0 },
+            "isUnifiedBillingUser": true,
+            "prepaidBalance": { "val": 0 },
+            "topUpMethod": "TOP_UP_METHOD_INLINE_PAYMENT_METHOD",
+            "billingPeriodStart": "2026-12-26T06:46:58.979706+00:00",
+            "billingPeriodEnd": "2027-01-02T06:46:58.979706+00:00"
+        }
+    })
+    .to_string();
+    let tmp = tempfile::tempdir().unwrap();
+    let (accounts, config) = accounts_with(tmp.path(), mocked(&server.base));
+    write(
+        &config.grok_home.join("auth.json"),
+        &grok_auth("user-a", "a@x.ai", "key-a").to_string(),
+    );
+    let row = &rows(&accounts.list(true).await.unwrap(), HarnessId::Grok)[0];
+    assert_eq!(row.usage_error, None);
+    assert_eq!(row.usage_windows.len(), 1);
+    assert_eq!(row.usage_windows[0].label, "Week");
+    assert_eq!(row.usage_windows[0].used_fraction, 0.0);
+    assert_eq!(
+        row.usage_windows[0].resets_at,
+        Some(
+            chrono::DateTime::parse_from_rfc3339("2027-01-02T06:46:58.979706+00:00")
+                .unwrap()
+                .with_timezone(&Utc)
+        )
+    );
+
+    // 2. Non-zero creditUsagePercent, GrokBuild productUsage (with omitted 0% and non-zero),
+    //    dollar-based monthlyLimit fallback, and truly unknown/empty shapes.
+    let nonzero = serde_json::json!({
+        "config": {
+            "currentPeriod": {
+                "type": "USAGE_PERIOD_TYPE_MONTHLY",
+                "end": "2027-02-01T00:00:00Z"
+            },
+            "creditUsagePercent": 37.5
+        }
+    });
+    let snap = usage::grok_usage_snapshot(&nonzero).expect("non-zero creditUsagePercent");
+    assert_eq!(snap.windows[0].label, "Month");
+    assert!((snap.windows[0].used_fraction - 0.375).abs() < 1e-6);
+
+    let product_zero = serde_json::json!({
+        "config": {
+            "currentPeriod": { "type": "USAGE_PERIOD_TYPE_DAILY" },
+            "productUsage": [{ "product": "GrokBuild" }],
+            "creditUsagePercent": 60.0
+        }
+    });
+    let snap = usage::grok_usage_snapshot(&product_zero).expect("omitted product usagePercent");
+    assert_eq!(snap.windows[0].label, "Day");
+    assert_eq!(snap.windows[0].used_fraction, 0.0);
+
+    let dollar_limit = serde_json::json!({
+        "config": {
+            "monthlyLimit": { "val": 10000 },
+            "used": { "val": 2500 },
+            "billingPeriodEnd": "2027-02-01T00:00:00Z"
+        }
+    });
+    let snap = usage::grok_usage_snapshot(&dollar_limit).expect("monthlyLimit fallback");
+    assert_eq!(snap.windows[0].label, "Month");
+    assert!((snap.windows[0].used_fraction - 0.25).abs() < 1e-6);
+
+    for bad in [
+        serde_json::json!({}),
+        serde_json::json!({ "config": {} }),
+        serde_json::json!({ "config": { "currentPeriod": {} } }),
+        serde_json::json!({ "config": { "monthlyLimit": { "val": 0 }, "used": { "val": 0 } } }),
+        serde_json::json!({ "config": { "creditUsagePercent": "bad", "currentPeriod": { "type": "USAGE_PERIOD_TYPE_WEEKLY" } } }),
+    ] {
+        assert!(
+            usage::grok_usage_snapshot(&bad).is_none(),
+            "expected schema error for {bad}"
+        );
+    }
+}
+
 // ── Devin ───────────────────────────────────────────────────────────────────
 
 // ── OpenCode / Pi ───────────────────────────────────────────────────────────
