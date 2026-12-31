@@ -80,3 +80,75 @@ prunable gitdir file points to non-existent location`;
 		expect(result.warnings.some((w) => w.includes("locked"))).toBe(true);
 	});
 });
+
+describe("git-worktree-cleanup fixes", () => {
+	it("parses real `git worktree list -v` output with locked and prunable reasons on continuation lines", async () => {
+		const { execFileSync } = await import("node:child_process");
+		const { mkdtempSync, rmSync } = await import("node:fs");
+		const { tmpdir } = await import("node:os");
+		const { join } = await import("node:path");
+		const dir = mkdtempSync(join(tmpdir(), "wt-cleanup-"));
+		const git = (args: string[], cwd = dir) =>
+			execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd, encoding: "utf8" });
+		try {
+			const repo = join(dir, "repo");
+			git(["init", "-q", repo], dir);
+			git(["commit", "-q", "--allow-empty", "-m", "init"], repo);
+			git(["worktree", "add", "-q", join(dir, "wt-locked"), "-b", "feat/locked"], repo);
+			git(["worktree", "add", "-q", join(dir, "wt-gone"), "-b", "feat/gone"], repo);
+			git(["worktree", "lock", "--reason", "on usb drive", join(dir, "wt-locked")], repo);
+			rmSync(join(dir, "wt-gone"), { recursive: true, force: true });
+			const verbose = git(["worktree", "list", "-v"], repo);
+			expect(verbose).toMatch(/^\tlocked: on usb drive$/m);
+			expect(verbose).toMatch(/^\tprunable: /m);
+
+			const { worktrees, unparsedLines } = parseWorktreeList(verbose);
+			expect(unparsedLines).toEqual([]);
+			expect(worktrees).toHaveLength(3);
+			const locked = worktrees.find((w) => w.branch === "feat/locked");
+			const gone = worktrees.find((w) => w.branch === "feat/gone");
+			expect(locked).toMatchObject({ locked: true, lockReason: "on usb drive" });
+			expect(gone).toMatchObject({ prunable: true });
+			expect(gone?.pruneReason).toMatch(/non-existent/);
+
+			const selected = defaultSelectedIds(worktrees, new Set());
+			expect(selected.has(locked!.id)).toBe(false);
+			const result = generateCleanupCommands({
+				worktrees,
+				selectedIds: new Set(worktrees.map((w) => w.id)),
+				deleteBranches: true,
+				runPrune: true,
+			});
+			expect(result.cleanup).not.toContain("wt-locked");
+			expect(result.dryRun).not.toContain("wt-gone");
+			expect(result.warnings.some((w) => w.includes("locked"))).toBe(true);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("keeps an indented locked/prunable line without a previous entry as unparsed", () => {
+		const { worktrees, unparsedLines } = parseWorktreeList("\tlocked: orphan\n/repo a1b2c3d [main]");
+			expect(worktrees).toHaveLength(1);
+			expect(unparsedLines).toEqual(["locked: orphan"]);
+	});
+
+	it("emits git worktree prune before git branch -d so prunable branches can be deleted", () => {
+		const { worktrees } = parseWorktreeList(
+			"/repo a1b2c3d [main]\n/repo-auth d4e5f6a [feat/auth]\n/repo-gone 5566778 [feat/gone] prunable",
+		);
+		const result = generateCleanupCommands({
+			worktrees,
+			selectedIds: new Set(worktrees.map((w) => w.id)),
+			deleteBranches: true,
+			runPrune: true,
+		});
+		const lines = result.cleanup.split("\n");
+		const removeIdx = lines.indexOf("git worktree remove /repo-auth");
+		const pruneIdx = lines.indexOf("git worktree prune");
+		const branchIdx = lines.indexOf("git branch -d feat/gone");
+		expect(removeIdx).toBeGreaterThanOrEqual(0);
+		expect(pruneIdx).toBeGreaterThan(removeIdx);
+		expect(branchIdx).toBeGreaterThan(pruneIdx);
+	});
+});

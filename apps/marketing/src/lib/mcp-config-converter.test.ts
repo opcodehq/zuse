@@ -112,3 +112,90 @@ bearer_token_env_var = "DOCS_TOKEN"`;
 		expect(res.errors[0]).toMatch(/Invalid JSON/);
 	});
 });
+
+describe("mcp-config-converter fixes", () => {
+	it("converts Cursor ${env:NAME} placeholders to ${NAME} for Claude Code and Codex", () => {
+		const input = JSON.stringify({
+			mcpServers: {
+				remote: {
+					url: "https://api.example.com/mcp",
+					headers: { Authorization: "Bearer ${env:MY_SERVICE_TOKEN}" },
+				},
+				local: { command: "node", args: ["${env:SCRIPT_DIR}/server.js"], env: { API_KEY: "${env:API_KEY}" } },
+			},
+		});
+		const res = convertMcpConfig(input);
+		expect(res.errors).toEqual([]);
+		const claude = JSON.parse(res.claudeJson).mcpServers;
+		expect(claude.remote.headers.Authorization).toBe("Bearer ${MY_SERVICE_TOKEN}");
+		expect(claude.local.env.API_KEY).toBe("${API_KEY}");
+		expect(claude.local.args).toEqual(["${SCRIPT_DIR}/server.js"]);
+		expect(res.claudeCli).not.toContain("${env:");
+		expect(res.codexToml).not.toContain("${env:");
+		expect(res.codexToml).toContain('bearer_token_env_var = "MY_SERVICE_TOKEN"');
+		// Cursor output keeps Cursor syntax
+		expect(JSON.parse(res.cursorJson).mcpServers.local.env.API_KEY).toBe("${env:API_KEY}");
+	});
+
+	it("notes Cursor-only variables such as ${workspaceFolder}", () => {
+		const res = convertMcpConfig(
+			JSON.stringify({ mcpServers: { local: { command: "node", args: ["${workspaceFolder}/server.js", "${userHome}"] } } }),
+		);
+		expect(res.notes.some((n) => n.includes("${workspaceFolder}") && n.includes("${userHome}") && n.includes("Cursor-only"))).toBe(true);
+		const plain = convertMcpConfig(SAMPLE_STDIO_JSON);
+		expect(plain.notes.some((n) => n.includes("Cursor-only"))).toBe(false);
+	});
+
+	it("writes ${NAME} headers as Codex env_http_headers and preserves them on round trip", () => {
+		const toml = `[mcp_servers.r]
+url = "https://x/mcp"
+[mcp_servers.r.env_http_headers]
+X-Api-Key = "MY_KEY"`;
+		const res = convertMcpConfig(toml, "codex-toml");
+		expect(res.errors).toEqual([]);
+		expect(res.codexToml).toContain("[mcp_servers.r.env_http_headers]");
+		expect(res.codexToml).toContain('X-Api-Key = "MY_KEY"');
+		expect(res.codexToml).not.toContain("[mcp_servers.r.http_headers]");
+		expect(res.codexToml).not.toContain("${MY_KEY}");
+
+		const claude = convertMcpConfig(
+			JSON.stringify({ mcpServers: { r: { type: "http", url: "https://x/mcp", headers: { "X-Api-Key": "${MY_KEY}", "X-Static": "abc" } } } }),
+		);
+		expect(claude.codexToml).toContain("[mcp_servers.r.http_headers]\nX-Static = \"abc\"");
+		expect(claude.codexToml).toContain("[mcp_servers.r.env_http_headers]\nX-Api-Key = \"MY_KEY\"");
+
+		const cursor = convertMcpConfig(
+			JSON.stringify({ mcpServers: { r: { url: "https://x/mcp", headers: { "X-Api-Key": "${env:MY_KEY}" } } } }),
+		);
+		expect(cursor.codexToml).toContain("[mcp_servers.r.env_http_headers]\nX-Api-Key = \"MY_KEY\"");
+	});
+
+	it("turns Authorization: Bearer ${NAME} into bearer_token_env_var for Codex", () => {
+		const res = convertMcpConfig(
+			JSON.stringify({ mcpServers: { r: { type: "http", url: "https://x/mcp", headers: { Authorization: "Bearer ${TOKEN}" } } } }),
+		);
+		expect(res.codexToml).toContain('bearer_token_env_var = "TOKEN"');
+		expect(res.codexToml).not.toContain("Authorization");
+	});
+
+	it("does not duplicate a Codex bearer token as an Authorization header on round trip", () => {
+		const toml = `[mcp_servers.figma]
+url = "https://mcp.figma.com/mcp"
+bearer_token_env_var = "FIGMA_OAUTH_TOKEN"
+http_headers = { "X-Figma-Region" = "us-east-1" }`;
+		const res = convertMcpConfig(toml, "codex-toml");
+		expect(res.codexToml).toContain('bearer_token_env_var = "FIGMA_OAUTH_TOKEN"');
+		expect(res.codexToml).toContain('X-Figma-Region = "us-east-1"');
+		expect(res.codexToml).not.toContain("Authorization");
+		// JSON outputs still carry the mapped placeholder
+		expect(JSON.parse(res.claudeJson).mcpServers.figma.headers.Authorization).toBe("Bearer ${FIGMA_OAUTH_TOKEN}");
+	});
+
+	it("notes when a Codex cwd is dropped from Claude Code and Cursor output", () => {
+		const res = convertMcpConfig('[mcp_servers.local]\ncommand = "node"\ncwd = "/srv/app"', "codex-toml");
+		expect(res.codexToml).toContain('cwd = "/srv/app"');
+		expect(res.claudeJson).not.toContain("cwd");
+		expect(res.notes.some((n) => n.includes("cwd") && n.includes("dropped"))).toBe(true);
+		expect(convertMcpConfig(SAMPLE_STDIO_JSON).notes.some((n) => n.includes("cwd"))).toBe(false);
+	});
+});

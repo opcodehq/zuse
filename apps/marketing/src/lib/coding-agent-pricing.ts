@@ -347,3 +347,14 @@ export const CODING_AGENT_VENDORS: readonly AgentVendor[] = [
 		],
 	},
 ];
+
+/**
+ * Unit suffix shown next to a plan's list price.
+ * Zuse's pricing page lists per-plan prices such as "$20/mo" and never says "per seat",
+ * so Zuse plans are labelled "/mo" rather than "/seat/mo".
+ */
+export function planPriceUnitLabel(vendorId: string, plan: AgentPlan, style: "short" | "long" = "long"): string {
+	if (plan.billingModel === "flat-team") return style === "short" ? " flat" : "/mo flat";
+	if (vendorId === "zuse") return style === "short" ? "" : "/mo";
+	return style === "short" ? "/seat" : "/seat/mo";
+}

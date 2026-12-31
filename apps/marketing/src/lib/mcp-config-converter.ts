@@ -135,6 +135,17 @@ export function tokenizeShell(line: string): string[] {
 	return tokens;
 }
 
+/** Cursor writes environment variables as `${env:NAME}`; Claude Code and Codex-style placeholders use `${NAME}`. */
+const CURSOR_ENV_PLACEHOLDER = /\$\{env:([A-Za-z_][A-Za-z0-9_]*)\}/g;
+
+/** Cursor-only variables that Claude Code and Codex have no equivalent for. */
+const CURSOR_ONLY_VARIABLE =
+	/\$\{(workspaceFolder|workspaceFolderBasename|userHome|pathSeparator|\/|file|fileBasename|fileBasenameNoExtension|fileDirname|fileExtname|relativeFile|cwd|lineNumber|selectedText|execPath)\}/g;
+
+function normalizeCursorEnv(value: string): string {
+	return value.replace(CURSOR_ENV_PLACEHOLDER, "${$1}");
+}
+
 function parseJsonConfig(raw: string): ParseResult {
 	const errors: string[] = [];
 	const notes: string[] = [];
@@ -184,28 +195,28 @@ function parseJsonConfig(raw: string): ParseResult {
 			const headers: Record<string, string> = {};
 			if (obj.headers && typeof obj.headers === "object" && !Array.isArray(obj.headers)) {
 				for (const [k, v] of Object.entries(obj.headers as Record<string, unknown>)) {
-					if (typeof v === "string") headers[k] = v;
+					if (typeof v === "string") headers[k] = normalizeCursorEnv(v);
 				}
 			}
 			servers.push({
 				name,
 				transport: "http",
-				url: (obj.url as string).trim(),
+				url: normalizeCursorEnv((obj.url as string).trim()),
 				headers: Object.keys(headers).length > 0 ? headers : undefined,
 			});
 		} else if (hasCommand) {
-			const args = Array.isArray(obj.args) ? obj.args.map((a) => String(a)) : [];
+			const args = Array.isArray(obj.args) ? obj.args.map((a) => normalizeCursorEnv(String(a))) : [];
 			const env: Record<string, string> = {};
 			if (obj.env && typeof obj.env === "object" && !Array.isArray(obj.env)) {
 				for (const [k, v] of Object.entries(obj.env as Record<string, unknown>)) {
-					if (typeof v === "string") env[k] = v;
+					if (typeof v === "string") env[k] = normalizeCursorEnv(v);
 				}
 			}
-			const cwd = typeof obj.cwd === "string" && obj.cwd.trim() ? obj.cwd.trim() : undefined;
+			const cwd = typeof obj.cwd === "string" && obj.cwd.trim() ? normalizeCursorEnv(obj.cwd.trim()) : undefined;
 			servers.push({
 				name,
 				transport: "stdio",
-				command: (obj.command as string).trim(),
+				command: normalizeCursorEnv((obj.command as string).trim()),
 				args: args.length > 0 ? args : undefined,
 				env: Object.keys(env).length > 0 ? env : undefined,
 				cwd,
@@ -217,6 +228,20 @@ function parseJsonConfig(raw: string): ParseResult {
 
 	if (servers.length === 0 && errors.length === 0) {
 		errors.push('No MCP servers found. Expected `{ "mcpServers": { ... } }`.');
+	}
+
+	const cursorOnly = new Set<string>();
+	for (const srv of servers) {
+		const values = [srv.command, srv.url, srv.cwd, ...(srv.args ?? []), ...Object.values(srv.env ?? {}), ...Object.values(srv.headers ?? {})];
+		for (const v of values) {
+			if (!v) continue;
+			for (const m of v.matchAll(CURSOR_ONLY_VARIABLE)) cursorOnly.add(m[0]);
+		}
+	}
+	if (cursorOnly.size > 0) {
+		notes.push(
+			`Cursor-only variable${cursorOnly.size === 1 ? "" : "s"} ${[...cursorOnly].join(", ")} ${cursorOnly.size === 1 ? "has" : "have"} no equivalent in Claude Code or Codex. Replace ${cursorOnly.size === 1 ? "it" : "them"} with a fixed value or an environment variable in the Claude Code and Codex outputs.`,
+		);
 	}
 
 	return { detectedFormat: "json", servers, errors, notes };
@@ -623,14 +648,48 @@ function toCodexToml(servers: McpServerDef[]): string {
 		const lines: string[] = [`[mcp_servers.${k}]`];
 		if (s.transport === "http") {
 			lines.push(`url = ${JSON.stringify(s.url ?? "")}`);
-			if (s.codexBearerTokenEnvVar) {
-				lines.push(`bearer_token_env_var = ${JSON.stringify(s.codexBearerTokenEnvVar)}`);
+			// Codex http_headers are static values, so a header that is only an
+			// environment placeholder is written to env_http_headers (or
+			// bearer_token_env_var for `Authorization: Bearer ${NAME}`).
+			let bearer = s.codexBearerTokenEnvVar;
+			const staticHeaders: [string, string][] = [];
+			const envHeaders: [string, string][] = Object.entries(s.codexEnvHttpHeaders ?? {});
+			const envHeaderNames = new Set(envHeaders.map(([h]) => h.toLowerCase()));
+			for (const [hk, hv] of Object.entries(s.headers ?? {})) {
+				const isAuth = hk.toLowerCase() === "authorization";
+				if (isAuth && bearer && hv.trim() === `Bearer \${${bearer}}`) continue;
+				const preservedEnv = Object.entries(s.codexEnvHttpHeaders ?? {}).find(([h]) => h.toLowerCase() === hk.toLowerCase());
+				if (preservedEnv && hv === `\${${preservedEnv[1]}}`) continue;
+				const bearerMatch = isAuth ? hv.trim().match(/^Bearer \$\{([A-Za-z_][A-Za-z0-9_]*)\}$/) : null;
+				if (bearerMatch && !bearer) {
+					bearer = bearerMatch[1];
+					continue;
+				}
+				const envMatch = hv.trim().match(/^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$/);
+				if (envMatch) {
+					if (!envHeaderNames.has(hk.toLowerCase())) {
+						envHeaders.push([hk, envMatch[1]]);
+						envHeaderNames.add(hk.toLowerCase());
+					}
+					continue;
+				}
+				staticHeaders.push([hk, hv]);
 			}
-			if (s.headers && Object.keys(s.headers).length > 0) {
+			if (bearer) {
+				lines.push(`bearer_token_env_var = ${JSON.stringify(bearer)}`);
+			}
+			if (staticHeaders.length > 0) {
 				lines.push("");
 				lines.push(`[mcp_servers.${k}.http_headers]`);
-				for (const [hk, hv] of Object.entries(s.headers)) {
+				for (const [hk, hv] of staticHeaders) {
 					lines.push(`${tomlKey(hk)} = ${JSON.stringify(hv)}`);
+				}
+			}
+			if (envHeaders.length > 0) {
+				lines.push("");
+				lines.push(`[mcp_servers.${k}.env_http_headers]`);
+				for (const [hk, ev] of envHeaders) {
+					lines.push(`${tomlKey(hk)} = ${JSON.stringify(ev)}`);
 				}
 			}
 		} else {
@@ -716,6 +775,12 @@ export function convertMcpConfig(raw: string, format: McpInputFormat = "auto"): 
 	}
 
 	const notes = [...parsed.notes];
+	const withCwd = parsed.servers.filter((s) => s.cwd);
+	if (withCwd.length > 0) {
+		notes.push(
+			`Server${withCwd.length === 1 ? "" : "s"} ${withCwd.map((s) => `"${s.name}"`).join(", ")} set${withCwd.length === 1 ? "s" : ""} cwd, which is kept in the Codex config.toml output but dropped from the Claude Code and Cursor outputs because neither documents a cwd field for MCP servers.`,
+		);
+	}
 	if (parsed.servers.some((s) => s.transport === "http" && s.headers && Object.keys(s.headers).length > 0)) {
 		notes.push("For remote HTTP servers with custom headers in Codex, use the config.toml output (`http_headers` or `bearer_token_env_var`).");
 	}

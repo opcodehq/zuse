@@ -48,3 +48,21 @@ describe("coding-agent-cost", () => {
 		expect(clampTeamSize(999)).toBe(200);
 	});
 });
+
+describe("cost calculator price labels", () => {
+	it("labels Zuse prices per month, not per seat, matching zuse.sh/pricing", async () => {
+		const { planPriceUnitLabel } = await import("./coding-agent-pricing");
+		const zuse = CODING_AGENT_VENDORS.find((v) => v.id === "zuse")!;
+		for (const plan of zuse.plans) {
+			expect(planPriceUnitLabel("zuse", plan)).toBe("/mo");
+			expect(planPriceUnitLabel("zuse", plan, "short")).toBe("");
+		}
+		const claude = CODING_AGENT_VENDORS.find((v) => v.id === "claude")!;
+		const seat = claude.plans.find((p) => p.billingModel === "per-seat")!;
+		expect(planPriceUnitLabel("claude", seat)).toBe("/seat/mo");
+		expect(planPriceUnitLabel("claude", seat, "short")).toBe("/seat");
+		const devin = CODING_AGENT_VENDORS.find((v) => v.id === "devin")!;
+		const flat = devin.plans.find((p) => p.billingModel === "flat-team")!;
+		expect(planPriceUnitLabel("devin", flat)).toBe("/mo flat");
+	});
+});

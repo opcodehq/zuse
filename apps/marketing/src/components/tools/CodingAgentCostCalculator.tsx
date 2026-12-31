@@ -1,6 +1,6 @@
 import { useId, useMemo, useState } from "react";
 import { calculateAgentCosts, MAX_TEAM_SIZE, type BillingCycle, type SelectedPlan } from "@/lib/coding-agent-cost";
-import { CODING_AGENT_VENDORS } from "@/lib/coding-agent-pricing";
+import { CODING_AGENT_VENDORS, planPriceUnitLabel } from "@/lib/coding-agent-pricing";
 
 const inputClass =
 	"border-line bg-bg text-ink focus:border-ink w-full rounded-lg border px-3 py-2 text-[15px] outline-none transition-colors";
@@ -151,7 +151,7 @@ export function CodingAgentCostCalculator() {
 											{vendor.plans.map((plan) => (
 												<option key={plan.id} value={plan.id}>
 													{plan.name} — {formatUsd(plan.monthlyUsd)}/mo
-													{plan.billingModel === "flat-team" ? " flat" : "/seat"}
+													{planPriceUnitLabel(vendor.id, plan, "short")}
 												</option>
 											))}
 										</select>
@@ -223,7 +223,7 @@ export function CodingAgentCostCalculator() {
 											</td>
 											<td className="text-ink-2 whitespace-nowrap px-4 py-3 align-top tabular-nums">
 												{formatUsd(item.unitMonthlyUsd)}
-												{item.plan.billingModel === "flat-team" ? "/mo flat" : "/seat/mo"}
+												{planPriceUnitLabel(item.vendor.id, item.plan)}
 												{item.usedAnnualRate && <span className="text-muted block text-[11px]">annual rate</span>}
 											</td>
 											<td className="text-ink whitespace-nowrap px-4 py-3 text-right align-top font-medium tabular-nums">

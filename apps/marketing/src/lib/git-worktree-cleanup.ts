@@ -179,12 +179,28 @@ export function parseWorktreeList(raw: string): { worktrees: ParsedWorktree[]; u
 
 	const worktrees: ParsedWorktree[] = [];
 	const unparsedLines: string[] = [];
-	for (const line of nonEmpty) {
-		const parsed = parseStandardLine(line, worktrees.length);
+	for (const rawLine of lines) {
+		if (!rawLine.trim()) continue;
+		// `git worktree list -v` moves a `locked`/`prunable` annotation that has a
+		// reason onto the next line, indented with a tab.
+		const continuation = rawLine.match(/^\s+(locked|prunable)(:.*)?$/);
+		if (continuation && worktrees.length > 0) {
+			const previous = worktrees[worktrees.length - 1];
+			const reason = continuation[2]?.slice(1).trim();
+			if (continuation[1] === "locked") {
+				previous.locked = true;
+				if (reason) previous.lockReason = reason;
+			} else {
+				previous.prunable = true;
+				if (reason) previous.pruneReason = reason;
+			}
+			continue;
+		}
+		const parsed = parseStandardLine(rawLine, worktrees.length);
 		if (parsed) {
 			worktrees.push(parsed);
 		} else {
-			unparsedLines.push(line);
+			unparsedLines.push(rawLine.trim());
 		}
 	}
 	return { worktrees, unparsedLines };
@@ -275,6 +291,11 @@ export function generateCleanupCommands(options: CleanupOptions): CleanupCommand
 	for (const wt of activeChosen) {
 		cleanupLines.push(`git worktree remove ${shellQuote(wt.path)}`);
 	}
+	// Prune before deleting branches: a prunable worktree's metadata still marks
+	// its branch as checked out until `git worktree prune` clears it.
+	if (hasPruneWork) {
+		cleanupLines.push("git worktree prune");
+	}
 	if (deleteBranches) {
 		const seenBranches = new Set<string>();
 		for (const wt of [...activeChosen, ...prunableChosen]) {
@@ -283,9 +304,6 @@ export function generateCleanupCommands(options: CleanupOptions): CleanupCommand
 				cleanupLines.push(`git branch -d ${shellQuote(wt.branch)}`);
 			}
 		}
-	}
-	if (hasPruneWork) {
-		cleanupLines.push("git worktree prune");
 	}
 
 	return {
