@@ -1,7 +1,7 @@
 name: Real window build
 on:
   push:
-    branches: ["swarajbachu/scratch-storage-window"]
+    branches: ["swarajbachu/scratch-window-symbols"]
 permissions:
   contents: read
 jobs:
@@ -40,7 +40,7 @@ jobs:
       - run: bash scripts/ci-apt-install.sh ~/apt-debs build-essential cmake clang lld libclang-dev pkg-config libssl-dev libfontconfig-dev libfreetype-dev libxcb1-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libasound2-dev libwebkit2gtk-4.1-dev libjson-glib-dev
       - run: cargo build --locked --profile ci -p zuse -p zuse-engine --features zuse-engine/test-support --bin zuse
       - run: |
-          mkdir out; bin=$(find target -type f -name zuse -perm -u+x -path '*ci/zuse' | head -1); strip -o out/zuse "$bin"; ls -la out; ldd out/zuse | awk '{print $1}' > out/libs.txt
+          mkdir out; bin=$(find target -type f -name zuse -perm -u+x -path '*ci/zuse' | head -1); strip --strip-debug -o out/zuse "$bin"; ls -la out; ldd out/zuse | awk '{print $1}' > out/libs.txt
       - uses: actions/upload-artifact@v4
         with:
           name: window
