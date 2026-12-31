@@ -1,0 +1,112 @@
+---
+import { McpConfigConverter } from "@/components/tools/McpConfigConverter";
+import Base from "@/layouts/Base.astro";
+import { getSEO, siteConfig } from "@/lib/seo";
+import { createPageStructuredData } from "@/lib/structured-data/page-structured-data";
+
+const title = "MCP Config Converter (Claude, Codex, Cursor)";
+const description =
+	"Convert MCP server configs between Claude Code (.mcp.json and CLI), Codex (config.toml), and Cursor (.cursor/mcp.json) for stdio and remote HTTP servers.";
+
+const seo = getSEO({ title, description, path: "/tools/mcp-config-converter" });
+const url = `${siteConfig.url}/tools/mcp-config-converter`;
+
+const faqs = [
+	{
+		q: "Why does Claude Code .mcp.json need an explicit type field for remote servers?",
+		a: "Claude Code treats a JSON server entry without a type field as a stdio server. If an entry has a url without \"type\": \"http\" (or \"streamable-http\"), Claude Code skips it with a configuration error.",
+	},
+	{
+		q: "Where does Codex store MCP server configuration?",
+		a: "Codex stores user-level MCP server tables under [mcp_servers.<name>] in ~/.codex/config.toml, and also supports project-scoped .codex/config.toml files in trusted projects.",
+	},
+	{
+		q: "How do environment variable placeholders differ between Claude Code, Codex and Cursor?",
+		a: "Claude Code expands ${VAR} in .mcp.json, Cursor / Grok Build uses ${env:VAR} in .cursor/mcp.json, and Codex uses bearer_token_env_var, env_http_headers, or env_vars in config.toml.",
+	},
+];
+
+const base = createPageStructuredData({
+	type: "WebPage",
+	path: "/tools/mcp-config-converter",
+	name: `${title} | Zuse`,
+	description,
+});
+const structuredData = [
+	{
+		...base,
+		"@graph": [
+			...base["@graph"],
+			{
+				"@type": "WebApplication",
+				"@id": `${url}#app`,
+				name: title,
+				url,
+				description,
+				applicationCategory: "DeveloperApplication",
+				operatingSystem: "Any",
+				browserRequirements: "Requires JavaScript",
+				isAccessibleForFree: true,
+				offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
+			},
+			{
+				"@type": "FAQPage",
+				"@id": `${url}#faq`,
+				mainEntity: faqs.map((faq) => ({
+					"@type": "Question",
+					name: faq.q,
+					acceptedAnswer: { "@type": "Answer", text: faq.a },
+				})),
+			},
+		],
+	},
+];
+---
+
+<Base seo={seo} structuredData={structuredData}>
+	<main class="container-page pt-16 pb-28 md:pt-24">
+		<nav aria-label="Breadcrumb" class="text-muted text-sm">
+			<a href="/tools" class="hover:text-ink">Tools</a>
+			<span aria-hidden="true"> / </span>
+			<span>MCP config converter</span>
+		</nav>
+		<h1 class="mt-4 text-4xl md:text-6xl">MCP config converter</h1>
+		<p class="text-ink-2 mt-4 max-w-[64ch] text-lg">
+			Translate Model Context Protocol server definitions between Claude Code, OpenAI Codex, and Cursor / Grok Build for both local <code>stdio</code> and remote HTTP servers.
+		</p>
+
+		<div class="mt-10">
+			<McpConfigConverter client:load />
+		</div>
+
+		<div class="mt-20 grid max-w-[72ch] gap-12 text-[17px] leading-relaxed">
+			<section>
+				<h2 class="text-2xl md:text-3xl">Format differences at a glance</h2>
+				<ul class="text-ink-2 mt-4 list-disc space-y-2 pl-6">
+					<li><strong>Claude Code:</strong> Uses <code>.mcp.json</code> at the project root (or <code>claude mcp add</code>). Remote entries require <code>"type": "http"</code> alongside <code>url</code>. For stdio CLI commands, <code>--</code> separates Claude&apos;s flags from the server command (<a href="https://code.claude.com/docs/en/mcp" class="underline underline-offset-4">Claude Code MCP docs</a>).</li>
+					<li><strong>OpenAI Codex:</strong> Uses TOML tables under <code>[mcp_servers.&lt;name&gt;]</code> in <code>~/.codex/config.toml</code> or <code>.codex/config.toml</code>, with <code>command</code>/<code>args</code>/<code>[...env]</code> for stdio and <code>url</code>/<code>http_headers</code>/<code>bearer_token_env_var</code> for Streamable HTTP (<a href="https://developers.openai.com/codex/mcp" class="underline underline-offset-4">Codex MCP docs</a>).</li>
+					<li><strong>Cursor / Grok Build:</strong> Uses <code>.cursor/mcp.json</code> (or <code>~/.cursor/mcp.json</code>) with <code>command</code>/<code>args</code>/<code>env</code> for stdio and <code>url</code>/<code>headers</code> for HTTP, plus <code>${"{env:NAME}"}</code> interpolation (<a href="https://cursor.com/docs/mcp" class="underline underline-offset-4">MCP docs</a>).</li>
+				</ul>
+			</section>
+
+			<section>
+				<h2 class="text-2xl md:text-3xl">Running multiple coding agents on one repo</h2>
+				<p class="text-ink-2 mt-4">
+					If you run Claude Code and Codex side by side on the same repository, <a href="/" class="underline underline-offset-4">Zuse</a> lets you launch either agent in its own Git worktree and review diffs in one desktop app while each agent reads its own MCP config. <a href="/download" class="underline underline-offset-4">Download Zuse</a>.
+				</p>
+			</section>
+
+			<section>
+				<h2 class="text-2xl md:text-3xl">Questions</h2>
+				<dl class="mt-4 space-y-6">
+					{faqs.map((faq) => (
+						<div>
+							<dt class="text-ink font-medium">{faq.q}</dt>
+							<dd class="text-ink-2 mt-1">{faq.a}</dd>
+						</div>
+					))}
+				</dl>
+			</section>
+		</div>
+	</main>
+</Base>
