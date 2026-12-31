@@ -137,17 +137,33 @@ hit. Actual hits come from provider usage. Messages uses provider cache breakpoi
 Responses uses a scoped cache identity where supported. Automatic caching for
 other providers remains provider-controlled. No warming requests are generated.
 
-The default is `ContextPolicy::Preserve`. `BoundedTools` is explicitly opt-in:
-older large text tool results become bounded previews with durable output cursors.
-`read_tool_output` retrieves kernel receipts; `read_artifact` pages native file
-artifacts. Instructions, task, recent complete exchanges and durable history are
-preserved. Incremental process cursors and existing summary boundaries remain
-available. Changed files/tool results are never reused as if fresh, and intentional
-repeated user messages are not deduplicated.
+Older tool output is sent shortened (`prompt::trim`). The saved conversation
+always keeps all of it. What is left out:
 
-The policy participates in estimation before scheduling a paid summary. Live
-quality checks have not passed, so no reduction is enabled by default. No model
-or reasoning downgrade is applied. Summaries, retries and child requests count
+- of a tool result over 1,000 bytes, all but 300 bytes at each end, with the id
+  that `read_tool_output` takes to return the rest;
+- the large arguments of a tool call, by name and size;
+- pictures, with where to open them again;
+- the model's own thinking, which is only valid after the exact words it was
+  written after.
+
+Words of the person and the agent are never touched, and the newest 20,000
+tokens of tool results stay whole.
+
+Shortening changes what the provider has cached, so `Trim` is saved with the
+agent and moves only at the start of a turn, when the provider has forgotten the
+conversation anyway, or when the conversation is nearly full and this saves it a
+summary. Between those moments every request begins with exactly the one before.
+
+A command's result is its exit code and output, nothing else: every byte of it
+is sent again with every later request. A notice that a command ended is sent
+only if no tool call was waiting for it, since the result says so already, and
+`wait_process` returns only output nobody has read yet. In the same way a helper
+agent's report reaches its parent once: as the result of `wait_agent`, or as a
+message if nobody waited.
+
+A paid summary follows only if the conversation is still too long. No model or
+reasoning downgrade is applied. Summaries, retries and child requests count
 against the shared request budget.
 
 ## Accounting and capped evaluation
@@ -201,8 +217,7 @@ The manifest has up to four arms:
   "label":"native",
   "protocol":"native-evaluation-v1",
   "command":["/absolute/path/to/harness-evaluate"],
-  "connection":"/private/path/connection.json",
-  "boundedContext":false
+  "connection":"/private/path/connection.json"
 }]}
 ```
 
@@ -283,5 +298,4 @@ noise is material; the table reports the final matched release binary pass.
 Raw results and offline evaluation artifacts are retained under the primary
 workspace's ignored `.context/` (`harness-kernel-comparison-release.json`,
 `harness-offline-evaluation-release/` and `harness-live-availability-final/`). They are cloud-local evidence, not a public CI
-performance guarantee. Context reductions remain gated and live comparison remains
-pending successful provider requests.
+performance guarantee. Live comparison remains pending successful provider requests.
