@@ -448,7 +448,7 @@ impl ChatSurface {
                     let workspace = view.read(cx).target.workspace.clone();
                     let ended = *ended;
                     this.local_state.update(cx, |state, cx| {
-                        if state.end_cloud_conversation(&workspace, ended) {
+                        if state.end_cloud_conversation(&workspace, ended, cx) {
                             cx.notify();
                         }
                     });
