@@ -92,7 +92,12 @@ fn apply(
         }
     }
     let prior = &config["preparation"][stage];
-    if prior["state"] == "completed" {
+    // A reopened chat fetches its unchanged files from GitHub again, long after
+    // its first checkout was done.
+    let fetching_again = update.stage == PreparationStage::Repository
+        && update.state == PreparationStepState::Failed
+        && config["recoveryArchive"]["phase"] == "restoring";
+    if prior["state"] == "completed" && !fetching_again {
         // A restarted process can rediscover a completed local journal. Starting
         // that stage again does not reset its receipt or its resolved commit.
         if update.state == PreparationStepState::Running
@@ -378,6 +383,38 @@ mod tests {
         );
         // Repeating the report changes nothing.
         assert_eq!(apply(&mut config, &failed, 6).unwrap(), None);
+    }
+
+    /// REGRESSION GUARD (2026-12-31): a reopened chat whose files didn't come
+    /// back from GitHub said nothing for half an hour. Its first checkout had
+    /// completed, so the server refused the reason.
+    #[test]
+    fn a_reopened_chat_says_its_files_did_not_come_back() {
+        let commit = "a".repeat(40);
+        let report = |state| RuntimePreparationUpdate {
+            source_commit: (state == PreparationStepState::Completed).then(|| commit.clone()),
+            error_code: (state == PreparationStepState::Failed)
+                .then(|| "repository_preparation_failed".into()),
+            ..update(PreparationStage::Repository, state)
+        };
+        let (failed, completed) = (
+            report(PreparationStepState::Failed),
+            report(PreparationStepState::Completed),
+        );
+        let mut config = json!({"rustAllocationOperationId":"op","rustPreparationVersion":1});
+        apply(&mut config, &completed, 5).unwrap();
+        assert!(apply(&mut config, &failed, 6).is_err(), "nothing to fetch");
+        config["recoveryArchive"] = json!({"phase":"restoring"});
+        assert_eq!(
+            apply(&mut config, &failed, 7).unwrap(),
+            Some("repository_preparation_failed")
+        );
+        // GitHub answers later: the chat goes on.
+        assert_eq!(
+            apply(&mut config, &completed, 8).unwrap(),
+            Some("repository-syncing")
+        );
+        assert_eq!(config["preparation"]["repository"]["state"], "completed");
     }
 
     #[test]

@@ -823,6 +823,11 @@ async fn run(args: Args) -> Result<()> {
         let ipc_task = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(
             zuse_rpc::serve_ws_listener(ipc, rpc.clone()),
         ));
+        // A reopened chat may wait for GitHub before it can run. Whoever has
+        // it open must not read in the meantime that it is still archived.
+        if zuse_cloud_runtime::saved_checkout::pending(directory.parent().unwrap_or(&directory)) {
+            zuse_cloud_runtime::lifecycle::reopen(&core, &bootstrap)?;
+        }
         // Only install conversation identity. No initial command, assets or
         // model handshake is admitted until project preparation completes.
         let adopted = adopt(&core, &bootstrap, &checkout, args.test_harness, &command_key, &authority, true).await;
@@ -953,20 +958,44 @@ async fn run(args: Args) -> Result<()> {
         }
     }
     let repository = async {
-    // A reopened chat: its backup held only what GitHub doesn't have.
+    // A reopened chat: its backup held only what GitHub doesn't have. Until
+    // GitHub answers it says why it waits, and it goes on by itself.
     let home = directory.parent().unwrap_or(&directory).to_owned();
-    if zuse_cloud_runtime::saved_checkout::pending(&home) {
+    let give_up = tokio::time::Instant::now() + PUT_BACK_LIMIT;
+    while zuse_cloud_runtime::saved_checkout::pending(&home) {
         let put_back = async {
             if let Some(auth) = &git_auth { auth.verify().await?; }
             let helper = git_auth.as_ref().map(|auth| auth.helper_command().to_owned());
-            let (checkout, cancel) = (checkout.clone(), cancel.clone());
+            let (home, checkout, cancel) = (home.clone(), checkout.clone(), cancel.clone());
             tokio::task::spawn_blocking(move || {
                 zuse_cloud_runtime::repository::put_back_saved(&home, &checkout, helper.as_deref(), &cancel)
             }).await.map_err(|_| anyhow::anyhow!("repository_preparation_worker_failed"))?
         };
-        if let Err(error) = put_back.await {
-            report_repository_failure(&authority, &updates, &cancel, &directory, &error).await?;
-            return Err(error);
+        let outcome = put_back.await;
+        let report = match &outcome {
+            Ok(()) => {
+                let source = zuse_cloud_runtime::repository::prepared_source(
+                    &directory, &binding.workspace, &binding.incarnation,
+                )?;
+                send_preparation(&authority, &updates, &cancel, &directory,
+                    PreparationStage::Repository, PreparationStepState::Completed, Some(source), None).await
+            }
+            Err(error) => {
+                let detail = repository_failure_detail(&updates, error);
+                send_preparation(&authority, &updates, &cancel, &directory,
+                    PreparationStage::Repository, PreparationStepState::Failed, None, detail).await
+            }
+        };
+        if let Err(refused) = report {
+            tracing::warn!(error = %refused, "A reopened chat's checkout could not be reported");
+        }
+        let Err(error) = outcome else { break };
+        // Its text is a code; what Git printed was logged with it.
+        tracing::warn!(error = %error, "A reopened chat's files did not come back from GitHub");
+        ensure!(tokio::time::Instant::now() < give_up, error);
+        tokio::select! {
+            _ = cancel.cancelled() => anyhow::bail!("runtime_preparation_cancelled"),
+            _ = tokio::time::sleep(PUT_BACK_RETRY) => {}
         }
     }
     // A restart (Restart, a retained wake) of a computer whose checkout
@@ -1391,7 +1420,7 @@ async fn run(args: Args) -> Result<()> {
                             // Retain the same engine and diagnostic terminals.
                             // The failed stage remains visible; no retry can
                             // resend its durable first message implicitly.
-                            tracing::warn!("Cloud preparation requires attention; diagnostic gateway retained");
+                            tracing::warn!(error = %error, "Cloud preparation requires attention; diagnostic gateway retained");
                             let _ = gateway.await;
                             return Err(error);
                         }
@@ -1935,6 +1964,27 @@ async fn report_preparation(
     )
     .await
 }
+/// How often, and for how long, a reopened chat asks GitHub for its files
+/// before it stops with the reason on screen. The server stops waiting then too.
+const PUT_BACK_RETRY: std::time::Duration = std::time::Duration::from_secs(30);
+const PUT_BACK_LIMIT: std::time::Duration = std::time::Duration::from_secs(25 * 60);
+/// What git printed for a failed repository step, without this computer's keys.
+fn repository_failure_detail(
+    updates: &tokio::sync::watch::Receiver<CloudRuntimeBootstrap>,
+    error: &anyhow::Error,
+) -> Option<String> {
+    zuse_cloud_runtime::repository::git_output::failure_stderr(error).map(|stderr| {
+        let boot = updates.borrow();
+        let mut stderr = stderr.to_owned();
+        for secret in [&boot.runtime_credential, &boot.sealed_transcript_key] {
+            if secret.len() >= 4 {
+                stderr = stderr.replace(secret.as_str(), "[redacted]");
+            }
+        }
+        tracing::warn!(error = %error, stderr = %stderr, "Cloud repository preparation failed");
+        stderr
+    })
+}
 /// A failed repository step also reports what git printed (already bounded
 /// and scrubbed by `repository::git_output`), privately to the owner. A server
 /// that predates repository logs refuses the field; the stage outcome is then
@@ -1946,17 +1996,7 @@ async fn report_repository_failure(
     data: &std::path::Path,
     error: &anyhow::Error,
 ) -> Result<()> {
-    let detail = zuse_cloud_runtime::repository::git_output::failure_stderr(error).map(|stderr| {
-        let boot = updates.borrow();
-        let mut stderr = stderr.to_owned();
-        for secret in [&boot.runtime_credential, &boot.sealed_transcript_key] {
-            if secret.len() >= 4 {
-                stderr = stderr.replace(secret.as_str(), "[redacted]");
-            }
-        }
-        tracing::warn!(error = %error, stderr = %stderr, "Cloud repository preparation failed");
-        stderr
-    });
+    let detail = repository_failure_detail(updates, error);
     let failed = PreparationStepState::Failed;
     let stage = PreparationStage::Repository;
     match report_preparation_detail(
@@ -1994,10 +2034,35 @@ async fn report_preparation_detail(
     source_commit: Option<String>,
     failure_detail: Option<String>,
 ) -> Result<()> {
+    if updates.borrow().launch_intent.is_none() {
+        return Ok(());
+    }
+    send_preparation(
+        authority,
+        updates,
+        cancel,
+        data,
+        stage,
+        state,
+        source_commit,
+        failure_detail,
+    )
+    .await
+}
+/// Reports a step whether or not this start has a first message to run.
+#[allow(clippy::too_many_arguments)]
+async fn send_preparation(
+    authority: &Authority,
+    updates: &tokio::sync::watch::Receiver<CloudRuntimeBootstrap>,
+    cancel: &CancellationToken,
+    data: &std::path::Path,
+    stage: PreparationStage,
+    state: PreparationStepState,
+    source_commit: Option<String>,
+    failure_detail: Option<String>,
+) -> Result<()> {
     let boot = updates.borrow().clone();
-    if boot.launch_intent.is_none()
-        || boot.extra.get("rustPreparationVersion") != Some(&serde_json::json!(1))
-    {
+    if boot.extra.get("rustPreparationVersion") != Some(&serde_json::json!(1)) {
         return Ok(());
     }
     let operation_id = boot

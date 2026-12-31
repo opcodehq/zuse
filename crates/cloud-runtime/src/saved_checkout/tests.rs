@@ -291,3 +291,48 @@ fn a_nested_repository_and_filtered_files_are_kept_whole() {
     assert!(kept.holds(Path::new("same.txt")));
     assert!(!kept.holds(Path::new("src/same.rs")));
 }
+
+/// A folder the repository ignores can hold another project someone works on.
+#[test]
+fn an_ignored_checkout_is_kept_only_with_work_of_its_own() {
+    let temp = tempfile::tempdir().unwrap();
+    let old = computer(temp.path());
+    let folder = old.checkout.join("node_modules");
+    let github = old.github.to_str().unwrap();
+    for name in ["clean", "edited", "committed", "stashed", "local"] {
+        let inner = folder.join("deep").join(name);
+        fs::create_dir_all(inner.parent().unwrap()).unwrap();
+        run(
+            temp.path(),
+            &["clone", "-q", github, inner.to_str().unwrap()],
+        );
+        match name {
+            "edited" => put(&inner.join("new.txt"), "x"),
+            "committed" => {
+                run(&inner, &["commit", "-q", "--allow-empty", "-m", "Mine"]);
+            }
+            "stashed" => {
+                put(&inner.join("same.txt"), "x");
+                run(&inner, &["stash", "push", "-q"]);
+            }
+            "local" => {
+                run(&inner, &["remote", "remove", "origin"]);
+            }
+            _ => {}
+        }
+    }
+    put(&folder.join("pkg/index.js"), "packages\n");
+    let kept = leave_out(&old.data, &old.checkout, &directory(temp.path())).unwrap();
+    for (name, stays) in [
+        ("clean", false),
+        ("edited", true),
+        ("committed", true),
+        ("stashed", true),
+        ("local", true),
+    ] {
+        let inner = Path::new("node_modules/deep").join(name);
+        assert_eq!(kept.holds(&inner.join(".git/HEAD")), stays, "{name}");
+        assert_eq!(kept.holds(&inner.join("same.txt")), stays, "{name}");
+    }
+    assert!(!kept.holds(Path::new("node_modules/pkg")));
+}

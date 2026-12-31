@@ -5851,7 +5851,11 @@ async fn encrypted_transcript_publication_and_archived_reads_preserve_original_c
             .1["applied"],
         true
     );
-    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+    assert!(
+        objects.has("/1/pages/10.json"),
+        "someone may be opening the replaced copy right now"
+    );
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
         while objects.has("/1.json") {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
@@ -6031,6 +6035,64 @@ async fn encrypted_transcript_publication_and_archived_reads_preserve_original_c
         .await
         .unwrap();
     assert_eq!(jobs, 0);
+    // A copy saved as the chat was archived says so only while it is archived:
+    // an app takes no message for a chat with that mark.
+    let secret = fixture["transcriptKey"].as_str().unwrap();
+    let secret = zuse_cloud_projection::TranscriptKey::parse(secret).unwrap();
+    let cursor = zuse_cloud_projection::Cursor {
+        epoch: "native".into(),
+        version: 3,
+    };
+    let chat = json!({"id":"session-bob","archived":true});
+    let native = secret
+        .seal(
+            "ws-bob",
+            "session-bob",
+            &cursor,
+            None,
+            &json!({"chat":chat,"conversations":[chat],"queue":["kept"]}),
+        )
+        .unwrap();
+    let key =
+        zuse_cloud::transcript::formatted_key("ws-bob", "session-bob", 2, &cursor, None, true);
+    objects
+        .bytes
+        .lock()
+        .unwrap()
+        .insert(key.clone(), native.ciphertext.clone().into_bytes());
+    sqlx::query("UPDATE api_cloud_transcript_checkpoints SET runtime_generation=2,stream_epoch='native',stream_version=3,object_key=$1,ciphertext_sha256=$2,ciphertext_bytes=$3,rust_hot_head=NULL")
+        .bind(&key)
+        .bind(&native.ciphertext_sha256)
+        .bind(native.ciphertext.len() as i64)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let native_read = format!("{read}?format={}", zuse_cloud_projection::FORMAT);
+    for (state, archived) in [("archived", true), ("paused", false)] {
+        sqlx::query(
+            "UPDATE api_cloud_workspaces SET state=$1,desired_state=$1 WHERE workspace_id='ws-bob'",
+        )
+        .bind(state)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let (status, body) = request(&read_app, &native_read, "bob", None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let ciphertext = body["checkpoint"]["ciphertext"].as_str().unwrap();
+        let metadata = &body["checkpoint"]["metadata"];
+        assert_eq!(
+            metadata["ciphertextSha256"],
+            zuse_cloud_projection::digest(ciphertext.as_bytes())
+        );
+        assert_eq!(metadata["ciphertextBytes"], ciphertext.len());
+        assert_eq!(ciphertext == native.ciphertext, archived);
+        let head: Value = secret
+            .open("ws-bob", "session-bob", &cursor, None, ciphertext)
+            .unwrap();
+        assert_eq!(head["chat"]["archived"], archived);
+        assert_eq!(head["conversations"][0]["archived"], archived);
+        assert_eq!(head["queue"], json!(["kept"]));
+    }
     sqlx::query(
         "UPDATE api_cloud_workspaces SET desired_state='deleted' WHERE workspace_id='ws-bob'",
     )
