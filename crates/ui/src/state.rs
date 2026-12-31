@@ -3031,7 +3031,8 @@ impl AppState {
             );
         }
         for workspace in ended {
-            self.ended.end_workspace(&workspace, Ended::InternDeleted);
+            self.ended
+                .end_workspace(&workspace, Ended::InternDeleted, Default::default());
         }
         self.ended.end_intern(id);
         self.interns.retain(|z| z.id != id);
@@ -3049,8 +3050,9 @@ impl AppState {
 
     /// A cloud conversation read that its computer ended (its row, or its
     /// controller's stop). Returns whether that is news.
-    pub(crate) fn end_cloud_conversation(&mut self, workspace: &str, why: Ended) -> bool {
-        self.ended.end_workspace(workspace, why)
+    pub(crate) fn end_cloud_conversation(&mut self, workspace: &str, why: Ended, cx: &App) -> bool {
+        self.ended
+            .end_workspace(workspace, why, cloud_sidebar::newest_read(cx))
     }
 
     /// The user opens an archived cloud chat again (restored, or from its
