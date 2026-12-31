@@ -200,8 +200,8 @@ async fn native_paired_reconnect_uses_fresh_encryption_without_replaying_a_write
         "fresh"
     );
     assert!(bounded(engine.media_client()).await.is_ok());
-    // Another computer answers there: nothing goes to it.
-    service.info.write().unwrap().device_id = "another-host".into();
+    // Another profile answers there: nothing goes to it.
+    service.info.write().unwrap().profile_id = Some("another-profile".into());
     stop.cancel();
     bounded(task).await.unwrap().unwrap();
     let listener = tokio::net::TcpListener::bind(address).await.unwrap();
