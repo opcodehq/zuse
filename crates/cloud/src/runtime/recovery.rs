@@ -264,13 +264,18 @@ impl RuntimeControl {
         let mut config = json!({"operationId":a.id,"workspaceId":row["workspace_id"],"chatId":row["chat_id"],"sessionId":row["initial_session_id"],"mode":"backup","expiresAtMs":a.expires_at_ms,"home":"/home/zuse","repositoriesPath":"/home/zuse/workspace","url":format!("{}/v1/cloud/workspaces/{}/archive/{}",self.signer.issuer(),crate::objects::encode(required(row,"workspace_id")?,false),a.id),"token":capability(&self.master,row,a),"key":&*key});
         config["rustStorage"] = binding["rustStorage"].clone();
         config["supervisorBinding"] = json!({"workspaceId":row["workspace_id"],"generation":row["request_config"]["runtimeGeneration"],"storageIncarnationId":row["request_config"]["rustRuntimeStorage"]["storageIncarnationId"]});
+        // "Update computer" backs up a chat in use and starts it again at once.
+        let archived = row["desired_state"] == "archived";
+        // Only for a base that gets the rest from GitHub again: a chat comes
+        // back on the base it is pinned to, whatever software it runs now.
+        config["changesOnly"] =
+            json!(archived && row["request_config"]["rustSavedCheckoutVersion"] == 1);
         Ok(CapturePlan {
             operation_id: a.id.clone(),
             workspace_id: required(row, "workspace_id")?.into(),
             source_machine_id: a.source_sandbox_id.clone(),
             config: Zeroizing::new(config.to_string()),
-            // "Update computer" backs up a chat in use, which keeps them.
-            leave_caches: row["desired_state"] == "archived",
+            leave_caches: archived,
         })
     }
     /// Expiry only admits a recovery job. It never independently authorizes destruction.

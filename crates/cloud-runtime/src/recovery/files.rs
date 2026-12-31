@@ -1,5 +1,6 @@
 //! Capture and journal installation never open a writable engine or replay a command.
 use super::*;
+use crate::saved_checkout;
 use flate2::{Compression, read::GzDecoder, write::GzEncoder};
 use std::os::unix::{
     ffi::{OsStrExt, OsStringExt},
@@ -11,7 +12,7 @@ use std::{
     path::Component,
 };
 use tar::{Archive, Builder, EntryType, Header};
-const ROOTS: [&str; 7] = [
+const ROOTS: [&str; 8] = [
     "data",
     "repositories",
     "claude-projects",
@@ -19,6 +20,7 @@ const ROOTS: [&str; 7] = [
     "codex",
     "antigravity-conversations",
     "antigravity-brain",
+    saved_checkout::ROOT,
 ];
 /// agy's app data folder on a cloud computer. It also holds the Google
 /// sign-in, so only the two folders of its memory are roots, never this one.
@@ -40,7 +42,7 @@ pub(super) fn private_directory(path: &Path) -> Result<()> {
     fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
     Ok(())
 }
-fn roots(layout: &Layout) -> [(String, PathBuf); 7] {
+fn roots(layout: &Layout) -> [(String, PathBuf); 8] {
     [
         ("data".into(), layout.data.clone()),
         ("repositories".into(), layout.repositories.clone()),
@@ -60,6 +62,10 @@ fn roots(layout: &Layout) -> [(String, PathBuf); 7] {
         (
             "antigravity-brain".into(),
             layout.home.join(ANTIGRAVITY).join("brain"),
+        ),
+        (
+            saved_checkout::ROOT.into(),
+            saved_checkout::directory(&layout.home),
         ),
     ]
 }
@@ -211,6 +217,16 @@ fn fingerprint(m: &Metadata) -> Fingerprint {
         m.mode(),
     )
 }
+/// What of a root a backup holds: everything [`allowed`], and of a checkout
+/// GitHub can give back only the kept part.
+#[derive(Clone, Copy)]
+pub(super) struct Holds<'a>(pub(super) Option<&'a saved_checkout::Kept>);
+impl Holds<'_> {
+    fn path(self, root: &str, relative: &Path) -> bool {
+        allowed(root, relative)
+            && (root != "repositories" || self.0.is_none_or(|kept| kept.holds(relative)))
+    }
+}
 /// One captured path and what must still hold for the archive to be consistent.
 pub(super) struct Seen {
     path: PathBuf,
@@ -218,22 +234,32 @@ pub(super) struct Seen {
     /// For a directory: the sorted names of its captured entries.
     entries: Option<Vec<std::ffi::OsString>>,
 }
-fn captured_entries(root: &str, path: &Path, relative: &Path) -> Result<Vec<std::ffi::OsString>> {
+fn captured_entries(
+    holds: Holds<'_>,
+    root: &str,
+    path: &Path,
+    relative: &Path,
+) -> Result<Vec<std::ffi::OsString>> {
     let mut names = fs::read_dir(path)?
         .map(|entry| entry.map(|e| e.file_name()))
         .collect::<std::io::Result<Vec<_>>>()?
         .into_iter()
-        .filter(|name| allowed(root, &relative.join(name)))
+        .filter(|name| holds.path(root, &relative.join(name)))
         .collect::<Vec<_>>();
     names.sort();
     Ok(names)
 }
 impl Seen {
-    pub(super) fn observe(root: &str, base: &Path, relative: &Path) -> Result<Self> {
+    pub(super) fn observe(
+        holds: Holds<'_>,
+        root: &str,
+        base: &Path,
+        relative: &Path,
+    ) -> Result<Self> {
         let path = base.join(relative);
         let meta = fs::symlink_metadata(&path)?;
         let entries = if meta.is_dir() {
-            Some(captured_entries(root, &path, relative)?)
+            Some(captured_entries(holds, root, &path, relative)?)
         } else {
             None
         };
@@ -245,12 +271,12 @@ impl Seen {
     }
     /// Re-read after capture. A directory is unchanged when its identity and
     /// captured entry names are; excluded entries may come and go.
-    pub(super) fn unchanged(&self, root: &str, relative: &Path) -> Result<bool> {
+    pub(super) fn unchanged(&self, holds: Holds<'_>, root: &str, relative: &Path) -> Result<bool> {
         if fingerprint(&fs::symlink_metadata(&self.path)?) != self.before {
             return Ok(false);
         }
         Ok(match &self.entries {
-            Some(names) => captured_entries(root, &self.path, relative)? == *names,
+            Some(names) => captured_entries(holds, root, &self.path, relative)? == *names,
             None => true,
         })
     }
@@ -274,7 +300,7 @@ pub(super) fn source_digest(layout: &Layout) -> Result<String> {
         hash.update([0]);
         if meta.is_dir() {
             hash.update(format!("d {:o}\n", meta.mode()).as_bytes());
-            for entry in captured_entries(root, &path, relative)? {
+            for entry in captured_entries(Holds(None), root, &path, relative)? {
                 walk(root, base, &relative.join(entry), hash)?;
             }
         } else if meta.file_type().is_symlink() {
@@ -300,9 +326,9 @@ pub(super) fn source_digest(layout: &Layout) -> Result<String> {
         match fs::canonicalize(&source) {
             Ok(source) => walk(&root, &source, Path::new(""), &mut hash)?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                // An archive from before Antigravity's memory was kept stays
-                // current for a computer that has none.
-                if !root.starts_with("antigravity-") {
+                // An archive from before these were kept stays current for a
+                // computer that has none.
+                if !root.starts_with("antigravity-") && root != saved_checkout::ROOT {
                     hash.update(format!("{root}\0absent\n").as_bytes());
                 }
             }
@@ -337,7 +363,14 @@ impl Drop for Partial<'_> {
         }
     }
 }
-pub(super) fn capture(layout: &Layout, path: &Path) -> Result<()> {
+/// `saved` is the part of the checkout to hold and where the rest is
+/// described; without it the checkout is held whole.
+pub(super) fn capture(
+    layout: &Layout,
+    path: &Path,
+    saved: Option<(&saved_checkout::Kept, &Path)>,
+) -> Result<()> {
+    let holds = Holds(saved.map(|(kept, _)| kept));
     ensure!(
         layout.data.is_dir() && layout.repositories.is_dir(),
         "recovery_required_root_missing"
@@ -350,17 +383,18 @@ pub(super) fn capture(layout: &Layout, path: &Path) -> Result<()> {
     let mut tar = Builder::new(GzEncoder::new(out, Compression::default()));
     let mut observed = vec![];
     fn add(
+        holds: Holds<'_>,
         root: &str,
         base: &Path,
         relative: &Path,
         tar: &mut Builder<GzEncoder<File>>,
         observed: &mut Vec<(String, PathBuf, Seen)>,
     ) -> Result<()> {
-        if !allowed(root, relative) {
+        if !holds.path(root, relative) {
             return Ok(());
         }
         let path = base.join(relative);
-        let seen = Seen::observe(root, base, relative)?;
+        let seen = Seen::observe(holds, root, base, relative)?;
         let meta = fs::symlink_metadata(&path)?;
         let before = fingerprint(&meta);
         let mut header = Header::new_gnu();
@@ -374,7 +408,7 @@ pub(super) fn capture(layout: &Layout, path: &Path) -> Result<()> {
             header.set_size(0);
             tar.append_data(&mut header, &name, std::io::empty())?;
             for entry in seen.entries.clone().unwrap_or_default() {
-                add(root, base, &relative.join(entry), tar, observed)?;
+                add(holds, root, base, &relative.join(entry), tar, observed)?;
             }
         } else if meta.is_file() {
             let mut file = OpenOptions::new()
@@ -405,11 +439,26 @@ pub(super) fn capture(layout: &Layout, path: &Path) -> Result<()> {
         observed.push((root.to_owned(), relative.to_owned(), seen));
         Ok(())
     }
-    for (root, source) in roots(layout) {
+    for (root, mut source) in roots(layout) {
+        if root == saved_checkout::ROOT {
+            match saved {
+                Some((_, saved)) => source = saved.to_owned(),
+                // Older software refuses the folder, so only when it says something.
+                None if !saved_checkout::pending(&layout.home) => continue,
+                None => {}
+            }
+        }
         match fs::canonicalize(&source) {
             Ok(source) => {
                 ensure!(source.is_dir(), "recovery_root_not_directory");
-                add(&root, &source, Path::new(""), &mut tar, &mut observed)?;
+                add(
+                    holds,
+                    &root,
+                    &source,
+                    Path::new(""),
+                    &mut tar,
+                    &mut observed,
+                )?;
             }
             Err(e)
                 if e.kind() == std::io::ErrorKind::NotFound
@@ -420,7 +469,10 @@ pub(super) fn capture(layout: &Layout, path: &Path) -> Result<()> {
     let out = tar.into_inner()?.finish()?;
     out.sync_all()?;
     for (root, relative, seen) in observed {
-        ensure!(seen.unchanged(&root, &relative)?, "recovery_source_changed");
+        ensure!(
+            seen.unchanged(holds, &root, &relative)?,
+            "recovery_source_changed"
+        );
     }
     fs::rename(&next, path)?;
     partial.1 = true;
@@ -894,6 +946,10 @@ pub(super) fn install(layout: &Layout, binding: &Binding, stage: &Path) -> Resul
             state.entries[index].done = true;
             write(&journal, &serde_json::to_vec(&state)?)?;
         }
+    }
+    let checkout = layout.repositories.join(".git");
+    if checkout.is_dir() {
+        saved_checkout::ignore_leftovers(&checkout)?;
     }
     for (_, root) in roots(layout) {
         if root.exists() {

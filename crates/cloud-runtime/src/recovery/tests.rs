@@ -1126,3 +1126,88 @@ async fn a_damaged_or_unrecorded_earlier_archive_is_handled_without_failing() {
     assert_eq!(chunk_files(&layout.work), fresh.chunks.len());
     assert!(layout.work.join("source.sha256").exists());
 }
+
+/// A chat's backup holds the conversation and its changes, not the repository.
+#[tokio::test]
+async fn a_backup_of_changes_only_restores_the_checkout_from_github() {
+    use crate::saved_checkout::{
+        directory, pending, put_back,
+        tests::{Computer, fetch},
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path().join("machine");
+    let layout = layout(&base);
+    let db = seed(&layout);
+    let old = Computer::new(
+        temp.path(),
+        layout.data.clone(),
+        layout.repositories.clone(),
+    );
+    old.work();
+    std::fs::remove_file(old.checkout.join("large.dat")).unwrap();
+    let before = old.state();
+    let helper = Recovery::acquire(binding(), layout.clone(), key())
+        .unwrap()
+        .changes_only(true);
+    let objects = Memory::default();
+    helper.backup(&objects).await.unwrap();
+    assert!(!layout.work.join("saved-checkout").exists());
+    assert_eq!(old.state(), before);
+
+    let names = |work: &Path| -> Vec<String> {
+        let archive = File::open(work.join("remote-verification.tar.gz")).unwrap();
+        tar::Archive::new(flate2::read::GzDecoder::new(archive))
+            .entries()
+            .unwrap()
+            .map(|e| e.unwrap().path().unwrap().to_string_lossy().into_owned())
+            .collect()
+    };
+    let server = super::tests::layout(&temp.path().join("server"));
+    let verifier = Recovery::acquire(binding(), server.clone(), key()).unwrap();
+    verifier.verify(&objects).await.unwrap();
+    let held = names(&server.work);
+    for name in ["repositories/changed.txt", "repositories/.env"] {
+        assert!(held.iter().any(|held| held == name), "{name}");
+    }
+    assert!(held.iter().any(|held| held == "saved-checkout/version"));
+    assert!(!held.iter().any(|held| held.contains("same.txt")
+        || held.contains("node_modules")
+        || held.starts_with("repositories/.git/")));
+
+    drop((helper, db));
+    std::fs::rename(&base, temp.path().join("retired-machine")).unwrap();
+    let target = super::tests::layout(&base);
+    let restored = Recovery::acquire(binding(), target.clone(), key()).unwrap();
+    restored.restore(&objects).await.unwrap();
+    assert!(pending(&target.home));
+
+    // Archived again before GitHub answered: the new backup says the same.
+    drop(restored);
+    let again = Binding {
+        operation_id: "operation-2".into(),
+        ..binding()
+    };
+    let second = Layout {
+        work: target.home.join(".zuse-recovery/operation-2"),
+        ..target.clone()
+    };
+    let objects = Memory::default();
+    Recovery::acquire(again.clone(), second, key())
+        .unwrap()
+        .changes_only(true)
+        .backup(&objects)
+        .await
+        .unwrap();
+    std::fs::rename(&base, temp.path().join("retired-again")).unwrap();
+    let target = super::tests::layout(&base);
+    let target = Layout {
+        work: target.home.join(".zuse-recovery/operation-2"),
+        ..target
+    };
+    let restored = Recovery::acquire(again, target.clone(), key()).unwrap();
+    restored.restore(&objects).await.unwrap();
+    put_back(&directory(&target.home), &target.repositories, &fetch).unwrap();
+    assert!(!pending(&target.home));
+    assert!(target.repositories.join(".zuse-archive").is_dir());
+    assert_eq!(old.state(), before);
+}

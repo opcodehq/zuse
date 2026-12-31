@@ -63,6 +63,9 @@ pub struct ImageManifest {
     pub managed_base: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rust_memory_sleep_version: Option<u32>,
+    /// A restored checkout gets back what its backup left to GitHub.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rust_saved_checkout_version: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rust_tool_output_version: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -717,6 +720,7 @@ pub fn prepare(plan: &ImagePlan) -> Result<ImageManifest> {
         let manifest = ImageManifest {
             managed_base: plan.managed_base,
             rust_memory_sleep_version: Some(1),
+            rust_saved_checkout_version: Some(1),
             rust_tool_output_version: Some(1),
             rust_workload_secrets_version: None,
             rust_repository_fetch_version: Some(1),

@@ -63,6 +63,8 @@ pub mod projection;
 #[cfg(feature = "engine")]
 pub mod recovery;
 #[cfg(feature = "engine")]
+pub mod saved_checkout;
+#[cfg(feature = "engine")]
 pub mod run_progress;
 
 pub mod image;

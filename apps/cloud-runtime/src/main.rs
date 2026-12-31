@@ -953,6 +953,22 @@ async fn run(args: Args) -> Result<()> {
         }
     }
     let repository = async {
+    // A reopened chat: its backup held only what GitHub doesn't have.
+    let home = directory.parent().unwrap_or(&directory).to_owned();
+    if zuse_cloud_runtime::saved_checkout::pending(&home) {
+        let put_back = async {
+            if let Some(auth) = &git_auth { auth.verify().await?; }
+            let helper = git_auth.as_ref().map(|auth| auth.helper_command().to_owned());
+            let (checkout, cancel) = (checkout.clone(), cancel.clone());
+            tokio::task::spawn_blocking(move || {
+                zuse_cloud_runtime::repository::put_back_saved(&home, &checkout, helper.as_deref(), &cancel)
+            }).await.map_err(|_| anyhow::anyhow!("repository_preparation_worker_failed"))?
+        };
+        if let Err(error) = put_back.await {
+            report_repository_failure(&authority, &updates, &cancel, &directory, &error).await?;
+            return Err(error);
+        }
+    }
     // A restart (Restart, a retained wake) of a computer whose checkout
     // already finished has nothing to prepare: re-verifying GitHub there
     // only lets a refused grant fail a healthy computer.

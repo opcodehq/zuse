@@ -71,6 +71,27 @@ pub fn already_prepared(
         && journal.checkout == checkout.to_string_lossy()
         && journal.plan == *plan
 }
+/// Where a prepared checkout came from.
+#[cfg(feature = "engine")]
+pub(crate) struct Source {
+    pub url: String,
+    pub base_ref: String,
+}
+#[cfg(feature = "engine")]
+pub(crate) fn ready_source(directory: &Path, checkout: &Path) -> Option<Source> {
+    let bytes = std::fs::read(directory.join("rust-repository-ready.json")).ok()?;
+    let journal: Journal = serde_json::from_slice(&bytes).ok()?;
+    let url = journal
+        .plan
+        .repository_url
+        .filter(|url| valid_repository_url(url))?;
+    (journal.ready && journal.version == 1 && journal.checkout == checkout.to_string_lossy()).then(
+        || Source {
+            url,
+            base_ref: journal.plan.base_ref,
+        },
+    )
+}
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Journal {
@@ -153,26 +174,11 @@ pub fn prepare_cancellable(
     cancel: &tokio_util::sync::CancellationToken,
 ) -> Result<()> {
     ensure!(!cancel.is_cancelled(), "runtime_repository_fetch_cancelled");
-    let sleep = |delay: Duration| {
-        let until = Instant::now() + delay;
-        while Instant::now() < until {
-            ensure!(!cancel.is_cancelled(), "runtime_repository_fetch_cancelled");
-            std::thread::sleep(Duration::from_millis(50).min(until - Instant::now()));
-        }
-        Ok(())
-    };
+    let sleep = |delay| cancellable_sleep(delay, cancel);
     if install_pending(directory, plan) {
         // A new computer can run this before its DNS is up; give the network a
         // short, bounded moment instead of failing the first fetch.
-        wait_for_github(
-            NETWORK_READY_DEADLINE,
-            &|| {
-                ("github.com", 443)
-                    .to_socket_addrs()
-                    .is_ok_and(|mut addresses| addresses.next().is_some())
-            },
-            &sleep,
-        )?;
+        wait_for_github(NETWORK_READY_DEADLINE, &github_resolves, &sleep)?;
     }
     prepare_with_fetch(
         directory,
@@ -183,6 +189,53 @@ pub fn prepare_cancellable(
         &|root, plan| fetch_remote_with_helper_cancellable(root, plan, helper, Some(cancel)),
         &sleep,
     )
+}
+/// Brings back what an archived chat's backup left to GitHub. Nothing to do
+/// for a checkout that is complete.
+#[cfg(feature = "engine")]
+pub fn put_back_saved(
+    home: &Path,
+    checkout: &Path,
+    helper: Option<&str>,
+    cancel: &tokio_util::sync::CancellationToken,
+) -> Result<()> {
+    if !crate::saved_checkout::pending(home) {
+        return Ok(());
+    }
+    let saved = crate::saved_checkout::directory(home);
+    let sleep = |delay| cancellable_sleep(delay, cancel);
+    wait_for_github(NETWORK_READY_DEADLINE, &github_resolves, &sleep)?;
+    let fetch = |folder: &Path, args: &[&str], input: &[u8]| {
+        let mut command = signed_in_git(helper)?;
+        command
+            .arg("--git-dir")
+            .arg(folder)
+            // It asks for exact objects; what is here needs no comparing.
+            .args(["-c", "fetch.negotiationAlgorithm=noop"])
+            .args(["fetch", "--quiet", "--no-tags", "--no-write-fetch-head"])
+            .args(["--recurse-submodules=no", "--filter=blob:none"])
+            .args(args);
+        run_fetch(command, input, Some(cancel), SAVED_FETCH_LIMIT)
+    };
+    retry_network(NETWORK_RETRY_BUDGET, &sleep, || {
+        crate::saved_checkout::put_back(&saved, checkout, &fetch)
+    })
+}
+/// One fetch may bring every file of a large repository.
+#[cfg(feature = "engine")]
+const SAVED_FETCH_LIMIT: Duration = Duration::from_secs(10 * 60);
+fn cancellable_sleep(delay: Duration, cancel: &tokio_util::sync::CancellationToken) -> Result<()> {
+    let until = Instant::now() + delay;
+    while Instant::now() < until {
+        ensure!(!cancel.is_cancelled(), "runtime_repository_fetch_cancelled");
+        std::thread::sleep(Duration::from_millis(50).min(until - Instant::now()));
+    }
+    Ok(())
+}
+fn github_resolves() -> bool {
+    ("github.com", 443)
+        .to_socket_addrs()
+        .is_ok_and(|mut addresses| addresses.next().is_some())
 }
 /// The longest a new checkout keeps retrying transient network failures
 /// (1 s, 2 s, 4 s … capped at 16 s between attempts) before reporting one.
@@ -1040,11 +1093,8 @@ fn fetch_remote_with_helper_cancellable(
             && !plan.base_ref.contains('\0'),
         "runtime_repository_ref_invalid"
     );
+    let mut command = signed_in_git(helper)?;
     if let Some(helper) = helper {
-        ensure!(
-            helper.len() <= 4096 && !helper.contains(['\n', '\r', '\0']),
-            "runtime_git_helper_invalid"
-        );
         git(
             checkout,
             &[
@@ -1064,8 +1114,24 @@ fn fetch_remote_with_helper_cancellable(
             &["config", "--local", "credential.useHttpPath", "true"],
         )?;
     }
-    let mut command = Command::new("git");
     command.arg("-C").arg(checkout).args([
+        "fetch",
+        "--quiet",
+        "--no-tags",
+        "--depth=1",
+        "--filter=blob:none",
+        "--",
+        "origin",
+        &plan.base_ref,
+    ]);
+    run_fetch(command, &[], cancel, Duration::from_secs(120))?;
+    git(checkout, &["rev-parse", "--verify", "FETCH_HEAD^{commit}"])
+}
+/// Git that signs in to GitHub with this computer's helper only, and never
+/// asks, follows a redirect or runs a hook.
+fn signed_in_git(helper: Option<&str>) -> Result<Command> {
+    let mut command = Command::new("git");
+    command.args([
         "-c",
         "credential.helper=",
         "-c",
@@ -1076,6 +1142,10 @@ fn fetch_remote_with_helper_cancellable(
         "core.hooksPath=/dev/null",
     ]);
     if let Some(helper) = helper {
+        ensure!(
+            helper.len() <= 4096 && !helper.contains(['\n', '\r', '\0']),
+            "runtime_git_helper_invalid"
+        );
         command.args([
             "-c",
             &format!("credential.helper={helper}"),
@@ -1084,22 +1154,25 @@ fn fetch_remote_with_helper_cancellable(
         ]);
     }
     command
-        .args([
-            "fetch",
-            "--quiet",
-            "--no-tags",
-            "--depth=1",
-            "--filter=blob:none",
-            "--",
-            "origin",
-            &plan.base_ref,
-        ])
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_ASKPASS", "/bin/false")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_SYSTEM", "/dev/null")
-        .env("GIT_CONFIG_COUNT", "0")
-        .stdin(Stdio::null())
+        .env("GIT_CONFIG_COUNT", "0");
+    Ok(command)
+}
+fn run_fetch(
+    mut command: Command,
+    input: &[u8],
+    cancel: Option<&tokio_util::sync::CancellationToken>,
+    limit: Duration,
+) -> Result<()> {
+    command
+        .stdin(if input.is_empty() {
+            Stdio::null()
+        } else {
+            Stdio::piped()
+        })
         .stdout(Stdio::null())
         // Kept (bounded, scrubbed) so a failed fetch says why.
         .stderr(Stdio::piped());
@@ -1108,18 +1181,21 @@ fn fetch_remote_with_helper_cancellable(
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
-    let child = command.spawn()?;
-    let pid = child.id();
+    let mut child = command.spawn()?;
+    if let Some(mut pipe) = child.stdin.take() {
+        let input = input.to_vec();
+        // Its own thread: Git may stop reading. Its exit says how it went.
+        std::thread::spawn(move || std::io::Write::write_all(&mut pipe, &input));
+    }
     tracing::info!(
-        pid,
+        pid = child.id(),
         started_at_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis() as u64,
         "Cloud Git fetch process started"
     );
-    wait_for_fetch(child, cancel, std::time::Duration::from_secs(120))?;
-    git(checkout, &["rev-parse", "--verify", "FETCH_HEAD^{commit}"])
+    wait_for_fetch(child, cancel, limit)
 }
 
 /// Drains a child's stderr on its own thread (so git never blocks on a full

@@ -52,6 +52,7 @@ const RELEASE_FLAGS: &[&str] = &[
     "rustRuntimeSupervisorVersion",
     "rustToolOutputVersion",
     "rustMemorySleepVersion",
+    "rustSavedCheckoutVersion",
 ];
 const RELEASE_KEYS: &[&str] = &["providerArtifactBinding", "initialRuntimeBootstrap"];
 /// A staging candidate's exact identity (`ManagedBaseCandidate::settings()`).
