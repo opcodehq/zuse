@@ -1122,7 +1122,7 @@ export const CORE_ROWS: AgentRow[] = [
 		category: "Cloud agent",
 		status: null,
 		description:
-			"Hosted cloud coding-agent platform that runs Claude Code, Codex, Cursor, Gemini, Muse Code, OpenCode, and Pi in isolated Linux VMs.",
+			"Hosted cloud coding-agent platform that runs Claude Code, Codex, Grok Build, Gemini, Muse Code, OpenCode, and Pi in isolated Linux VMs.",
 		descriptionSource: REPLICAS_INFO,
 		since: null,
 		pricing: {
@@ -1135,13 +1135,13 @@ export const CORE_ROWS: AgentRow[] = [
 			REPLICAS_PRICING,
 			"Every new organization starts on a free trial with $100 of usage and no time limit.",
 		),
-		license: "Proprietary",
-		openSource: no(REPLICAS_BYOC, "Closed source commercial product."),
+		license: "No open-source license published",
+		openSource: no("https://replicas.dev/alternatives", "Replicas does not publish an open-source license for its agent."),
 		agents: {
 			names: [
 				"Claude Code",
 				"Codex",
-				"Cursor",
+				"Grok Build",
 				"Gemini",
 				"Muse Code",
 				"OpenCode",
@@ -1175,9 +1175,9 @@ export const CORE_ROWS: AgentRow[] = [
 			),
 		},
 		platforms: {
-			macos: unknown(),
-			windows: unknown(),
-			linux: unknown(),
+			macos: yes("https://docs.replicas.dev/features/desktop-app", "Run Replicas in a focused macOS, Windows, or Linux window."),
+			windows: yes("https://docs.replicas.dev/features/desktop-app", "Run Replicas in a focused macOS, Windows, or Linux window."),
+			linux: yes("https://docs.replicas.dev/features/desktop-app", "Run Replicas in a focused macOS, Windows, or Linux window."),
 			web: yes(REPLICAS_INFO, "Web dashboard at app.replicas.dev."),
 			ios: yes(REPLICAS_MOBILE, "iOS app on the App Store."),
 			android: yes(REPLICAS_MOBILE, "Android app on Google Play."),
@@ -1190,8 +1190,8 @@ export const CORE_ROWS: AgentRow[] = [
 		},
 		notes: null,
 		compare: {
-			href: "/blog/best-cloud-coding-agents#replicas",
-			label: "Replicas in our roundup",
+			href: "/blog/replicas-vs-zuse",
+			label: "Replicas vs Zuse",
 		},
 		verification: "hand",
 	},

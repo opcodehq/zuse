@@ -36,7 +36,7 @@ authorAvatar: "/app-icon.png"
 | [Devin](#devin) | Devin，使用多家实验室的模型 | 否 | Cognition 云，Enterprise 可部署到 VPC | Pro 每月 $20 |
 | [Amp](#amp) | Amp | 否 | Amp 托管或自托管的 orb | 免费 Hobby 层级，按量付费 |
 | [Capy](#capy) | Capy，多种模型 | 否 | Capy 云、你自己的电脑和服务器，或你自己的云 | Lite 每月 $20 |
-| [Replicas](#replicas) | Claude Code、Codex、Cursor、Gemini、Muse Code、OpenCode、Pi | 否 | Replicas 云、专属单租户，或 Enterprise VPC | $100 试用额度，之后 Developer 每月 $50 |
+| [Replicas](#replicas) | Claude Code、Codex、Grok Build、Gemini、Muse Code、OpenCode、Pi | 否 | Replicas 云、专属单租户，或 Enterprise VPC | $100 试用额度，之后 Developer 每月 $50 |
 | [OpenHands Agent Canvas](#openhands-agent-canvas) | OpenHands、Claude Code、Codex、Gemini，以及任何 ACP 智能体 | 是（MIT） | 你部署它的任何地方 | 自托管免费 |
 | [LemonLime](#lemonlime) | Claude Code、Codex、OpenCode，以及任何 ACP 智能体 | 是（MIT） | 你的电脑、LemonLime 云端沙箱，或自托管 | 每月 $5，另加你的 AI 套餐 |
 | [Zuse](#zuse) | 本地：十二种内置集成加 Zuse 智能体，以及 Gemini CLI 等 ACP 智能体。云端：Codex、Claude 或 Grok | 是（AGPL-3.0） | Zuse Cloud，或本地 | 本地免费；Cloud 首周 $1，之后每月 $20，Cloud Max 每月 $50 |
@@ -111,13 +111,13 @@ Amp 的[价格](https://ampcode.com/pricing)对自带订阅的用户异常友好
 
 ### Replicas
 
-[Replicas](https://replicas.dev) 是面向工程团队的托管云端编程智能体平台。它不把你锁定在某一家厂商的智能体框架上，而是在隔离的 Linux 云端虚拟机中运行 [Claude Code](https://docs.replicas.dev/features/coding-agents/claude-code)、[Codex](https://docs.replicas.dev/features/coding-agents/codex)、Cursor、Gemini（Antigravity CLI）、Muse Code、OpenCode 和 Pi。它不支持 Agent Client Protocol（ACP）。
+[Replicas](https://replicas.dev) 是面向工程团队的托管云端编程智能体平台。它不把你锁定在某一家厂商的智能体框架上，而是在隔离的 Linux 云端虚拟机中运行 [Claude Code](https://docs.replicas.dev/features/coding-agents/claude-code)、[Codex](https://docs.replicas.dev/features/coding-agents/codex)、[Grok Build](https://docs.replicas.dev/features/coding-agents/cursor)（原 Cursor）、Gemini（Antigravity CLI）、Muse Code、OpenCode 和 Pi。它不支持 Agent Client Protocol（ACP）。
 
 每个任务都有自己的[工作区](https://docs.replicas.dev/features/workspaces/overview)，包含你的 GitHub 或 GitLab 仓库、环境设置、[MCP 服务器](https://docs.replicas.dev/features/mcp)和[插件](https://docs.replicas.dev/features/plugins)。你可以从 Slack、Linear、GitHub、GitLab、Sentry、网页仪表盘、[iOS 和 Android 应用](https://replicas.dev/mobile)、[CLI](https://docs.replicas.dev/features/cli)或 API 启动任务，也可以引导正在进行的回合，或把对话 fork 到另一个智能体框架。长期运行的 [Managers](https://docs.replicas.dev/features/workspaces/managers) 可以跨多个工作区协调和分派任务。
 
 计费按活跃工作区分钟数计算，不收席位费。根据[价格页](https://replicas.dev/pricing)，新组织从 $100 免费试用额度开始，没有时间限制；Developer 每月 $50（含 $50 用量）；Team 每月 $200 起。虚拟机规格从 small（2 vCPU / 8 GB，每分钟 $0.004，包含在套餐内）到 large（4 vCPU / 16 GB，每分钟 $0.008），再到 ultra（8 vCPU / 32 GB，每分钟 $0.016），超额部分按 1.5 倍计费，空闲工作区在安静 15 分钟后暂停，不产生费用。模型用量仍记在你自己的 Claude、ChatGPT、API、AWS Bedrock 或 Microsoft Foundry 账号上。
 
-Replicas 是闭源的。专属单租户部署和在你自己的 AWS、GCP 或 Azure VPC 中的 [BYOC（自带云）](https://replicas.dev/enterprise/byoc)通过 Enterprise 合同提供，而不是自助安装。
+Replicas 没有公开其智能体的开源许可证。专属单租户部署和在你自己的 AWS、GCP 或 Azure VPC 中的 [BYOC（自带云）](https://replicas.dev/enterprise/byoc)通过 Enterprise 合同提供，而不是自助安装。
 
 ## 开源云端智能体
 

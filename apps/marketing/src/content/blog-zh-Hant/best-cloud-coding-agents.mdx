@@ -36,7 +36,7 @@ authorAvatar: "/app-icon.png"
 | [Devin](#devin) | Devin，使用多家實驗室的模型 | 否 | Cognition 雲，Enterprise 可部署到 VPC | Pro 每月 $20 |
 | [Amp](#amp) | Amp | 否 | Amp 託管或自託管的 orb | 免費 Hobby 層級，按量付費 |
 | [Capy](#capy) | Capy，多種模型 | 否 | Capy 雲、你自己的電腦和伺服器，或你自己的雲 | Lite 每月 $20 |
-| [Replicas](#replicas) | Claude Code、Codex、Cursor、Gemini、Muse Code、OpenCode、Pi | 否 | Replicas 雲、專屬單租戶，或 Enterprise VPC | $100 試用額度，之後 Developer 每月 $50 |
+| [Replicas](#replicas) | Claude Code、Codex、Grok Build、Gemini、Muse Code、OpenCode、Pi | 否 | Replicas 雲、專屬單租戶，或 Enterprise VPC | $100 試用額度，之後 Developer 每月 $50 |
 | [OpenHands Agent Canvas](#openhands-agent-canvas) | OpenHands、Claude Code、Codex、Gemini，以及任何 ACP 代理 | 是（MIT） | 你部署它的任何地方 | 自託管免費 |
 | [LemonLime](#lemonlime) | Claude Code、Codex、OpenCode，以及任何 ACP 代理 | 是（MIT） | 你的電腦、LemonLime 雲端沙箱，或自託管 | 每月 $5，另加你的 AI 方案 |
 | [Zuse](#zuse) | 本機：十二種內建整合加 Zuse 代理，以及 Gemini CLI 等 ACP 代理。雲端：Codex、Claude 或 Grok | 是（AGPL-3.0） | Zuse Cloud，或本機 | 本機免費；Cloud 首週 $1，之後每月 $20，Cloud Max 每月 $50 |
@@ -111,13 +111,13 @@ Amp 的[價格](https://ampcode.com/pricing)對自帶訂閱的使用者異常友
 
 ### Replicas
 
-[Replicas](https://replicas.dev) 是面向工程團隊的託管雲端程式設計代理平台。它不把你鎖定在某一家廠商的代理框架上，而是在隔離的 Linux 雲端虛擬機中執行 [Claude Code](https://docs.replicas.dev/features/coding-agents/claude-code)、[Codex](https://docs.replicas.dev/features/coding-agents/codex)、Cursor、Gemini（Antigravity CLI）、Muse Code、OpenCode 和 Pi。它不支援 Agent Client Protocol（ACP）。
+[Replicas](https://replicas.dev) 是面向工程團隊的託管雲端程式設計代理平台。它不把你鎖定在某一家廠商的代理框架上，而是在隔離的 Linux 雲端虛擬機中執行 [Claude Code](https://docs.replicas.dev/features/coding-agents/claude-code)、[Codex](https://docs.replicas.dev/features/coding-agents/codex)、[Grok Build](https://docs.replicas.dev/features/coding-agents/cursor)（原 Cursor）、Gemini（Antigravity CLI）、Muse Code、OpenCode 和 Pi。它不支援 Agent Client Protocol（ACP）。
 
 每個任務都有自己的[工作區](https://docs.replicas.dev/features/workspaces/overview)，包含你的 GitHub 或 GitLab 儲存庫、環境設定、[MCP 伺服器](https://docs.replicas.dev/features/mcp)和[外掛](https://docs.replicas.dev/features/plugins)。你可以從 Slack、Linear、GitHub、GitLab、Sentry、網頁儀表板、[iOS 和 Android 應用程式](https://replicas.dev/mobile)、[CLI](https://docs.replicas.dev/features/cli)或 API 啟動任務，也可以引導正在進行的回合，或把對話 fork 到另一個代理框架。長期執行的 [Managers](https://docs.replicas.dev/features/workspaces/managers) 可以跨多個工作區協調和分派任務。
 
 計費按活躍工作區分鐘數計算，不收席位費。根據[價格頁](https://replicas.dev/pricing)，新組織從 $100 免費試用額度開始，沒有時間限制；Developer 每月 $50（含 $50 用量）；Team 每月 $200 起。虛擬機規格從 small（2 vCPU / 8 GB，每分鐘 $0.004，包含在方案內）到 large（4 vCPU / 16 GB，每分鐘 $0.008），再到 ultra（8 vCPU / 32 GB，每分鐘 $0.016），超額部分按 1.5 倍計費，空閒工作區在安靜 15 分鐘後暫停，不產生費用。模型用量仍記在你自己的 Claude、ChatGPT、API、AWS Bedrock 或 Microsoft Foundry 帳號上。
 
-Replicas 是閉源的。專屬單租戶部署和在你自己的 AWS、GCP 或 Azure VPC 中的 [BYOC（自帶雲）](https://replicas.dev/enterprise/byoc)透過 Enterprise 合同提供，而不是自助安裝。
+Replicas 沒有公開其代理的開源授權。專屬單租戶部署和在你自己的 AWS、GCP 或 Azure VPC 中的 [BYOC（自帶雲）](https://replicas.dev/enterprise/byoc)透過 Enterprise 合同提供，而不是自助安裝。
 
 ## 開源雲端代理
 

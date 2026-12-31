@@ -1,0 +1,183 @@
+---
+title: "Replicas vs Zuse: cloud coding agents on the plans you already pay for"
+seoTitle: "Replicas vs Zuse: Cloud Agents on Your Plans"
+description: "Replicas runs seven coding agents in cloud VMs from $50/month. Zuse runs agents on your own computer free during beta, and cloud chats start at $20/month."
+date: "2026-12-31"
+updated: "2026-12-31"
+category: "Guide"
+related: ["best-cloud-coding-agents", "capy-alternative", "switch-coding-agents-mid-task"]
+timeToRead: "9 min read"
+authorName: "Zuse team"
+authorRole: "Product and engineering"
+authorAvatar: "/app-icon.png"
+labels: [{ name: "Comparison", hex: "#c9f34e" }]
+faq:
+  - q: "Is Replicas free?"
+    a: "Not for long. Every new Replicas organization gets $100 of usage with no time limit, and a card is required before starting work. After that, Developer is $50 a month and includes $50 of usage."
+  - q: "How much does Replicas cost?"
+    a: "Developer is $50 a month and includes $50 of usage. Team starts at $200 a month, in $100 steps, and includes usage equal to the price. Workspaces are billed per minute by size, and model usage is billed by your own AI provider."
+  - q: "Which coding agents does Replicas run?"
+    a: "Claude Code, Codex, Grok Build (formerly Cursor), Gemini, Muse Code, OpenCode and Pi. Zuse Cloud chats sign in with a Codex, Claude or Grok account, and the Zuse desktop app runs more agents on your own computer."
+  - q: "Does Replicas work with GitLab?"
+    a: "Yes. Replicas works with any GitHub or GitLab repository you have access to. Zuse Cloud chats work on GitHub repositories connected to Zuse Cloud."
+  - q: "Can I run Replicas locally?"
+    a: "No. Replicas runs only in the cloud. Its agents can still run commands on your own Mac or Linux computer through the desktop app, or reach paired computers over SSH."
+---
+
+import AnswerTiles from "@/components/blog/kit/AnswerTiles.astro";
+
+**Short answer:** pick Replicas if your team starts work from Linear, GitLab or Sentry, wants automations on a schedule, or needs the platform inside your own VPC. Pick Zuse if you want coding agents on your own computer, free during beta, or cloud chats on your Claude, Codex or Grok account from $1 for the first week, then $20 a month.
+
+Replicas runs Claude Code, Codex, Grok Build, Gemini, Muse Code, OpenCode and Pi in cloud VMs, from $50 a month after a $100 trial. Zuse runs agents on your own computer and in the cloud. What decides it is where the work runs and which tools start it. We make Zuse.
+
+<AnswerTiles
+	label="Which one fits"
+	tiles={[
+		{ icon: "device", when: "You want agents on your own computer", pick: "Zuse" },
+		{ icon: "bolt", when: "Linear, GitLab or Sentry starts the work", pick: "Replicas" },
+		{ icon: "layers", when: "You need it inside your own VPC", pick: "Replicas" },
+		{ icon: "handoff", when: "You want a lower monthly cloud price", pick: "Zuse" },
+	]}
+/>
+
+## Which one fits your situation
+
+| Your situation | Pick | Why |
+| --- | --- | --- |
+| You want agents to run on your own computer | Zuse | Local use is free during beta. Replicas runs only in the cloud. |
+| Your code is on GitLab | Replicas | Replicas works with GitHub and GitLab repositories. Zuse Cloud chats work on GitHub repositories. |
+| Work starts from Linear, Sentry, a schedule or a webhook | Replicas | Replicas automations can run on those triggers, on every plan. |
+| You want cloud agents at the lower monthly price | Zuse | Zuse Cloud is $1 for the first week, then $20 a month. Replicas Developer is $50 a month. |
+| You want Gemini, OpenCode, Pi or Muse Code in the cloud | Replicas | Replicas runs seven agents in the cloud. Zuse Cloud chats sign in with a Codex, Claude or Grok account. |
+| You need the platform inside your own VPC | Replicas | Replicas offers BYOC in your own AWS, GCP or Azure VPC on Enterprise. |
+| You want to read the app's source code | Zuse | Zuse is open source under AGPL-3.0. |
+
+## At a glance
+
+| | Replicas | Zuse |
+| --- | --- | --- |
+| Where agents run | Isolated Linux VMs in the cloud only | Your computer, or a Zuse cloud computer |
+| Agents in the cloud | Claude Code, Codex, Grok Build, Gemini, Muse Code, OpenCode, Pi | Codex, Claude, Grok |
+| Git hosts | GitHub, GitLab | GitHub (cloud chats) |
+| Starts work from | Slack, Linear, GitHub, GitLab, Sentry, schedules, webhooks, the dashboard, the API | The app, Slack, GitHub issues |
+| Price | $100 usage trial; Developer $50/month; Team from $200/month | Local free during beta; Cloud $1 first week, then $20/month; Cloud Max $50, $100 or $200/month |
+| Desktop app | macOS, Windows, Linux (a window around the web app) | macOS, Windows, Linux |
+| Mobile app | iPhone, iPad, Android | iPhone, iPad |
+
+## Do you need either?
+
+If you run one coding agent at a time on your own laptop and you're happy to leave it open, you may not need a separate workspace at all. A workspace starts to pay off when you want several tasks running side by side, or want the work to keep going after you close the laptop. On your own computer, Zuse gives each parallel task its own Git worktree so agents don't edit over each other.
+
+## Replicas: a cloud-only platform built for teams
+
+[Replicas](https://replicas.dev) is a hosted platform that runs coding agents in the cloud and hands back the result: a pull request, a commit, a comment or a completed task. Every task boots its own Linux VM, sharing nothing with the agents running beside it.
+
+![The Replicas home page, with the headline "The Cloud Coding Agent", the line "Run Claude Code, Codex and other coding agents in the cloud, and get pull requests back." and "$100 of free usage."](/blog/replicas-vs-zuse/replicas-home.png)
+
+*The Replicas home page.*
+
+**Where Replicas is better than Zuse:**
+
+- **More agents in the cloud.** Replicas runs Claude Code, Codex, Grok Build, Gemini, Muse Code, OpenCode and Pi. Zuse Cloud chats sign in with a Codex, Claude or Grok account.
+- **GitLab.** Replicas works with GitHub and GitLab repositories. Zuse Cloud chats work on GitHub repositories.
+- **More ways to start work.** You can start Replicas tasks from Linear, Slack, GitHub, GitLab, the dashboard, the API and automations. Automations can run on schedules, GitHub, GitLab, Slack, Sentry and Linear triggers and custom webhooks, on every plan. On Developer, scheduled automations can run at most every 15 minutes.
+- **Automatic fallback.** With [Credential Routes](https://replicas.dev/blog/introducing-credential-routes), if a credential hits a rate or spend limit while an agent is working, Replicas switches the chat to the next credential in the route, or to a different coding agent, and the agent continues the same task. In Zuse, you pick the other agent yourself.
+- **Review.** Replicas has a Review view for GitHub pull requests and GitLab merge requests, with an agent beside the diff.
+- **Managers.** Replicas Managers are long-lived workspaces that plan and delegate work to agent workspaces.
+- **Your own cloud.** On Enterprise, Replicas can run inside your own AWS, GCP or Azure VPC, or as a dedicated single-tenant deployment. Replicas is SOC 2 Type I, with Type II in progress.
+- **Cloud Macs.** Replicas workspaces run Linux, and macOS sandboxes give agents cloud Macs with Xcode and the iOS Simulator.
+- **Android.** Replicas has iPhone, iPad and Android apps, included with Developer, Team and Enterprise plans.
+- **No seat charges.** Replicas does not charge per seat.
+
+![The Replicas download page, saying "Available on web, macOS, Windows, Linux, iPhone, and Android."](/blog/replicas-vs-zuse/replicas-download.png)
+
+*Replicas lists web, macOS, Windows, Linux, iPhone and Android on its download page.*
+
+**Where Replicas stops:**
+
+- It runs only in the cloud. There is no local mode where agents work on your own computer as the workspace. Agents in your workspaces can still run commands on your own Mac or Linux computer through the desktop app, or reach paired computers over SSH.
+- The trial needs a card on file before you start work, and after the trial Developer is $50 a month.
+- After 72 hours idle, Replicas deletes a workspace's machine. The next message gets a new machine, but uncommitted changes and files that were only on the old machine are gone.
+
+**Price:** new organizations get a $100 usage trial with no time limit. Developer is $50 a month and includes $50 of usage. Team starts at $200 a month, in $100 steps, and includes usage equal to the price. See [Replicas pricing](https://replicas.dev/pricing).
+
+**Choose Replicas if** your team hands tickets to agents from Linear, GitLab or Sentry, wants work to start on a schedule, or needs the platform in your own VPC.
+
+## Zuse: agents on your own computer for free, cloud chats from $20
+
+Zuse is a desktop app for macOS, Windows and Linux that runs coding agents on your own computer, and it can also run cloud chats on Zuse cloud computers.
+
+**Where Zuse is better than Replicas:**
+
+- **Local and free during beta.** Local use of Zuse is free during beta. Replicas runs only in the cloud.
+- **Open source.** Zuse is open source under AGPL-3.0.
+- **More agents locally.** On your computer, Zuse runs twelve built-in agents plus the Zuse agent, and any agent that speaks the Agent Client Protocol (ACP), such as Gemini CLI, GitHub Copilot or goose. The built-in list includes Claude Code, Codex, Cursor, Devin, Grok, Hermes, Kiro CLI, Muse Code, OpenCode, Pi, Oh My Pi and Antigravity.
+- **Lower cloud price.** Zuse Cloud is $1 for the first week, then $20 a month.
+- **Local-first.** Zuse keeps your projects, chats and their full history on your computer.
+
+**Where Zuse stops:**
+
+- Cloud chats sign in with a Codex, Claude or Grok account, so the cloud choice is narrower than Replicas' seven agents.
+- Cloud chats work on GitHub repositories connected to Zuse Cloud.
+- Interns, persistent coordinators that start and message worker threads, are experimental and off by default.
+
+**Price:** local use is free during beta. Zuse Cloud is $1 for the first week, then $20 a month. Cloud Max plans are $50, $100 or $200 a month. See [Zuse pricing](/pricing).
+
+**Choose Zuse if** you want agents on your own computer, or cloud chats that keep going after you close the laptop, with a lower monthly cloud price than Replicas Developer.
+
+## Where each one runs, and what happens when your laptop closes
+
+Replicas runs every task in its own Linux VM in the cloud. A workspace goes idle after 15 minutes without activity and costs nothing while idle. After 72 hours idle, its machine is deleted, as described above.
+
+In Zuse, local agents run on your computer, and each cloud chat gets its own cloud computer. Cloud work keeps going after you close Zuse, and you can follow it from any signed-in Zuse client. A Zuse cloud computer sleeps after about 10 quiet minutes and wakes when you send a message. Asleep computers use no vCPU-hours.
+
+Both can reach your own machine from the cloud. Zuse Cloud chats can ask to run shell commands on your own computers while Zuse is open there and signed in to the same account. Replicas agents can run commands on your Mac or Linux computer through the desktop app, or reach paired computers over SSH.
+
+## Which agents can you use, and can you switch mid-task?
+
+Replicas runs Claude Code, Codex, Grok Build (formerly Cursor), Gemini, Muse Code, OpenCode and Pi. Cursor was renamed Grok Build on 30 November 2026.
+
+Zuse runs more agents on your own computer, including ACP agents. In the cloud, Zuse chats sign in with a Codex, Claude or Grok account.
+
+Both let you move a chat to another agent. Replicas can hand a chat from one agent to another by forking it or by switching the agent in the same chat, and Credential Routes can do it automatically when a credential hits a limit. In Zuse, you [pick another agent in the conversation's model picker](https://docs.zuse.sh/how-to/resume-with-another-provider) and send your next message. The new agent gets the earlier transcript as context, on the same files and branch. This works in local worktree threads and in Cloud threads. For more on this, see [switching coding agents mid-task](/blog/switch-coding-agents-mid-task).
+
+## How work starts and how you review it
+
+Replicas tasks can start from Linear, Slack, GitHub, GitLab, the dashboard, the API and automations, and automations can also react to Sentry events and custom webhooks. Its Review view shows GitHub pull requests and GitLab merge requests with an agent beside the diff. Replicas agents can also drive a desktop and browser and hand back screenshots and screen recordings of the work.
+
+Zuse tasks can start in the app, from Slack and from GitHub issues. Project automations can send work to an Intern, which is experimental and off by default.
+
+You can use both from a phone. Replicas has iPhone, iPad and Android apps. Zuse has an iPhone and iPad app on the App Store that controls agents on your computer or in Zuse Cloud.
+
+## What does it cost?
+
+Neither product includes model usage. Replicas says model costs are not included and it doesn't resell model usage: agents run on your own Claude, ChatGPT, API, Bedrock or Foundry accounts, and Grok Build on a Grok Build API key. Zuse never charges for model tokens either; you bring your own subscriptions or keys.
+
+| | Replicas | Zuse |
+| --- | --- | --- |
+| Free start | $100 usage trial, no time limit, card required before starting work | Local free during beta; Cloud $1 for the first week |
+| Paid plans | Developer $50/month with $50 of usage; Team from $200/month in $100 steps | Cloud $20/month; Cloud Max $50, $100 or $200/month |
+| Included cloud time | Usage equal to the monthly price | First week: 8 vCPU-hours. Cloud: 160 vCPU-hours a month. Cloud Max: 400 vCPU-hours a month |
+| After the allowance | Overage at 1.5× the included per-minute rate | $0.50 per Standard hour or $1 per Large hour, with a $25 default monthly cap |
+
+Replicas bills per active workspace minute by size: small (2 vCPU, 8 GB) at $0.004 a minute, large (4 vCPU, 16 GB) at $0.008, and ultra (8 vCPU, 32 GB) at $0.016 within included usage. Zuse cloud computers come in Standard (4 vCPU, 16 GB) and Large (8 vCPU, 32 GB). The two bill in different units, so compare the plan prices and what each includes rather than a single hourly rate.
+
+![Replicas pricing page showing per-minute rates by workspace size and the Developer $50/mo, Team $200+/mo and Enterprise Custom plans](/blog/replicas-vs-zuse/replicas-pricing.png)
+
+*Replicas pricing: Developer is $50 a month and includes $50 of usage.*
+
+![Zuse pricing page with "Local is free during beta.", the Free plan at $0 during beta, Cloud at $1 for the first week then $20 a month, and Cloud Max from $50 a month](/blog/replicas-vs-zuse/zuse-pricing.png)
+
+*Zuse pricing: local use is free during beta, and Cloud is $1 for the first week, then $20 a month.*
+
+## Who should not pick Zuse
+
+- **Your repositories are on GitLab.** Replicas works with GitLab repositories. Zuse Cloud chats work on GitHub repositories.
+- **You want tasks to start from Linear or Sentry, or on a schedule or webhook.** Replicas automations support those triggers on every plan.
+- **You want an agent that hits a limit to move on by itself.** Replicas Credential Routes switch to another credential or agent automatically. In Zuse, you choose the other agent from the model picker.
+- **You need the platform in your own VPC, or a SOC 2 report.** Replicas offers BYOC or a dedicated deployment on Enterprise and is SOC 2 Type I.
+- **You want Gemini, OpenCode or Pi in the cloud.** Replicas runs them in the cloud. Zuse Cloud chats sign in with a Codex, Claude or Grok account.
+
+## Next step
+
+[Install Zuse](https://docs.zuse.sh/start/install) and run one task on your own computer, which is free during beta. If you want the work to keep going with the laptop closed, [start a cloud chat](https://docs.zuse.sh/how-to/cloud-start-chat) on a GitHub repository connected to Zuse Cloud. To see how other cloud workspaces compare, read [the best cloud coding agents](/blog/best-cloud-coding-agents).
