@@ -487,9 +487,10 @@ impl RuntimeControl {
                 // the opening page sends that read to the object checkpoint, which can
                 // be newer than this row, so only answer from the validator when the
                 // opening page is complete. Counting key-only rows skips decryption.
-                let reopened = reopened(&row, &head);
+                // Nor for a copy with an archive's mark: this cursor was served
+                // with and without it, as the chat was archived and reopened.
                 let known_page_complete = if orig_before.is_none()
-                    && !reopened
+                    && head["chat"]["archived"] != true
                     && known_cursor_matches(&options, generation, &epoch, version)
                 {
                     let expected = (before - 1).min(limit);
@@ -512,9 +513,7 @@ impl RuntimeControl {
                     if let Some(config) = &saved_config {
                         overlay_saved_config(&mut head, session, config);
                     }
-                    if reopened {
-                        clear_archived(&mut head);
-                    }
+                    crate::transcript::lift_archive_mark(&row, &mut head);
                     let records = crate::db::chat_messages::page(
                         &mut *tx,
                         id,
@@ -684,21 +683,6 @@ impl RuntimeControl {
 }
 fn invalid() -> ApiError {
     ApiError::unavailable("cloud_task_history_invalid")
-}
-/// Whether `head` still carries the mark of an archive the chat has left. Its
-/// computer saves the mark as it archives and lifts it once it runs again,
-/// which only a message starts: an app that reads the mark takes none.
-fn reopened(row: &Value, head: &Value) -> bool {
-    head["chat"]["archived"] == true
-        && row["desired_state"] != "archived"
-        && !matches!(row["state"].as_str(), Some("archiving" | "archived"))
-}
-/// The computer archives all conversations of its chat together, never one.
-fn clear_archived(head: &mut Value) {
-    head["chat"]["archived"] = json!(false);
-    for chat in head["conversations"].as_array_mut().into_iter().flatten() {
-        chat["archived"] = json!(false);
-    }
 }
 /// Show `session` with the agent settings its latest message ran with. The
 /// computer only records a chat's settings when it creates the chat, so its
@@ -1240,7 +1224,10 @@ mod tests {
             ..known
         };
         for (state, archived, source) in [
-            ("archived", true, "not-modified"),
+            ("archived", true, "runtime"),
+            ("paused", false, "runtime"),
+            // Archived once more, an app that has it without the mark gets it.
+            ("archived", true, "runtime"),
             ("paused", false, "runtime"),
         ] {
             sqlx::query("UPDATE api_cloud_workspaces SET state=$1,desired_state=$1")

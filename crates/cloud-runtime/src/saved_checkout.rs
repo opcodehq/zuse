@@ -7,8 +7,9 @@
 //! names the tracked files whose content is unchanged. [`put_back`] fetches
 //! what is missing and writes those files, so the checkout is as it was.
 //!
-//! Folders the repository ignores (`node_modules`, build output) and very
-//! large files that were never added are not kept. A checkout this can't
+//! Folders the repository ignores (`node_modules`, build output), except other
+//! checkouts with work of their own in them, and very large files that were
+//! never added are not kept. A checkout this can't
 //! describe, such as one in the middle of a merge, is refused with a code, and
 //! the caller backs it up whole.
 use crate::repository::{Source, ready_source};
@@ -142,6 +143,39 @@ fn tracked(bytes: &[u8]) -> Result<Vec<(char, String, String, char, &Path)>> {
 }
 fn exists(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok()
+}
+/// Other checkouts in an ignored folder with work their own remotes don't
+/// have. A clean copy of a dependency is made again like the rest of it.
+fn own_checkouts(folder: &Path) -> Result<Vec<PathBuf>> {
+    let (mut found, mut folders) = (vec![], vec![folder.to_owned()]);
+    while let Some(folder) = folders.pop() {
+        if exists(&folder.join(".git")) {
+            let place = [OsStr::new("-C"), folder.as_os_str()];
+            let silent = |args: &[&str]| git(&place, args, None).is_ok_and(|out| out.is_empty());
+            let clean = silent(&["status", "--porcelain"])
+                && silent(&["for-each-ref", "refs/stash"])
+                && silent(&[
+                    "rev-list",
+                    "-n1",
+                    "HEAD",
+                    "--branches",
+                    "--not",
+                    "--remotes",
+                    "--tags",
+                ]);
+            if !clean {
+                found.push(folder);
+            }
+            continue;
+        }
+        for entry in fs::read_dir(&folder)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                folders.push(entry.path());
+            }
+        }
+    }
+    Ok(found)
 }
 fn joined(items: impl IntoIterator<Item = impl AsRef<[u8]>>, end: u8) -> Vec<u8> {
     let mut bytes = vec![];
@@ -352,7 +386,13 @@ pub(crate) fn leave_out(data: &Path, checkout: &Path, saved: &Path) -> Result<Ke
         }
     }
     for path in paths(&ignored) {
-        if !path.as_os_str().as_bytes().ends_with(b"/") && size(path) <= MAX_IGNORED_FILE {
+        if path.as_os_str().as_bytes().ends_with(b"/") {
+            for inner in own_checkouts(&checkout.join(path))? {
+                let inner = inner.strip_prefix(&checkout)?;
+                kept.add(inner);
+                kept.whole.insert(inner.to_owned());
+            }
+        } else if size(path) <= MAX_IGNORED_FILE {
             kept.add(path);
         }
     }
