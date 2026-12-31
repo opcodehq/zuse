@@ -44,6 +44,12 @@ fn main() {
             toolchain.display()
         );
     }
+    // The recognizer asks at run time which macOS it is on. The compiler's own
+    // library answers that, and Rust links without it.
+    let resources =
+        ask(&["clang", "-print-resource-dir"]).expect("Xcode's command line tools are required");
+    println!("cargo:rustc-link-search=native={resources}/lib/darwin");
+    println!("cargo:rustc-link-lib=static:-bundle=clang_rt.osx");
     for framework in ["AVFoundation", "Foundation", "Speech"] {
         println!("cargo:rustc-link-lib=framework={framework}");
     }

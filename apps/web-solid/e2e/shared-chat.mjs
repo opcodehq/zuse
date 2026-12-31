@@ -42,6 +42,8 @@ relay.on("connection", socket => {
 });
 const cloud = await startHosted(root, { latency: 0 });
 cloud.world.signedIn = false;
+// Built the way code.zuse.sh is.
+process.env.VITE_ZUSE_HOSTED = "1";
 const server = await createServer({
   root, configFile: `${root}/vite.config.ts`, logLevel: "error",
   // What cloudflare/worker.js does.
@@ -186,6 +188,24 @@ try {
   assert.equal(await guest.eval("location.pathname + location.hash"), link.slice(base.length));
   assert.equal(await guest.eval("sessionStorage.getItem('zuse.sharedChat.return')"), null);
   console.log("ok  signing in leads back to the chat");
+
+  // A browser that was signed in before opens the app on the account it remembers.
+  // The server takes a moment to say that nobody is signed in there anymore.
+  Object.assign(cloud.world, { signedIn: false, askedToSignIn: false, latency: 400 });
+  viewer = null;
+  const returning = await open(link, { width: 1100, height: 760 });
+  await refuse({ type: "signIn" });
+  await returning.waitFor(has("Sign in to watch this chat"));
+  await returning.eval(`localStorage.setItem("zuse.web.start.v1", JSON.stringify({ account: { user: { id: "user_1", name: "Ada", email: "ada@acme.dev" }, orgId: null }, team: [], lists: {} }))`);
+  viewer = null;
+  hellos.length = 0;
+  await returning.eval(`setTimeout(() => document.querySelector(".shared-chat-choices button").click(), 50)`);
+  await until("the app to decide", () => cloud.world.askedToSignIn || hellos.length);
+  assert.equal(hellos.length, 0, "it doesn't go back before anyone signed in");
+  await returning.goto(`${base}/app/?code=c&state=s`);
+  await until("the chat again", () => viewer && hellos.length);
+  assert.equal(await returning.eval("location.pathname + location.hash"), link.slice(base.length));
+  console.log("ok  a remembered account that is signed out has to sign in again");
 } finally {
   for (const page of pages) await page.close?.();
   await server.close();

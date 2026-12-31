@@ -488,7 +488,7 @@ jobs:
       archive_run_id: ${{ inputs.archive_run_id }}
     secrets: inherit
 
-  # Homebrew, winget and the AUR carry stable releases. Each one is published
+  # Homebrew, winget, AUR and npm carry stable releases. Each one is published
   # only once its owner's key exists, and never holds back the release.
   package-managers:
     needs: [verify, linux-x64, linux-arm64, macos-arm64, macos-x64, windows-x64]
@@ -503,6 +503,7 @@ jobs:
       HOMEBREW_TAP_KEY: ${{ secrets.HOMEBREW_TAP_KEY }}
       WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
       AUR_KEY: ${{ secrets.AUR_KEY }}
+      NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
 
   # Names every platform that did not make it into the release, and fails the
   # run so it stands out. Rerunning the failed jobs adds those platforms.

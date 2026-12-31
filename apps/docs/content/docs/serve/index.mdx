@@ -16,15 +16,27 @@ lastVerified: "2026-11-27"
 
 ## Get the command
 
-The desktop app's `zuse` command already includes `serve`. On a machine without a display, install the standalone command line instead. Each release of [opcodehq/zuse](https://github.com/opcodehq/zuse/releases) has a `zuse-cli` archive per platform that contains the `zuse` command and the browser app it serves, without the window and its system libraries.
+The desktop app's `zuse` command already includes `serve`. On a machine without a display, or when you only want the CLI and browser app, install the standalone command line with npm (Node.js 18.17+):
 
-On Linux or macOS, the release's `install.sh` installs it for the current user:
+```sh
+npm install -g zusehq
+```
+
+Or run it directly without a global install:
+
+```sh
+npx zusehq serve
+```
+
+Global install adds both `zuse` and `zusehq` to your `PATH` and downloads the checksum-verified `zuse-cli` archive for macOS, Linux, or Windows automatically (no Python required).
+
+You can also install directly from [GitHub Releases](https://github.com/opcodehq/zuse/releases) using the `zuse-cli` archive for your platform or `install.sh` on Linux and macOS (Python 3.11+):
 
 ```sh
 sh install.sh --cli --version 0.27.9
 ```
 
-The installer needs Python 3.11 or newer. It verifies the download against the release checksums and puts a `zuse` launcher in `~/.local/bin`. You can also extract the archive anywhere and run `bin/zuse` from it. Windows archives are portable: extract them and run `bin\zuse.exe`.
+Windows archives are portable: extract them and run `bin\zuse.exe`.
 
 Install and sign in to at least one agent CLI as the same operating-system user that runs `zuse serve`. Serve does not install agents or clone repositories.
 

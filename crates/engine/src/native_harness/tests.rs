@@ -2882,13 +2882,18 @@ async fn the_next_message_runs(tool: &str, by: CutBy) {
         turn(&mut stream).await;
         let started = lock(&fixture.seen).last().unwrap().messages.clone();
         let started = started.last().unwrap().content[0]["output"]["value"].clone();
-        let started: Value = serde_json::from_str(started.as_str().unwrap()).unwrap();
+        let (_, id) = started
+            .as_str()
+            .unwrap()
+            .split_once("process_id: ")
+            .unwrap();
+        let id = id.lines().next().unwrap();
         lock(&fixture.replies).push_back(output(
             "waiting",
             vec![call(
                 "cut",
                 "wait_process",
-                json!({"process_id":started["process"]["id"],"timeout_ms":30000}),
+                json!({"process_id":id,"timeout_ms":30000}),
             )],
         ));
         steering

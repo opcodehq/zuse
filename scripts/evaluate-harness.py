@@ -126,8 +126,6 @@ def run(arm, case, directory, global_ledger, output, repetition, smoke=False):
     command = arm["command"] + ["--checkout", str(checkout), "--profile", str(profile), "--connection", str(Path(arm["connection"]).resolve()), "--task", str(task), "--global-ledger", str(global_ledger), "--run-ledger", str(run_ledger)]
     if smoke:
         command += ["--request-limit", "1"]
-    if arm.get("boundedContext"):
-        command.append("--bounded-context")
     started = time.monotonic()
     with (root / "events.jsonl").open("w") as stdout, (root / "stderr.log").open("w") as stderr:
         before = resource.getrusage(resource.RUSAGE_CHILDREN)
@@ -166,7 +164,7 @@ def run(arm, case, directory, global_ledger, output, repetition, smoke=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--manifest", type=Path, required=True, help="Up to four metered runner arms: label, command array, connection file, optional boundedContext")
+    parser.add_argument("--manifest", type=Path, required=True, help="Up to four metered runner arms: label, command array, connection file")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--global-ledger", type=Path, default=Path(__file__).resolve().parents[1] / ".context/harness-evaluation-global.ledger", help="Persistent shared budget across suites; do not reset it between comparisons")
     args = parser.parse_args()
@@ -179,7 +177,7 @@ def main():
     eligible = []
     for arm in arms:
         available = arm.get("protocol") == "native-evaluation-v1" and Path(arm["connection"]).is_file() and describe(arm["command"])
-        info = {"label": arm["label"], "status": "eligible" if available else "unavailable-or-unmetered", "bounded_context": bool(arm.get("boundedContext")), "simulation": bool(arm.get("simulation"))}
+        info = {"label": arm["label"], "status": "eligible" if available else "unavailable-or-unmetered", "simulation": bool(arm.get("simulation"))}
         if available:
             connection = json.loads(Path(arm["connection"]).read_text())
             info.update(model=connection["model"], reasoning=connection.get("reasoning"), protocol=connection["route"]["protocol"], billing_route="subscription" if connection["route"]["subscription"] else "api")
