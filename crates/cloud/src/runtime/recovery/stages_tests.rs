@@ -119,6 +119,11 @@ fn an_archived_computer_is_backed_up_without_what_tools_make_again() {
         ("src/main.rs", "x"),
         // Committed on purpose.
         ("vendored/node_modules/kept.js", "x"),
+        // Another repository's checkout, which can hold work of its own.
+        (".venv/src/dependency/.git/HEAD", "ref: refs/heads/mine"),
+        (".venv/src/dependency/source.py", "x"),
+        ("cache/CACHEDIR.TAG", tag),
+        ("cache/linked/.git", "gitdir: /elsewhere"),
         ("build/mine", "x"),
         ("dist/mine", "x"),
         // A file of that name alone doesn't make a folder a cache.

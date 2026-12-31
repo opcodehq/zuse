@@ -325,10 +325,20 @@ impl Store {
             }
             (None, None) => unreachable!("checked above"),
         };
+        let lifted = (native && !page && current.row["desired_state"] != "archived")
+            .then(|| {
+                let key =
+                    zuse_cloud_projection::TranscriptKey::parse(transcript_key.as_str()).ok()?;
+                let mut head: Value = key.open(id, session, &cursor, None, &ciphertext).ok()?;
+                lift_archive_mark(&current.row, &mut head)
+                    .then(|| key.seal(id, session, &cursor, None, &head).ok())?
+            })
+            .flatten();
+        let ciphertext = lifted.map_or(ciphertext, |head| head.ciphertext);
         let mut result = if page {
             json!({"page":{"cursor":cursor,"beforeSequence":before,"ciphertextSha256":digest(ciphertext.as_bytes()),"ciphertext":ciphertext,"transcriptKey":transcript_key.as_str()}})
         } else {
-            json!({"checkpoint":{"metadata":{"workspaceId":id,"sessionId":session,"runtimeGeneration":generation,"cursor":cursor,"objectKey":key,"ciphertextSha256":metadata["ciphertext_sha256"],"ciphertextBytes":metadata["ciphertext_bytes"],"createdAt":metadata["created_at"]},"ciphertext":ciphertext,"transcriptKey":transcript_key.as_str()}})
+            json!({"checkpoint":{"metadata":{"workspaceId":id,"sessionId":session,"runtimeGeneration":generation,"cursor":cursor,"objectKey":key,"ciphertextSha256":digest(ciphertext.as_bytes()),"ciphertextBytes":ciphertext.len(),"createdAt":metadata["created_at"]},"ciphertext":ciphertext,"transcriptKey":transcript_key.as_str()}})
         };
         if native {
             if page {
@@ -340,6 +350,22 @@ impl Store {
         }
         Ok(result)
     }
+}
+/// Lift the mark of an archive the chat has left, and say whether there was
+/// one. A chat's computer saves the mark as it archives and lifts it once it
+/// runs again, which only a message starts: an app that reads it takes none.
+/// The computer marks all conversations of its chat together, never one.
+pub(crate) fn lift_archive_mark(row: &Value, head: &mut Value) -> bool {
+    let left = head["chat"]["archived"] == true
+        && row["desired_state"] != "archived"
+        && !matches!(row["state"].as_str(), Some("archiving" | "archived"));
+    if left {
+        head["chat"]["archived"] = json!(false);
+        for chat in head["conversations"].as_array_mut().into_iter().flatten() {
+            chat["archived"] = json!(false);
+        }
+    }
+    left
 }
 fn invalid() -> ApiError {
     ApiError::unavailable("cloud_transcript_metadata_invalid")

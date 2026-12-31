@@ -124,11 +124,16 @@ impl RuntimeControl {
     }
 }
 
+/// Time for someone who began opening a copy to finish: a page of a deleted
+/// copy can't be had again under its cursor.
+const OPENING: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// Delete a transcript copy a newer one replaced, with its pages. Only the
 /// saved cursor's copy can be opened, and every save writes a new one, so
-/// keeping them stored a chat thousands of times over. A copy this misses is
-/// deleted with its chat.
+/// keeping them stored a chat thousands of times over. A copy this misses (a
+/// restart, a failed delete) is deleted with its chat.
 async fn forget_copy(objects: Arc<dyn crate::objects::Objects>, key: String) {
+    tokio::time::sleep(OPENING).await;
     let forgotten = async {
         if let Some(copy) = key.strip_suffix(".json") {
             while !objects.purge_prefix(&format!("{copy}/")).await? {}

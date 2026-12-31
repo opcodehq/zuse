@@ -673,7 +673,8 @@ pub(super) const PREPARE_DISK: &str = "(cd / && sudo -n -u zuse find /home/zuse 
 /// The folders an archived chat on a person's own computer leaves out
 /// (`zuse_engine::archives::rebuildable_dir`): names no one uses for their own
 /// work, or a folder that says it is a cache (`CACHEDIR.TAG`). A folder with
-/// files the repository tracks stays, and so does one Git can't answer for.
+/// files the repository tracks stays, one with a checkout of its own stays (it
+/// can hold commits nothing else has), and so does one Git can't answer for.
 /// Nothing here ever stops a backup: what isn't removed in time is backed up.
 ///
 /// The inner script is an argument because `find` refuses a second `{}`.
@@ -686,7 +687,8 @@ for dir do
     dir=${dir%/*}
   fi
   tracked=$(git -C "${dir%/*}" ls-files -- "${dir##*/}") || continue
-  [ -n "$tracked" ] || rm -rf -- "$dir"
+  checkout=$(find "$dir" -name .git -print -quit) || continue
+  [ -n "$tracked$checkout" ] || rm -rf -- "$dir"
 done'
 sudo -n -u zuse timeout 30 sh -c 'cd /home/zuse/workspace || exit
 find . -xdev -type d \( \( -name "*.app" -o -name .git \) -prune -o \( -name node_modules -o -name DerivedData -o -name .next -o -name .nuxt -o -name .turbo -o -name .venv -o -name .gradle \) -prune -exec sh -c "$1" sh named {} + \)
