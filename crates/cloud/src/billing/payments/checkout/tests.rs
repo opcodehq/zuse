@@ -254,8 +254,11 @@ async fn post_checkout(
     (status, serde_json::from_slice(&bytes).unwrap())
 }
 async fn activate(store: &Store, id: &str) -> Value {
+    deliver(store, json!({"id":format!("activation-{id}"),"type":"customer.subscription.created","data":{"object":{"id":id}}})).await
+}
+async fn deliver(store: &Store, event: Value) -> Value {
     let now = chrono::Utc::now().timestamp_millis();
-    let body=json!({"id":format!("activation-{id}"),"type":"customer.subscription.created","data":{"object":{"id":id}}}).to_string();
+    let body = event.to_string();
     use hmac::{Hmac, Mac};
     use sha2::Sha256;
     let timestamp = (now / 1000).to_string();
@@ -712,6 +715,71 @@ async fn checkout_reuses_identities_recovers_customers_and_activates_subscriptio
         .1["error"],
         "cloud_trial_unavailable"
     );
+    // A tagged link is credited with the trial, and with the plan only once
+    // the plan itself is paid.
+    fixture.starts.lock().unwrap().clear();
+    sqlx::query("DELETE FROM api_cloud_billing_periods WHERE account_id='user-alice'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let read = chrono::Utc::now().timestamp_millis();
+    let week = signer()
+        .checkout("user-alice", plans::CLOUD_TRIAL_OFFER, read)
+        .unwrap();
+    let back = |source: &str, checkout: &str| {
+        Request::builder()
+            .uri(format!(
+                "/v1/billing/checkout/complete?t={week}&checkout_id={checkout}"
+            ))
+            .header(
+                "cookie",
+                format!("zuse_campaign=source={source}&campaign=launch&at={read}"),
+            )
+            .body(Body::empty())
+            .unwrap()
+    };
+    // The receipt shows before the table is there, too.
+    assert_eq!(
+        page(&app, back("early", "cs_original")).await.0,
+        StatusCode::OK
+    );
+    sqlx::raw_sql(include_str!(
+        "../../../../migrations/0127_signup_campaigns.sql"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    for (source, checkout) in [
+        ("unpaid", "cs_foreign"),
+        ("google", "cs_original"),
+        ("later", "cs_original"),
+    ] {
+        let (status, html) = page(&app, back(source, checkout)).await;
+        assert_eq!(status, StatusCode::OK, "{html}");
+    }
+    let credited = async || -> Vec<(String, String, bool)> {
+        sqlx::query_as(
+            "SELECT account_id,source,first_paid_at IS NOT NULL FROM zuse_rust_signup_campaigns",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap()
+    };
+    let google = |paid| vec![("user-alice".to_owned(), "google".to_owned(), paid)];
+    assert_eq!(credited().await, google(false));
+    let invoice = |id: &str, kind: &str, cents: i64| json!({"id":id,"type":kind,"data":{"object":{"amount_paid":cents,"parent":{"subscription_details":{"subscription":"sub-week"}}}}});
+    deliver(&store, invoice("evt-dollar", "invoice.paid", 100)).await;
+    assert_eq!(credited().await, google(false), "the $1 week is not a plan");
+    fixture
+        .starts
+        .lock()
+        .unwrap()
+        .extend([HashMap::new(), HashMap::new()]);
+    // Stripe says "active" while the first month's payment is still being tried.
+    deliver(&store, invoice("evt-declined", "invoice.payment_failed", 0)).await;
+    assert_eq!(credited().await, google(false));
+    deliver(&store, invoice("evt-month", "invoice.paid", 2000)).await;
+    assert_eq!(credited().await, google(true));
     assert!(fixture.probes.load(Ordering::SeqCst) >= 3);
     assert_eq!(
         fixture.held.load(Ordering::SeqCst),

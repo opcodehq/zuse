@@ -1,4 +1,5 @@
 //! Ledger-backed billing and explicitly owned provider operations.
+mod campaigns;
 mod catalog;
 mod corrections;
 mod delivery;
@@ -19,6 +20,7 @@ pub(crate) mod phones;
 pub(crate) mod plans;
 pub(crate) mod turn_attribution;
 use crate::error::ApiError;
+pub use campaigns::Campaign;
 pub use catalog::BillingControl;
 pub use corrections::{CreditReport, MachineTimeCredit};
 pub use payments::{

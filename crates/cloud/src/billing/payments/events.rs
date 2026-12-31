@@ -12,6 +12,8 @@ pub enum PaymentEvent {
     Subscription {
         event_id: String,
         subscription_id: String,
+        /// Money was collected for it, the $1 first week included.
+        paid: bool,
     },
     Prepaid(CreditEvent),
 }
@@ -195,9 +197,11 @@ impl EventConfig {
             }
             _ => None,
         };
+        let paid = v["type"] == "invoice.paid" && object["amount_paid"].as_i64() > Some(0);
         Ok(id.map(|id| PaymentEvent::Subscription {
             event_id,
             subscription_id: id.into(),
+            paid,
         }))
     }
     pub(super) fn polar_event(
@@ -260,6 +264,7 @@ impl EventConfig {
             ) => Ok(Some(PaymentEvent::Subscription {
                 event_id: event_id.into(),
                 subscription_id: text(&v["data"], "id").map_err(|_| invalid())?.into(),
+                paid: false,
             })),
             _ => Ok(None),
         }
@@ -491,18 +496,19 @@ impl BillingControl {
         let Some(event) = provider.verify_event(headers, body, now)? else {
             return Ok(json!({"ok":true,"ignored":true}));
         };
-        let (event_id, subscription_id, refunded) = match event {
+        let (event_id, subscription_id, refunded, paid) = match event {
             PaymentEvent::Prepaid(event) => {
                 let plan = provider.refunded_plan(&event).await?;
                 let Some(plan) = plan else {
                     return self.process_credit(provider.as_ref(), &event, now).await;
                 };
-                (event.event_id, plan.subscription_id, plan.periods)
+                (event.event_id, plan.subscription_id, plan.periods, false)
             }
             PaymentEvent::Subscription {
                 event_id,
                 subscription_id,
-            } => (event_id, subscription_id, Vec::new()),
+                paid,
+            } => (event_id, subscription_id, Vec::new(), paid),
         };
         if event_id.is_empty()
             || event_id.len() > 1024
@@ -591,6 +597,12 @@ impl BillingControl {
             .project_subscription(&mut tx, id, &event_id, &sub, now, true)
             .await?;
         tx.commit().await?;
+        if paid && !sub.trialing && sub.status == "active" {
+            // Counting campaigns must never undo or repeat a payment.
+            if let Err(error) = self.campaign_plan_paid(&sub.owner, now).await {
+                tracing::warn!(code = error.code, "Campaign payment not recorded");
+            }
+        }
         Ok(result)
     }
     pub(crate) async fn project_subscription(

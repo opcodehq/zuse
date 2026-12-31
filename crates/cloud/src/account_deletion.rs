@@ -118,6 +118,7 @@ pub(crate) const ACCESS: &[(&str, &str)] = &[
 /// Removed last, once no computer, image or external grant needs them. Rows
 /// that others reference come after the rows that reference them.
 pub(crate) const RECORDS: &[(&str, &str)] = &[
+    ("zuse_rust_signup_campaigns", "account_id"),
     ("zuse_drive_uploads", "owner_id"),
     ("zuse_drive_versions", "owner_id"),
     ("zuse_drive_items", "owner_id"),

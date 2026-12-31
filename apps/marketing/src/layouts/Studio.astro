@@ -83,6 +83,7 @@ const posthogHost = import.meta.env.NEXT_PUBLIC_POSTHOG_HOST || "https://j.zuse.
 	<body class="zuse-studio min-h-screen" data-posthog-key={import.meta.env.PROD ? posthogKey : ""} data-posthog-host={posthogHost}>
 		<slot />
 		<script>
+			import { rememberCampaign } from "@/analytics/campaign";
 			import { installPublicSiteTracking, publicSiteAnalyticsConfig } from "@/analytics/public-site";
 
 			// The same PostHog setup as the previous site: production only, and
@@ -92,6 +93,7 @@ const posthogHost = import.meta.env.NEXT_PUBLIC_POSTHOG_HOST || "https://j.zuse.
 			const privacySignal =
 				navigator.doNotTrack === "1" ||
 				(navigator as Navigator & { globalPrivacyControl?: boolean }).globalPrivacyControl;
+			if (!privacySignal) rememberCampaign();
 			if (key && !privacySignal) {
 				void import("posthog-js")
 					.then(({ default: posthog }) => {

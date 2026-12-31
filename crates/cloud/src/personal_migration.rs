@@ -150,6 +150,7 @@ pub const OWNER_COLUMNS: &[OwnerColumn] = &[
     col("api_slack_members", "account_id", Rekey),
     col("api_bridge_always_grants", "account_id", Rekey),
     col("api_cloud_trials", "account_id", Rekey),
+    col("zuse_rust_signup_campaigns", "account_id", Rekey),
     // Plugins: sign-ins stay sealed under their credential tenant.
     tenant("zuse_plugin_connections", "tenant_id", Plugins),
     tenant("zuse_plugin_servers", "tenant_id", Plugins),

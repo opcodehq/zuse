@@ -169,6 +169,38 @@ writers creating the same row concurrently, command pruning, multiple devices,
 opt-outs, blockers, and identity rotation can affect counts. Mirrored/imported
 historical rows are not backfilled as newly created chats.
 
+## Campaigns: from a link to a paid plan
+
+Tag every ad, sponsorship or newsletter link by hand:
+
+```text
+https://www.zuse.sh/pricing?utm_source=google&utm_medium=cpc&utm_campaign=cloud-launch&utm_content=phone
+```
+
+`utm_source` is required. Labels are lower-cased, spaces become `-`, and one with
+anything but letters, digits, `.`, `_` or `-`, or longer than 64 characters, is
+dropped. `utm_term` and click ids such as `gclid` are never kept, so Google's
+auto-tagging alone records nothing.
+
+1. **Click.** The website sends the labels with its PostHog events, so visits and
+   download clicks split by campaign, and keeps them in the `zuse_campaign` cookie
+   on `zuse.sh` for 90 days (`apps/marketing/src/analytics/campaign.ts`). The last
+   tagged link wins. Do Not Track and Global Privacy Control turn both off.
+2. **Trial.** Checkout returns to `/v1/billing/checkout/complete` in the same
+   browser, whichever app started it. The API reads the cookie there and stores the
+   labels for the account its signed ticket names, in `zuse_rust_signup_campaigns`
+   (`crates/cloud/src/billing/campaigns.rs`). An account keeps its first campaign.
+3. **First plan payment.** Stripe's signed `invoice.paid` for a subscription that is
+   past its first week sets `first_paid_at`. A trial marked `converted` is not proof:
+   Stripe also calls a subscription active while its first month is still unpaid.
+
+Read the result with [`infra/cloud/campaigns.sql`](../infra/cloud/campaigns.sql).
+Accounts never go to PostHog. The numbers are a floor: a click on a phone and a
+purchase on a laptop, another browser, a tab closed before the receipt loads, or a
+payment still pending when it loads is not counted. Safari also ends cookies set by
+a page after seven days. Later plan payments through embedded or Polar billing are
+not marked.
+
 ## Configuration and consent
 
 Use the public project ingest token from PostHog project settings. See

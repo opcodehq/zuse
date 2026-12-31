@@ -24,10 +24,11 @@ const zuseProviders = [
 	{
 		name: "PostHog",
 		role: "Product analytics",
-		data: "A pseudonymous installation or account-derived analytics identity; approved event names and limited properties such as screens, feature use, normalized provider/model choices, aggregate usage, performance, and sanitized reliability outcomes.",
+		data: "A pseudonymous installation or account-derived analytics identity; approved event names and limited properties such as screens, feature use, normalized provider/model choices, aggregate usage, performance, and sanitized reliability outcomes. For the website and documentation, an anonymous browser identity, page paths, referring origins, selected link clicks and campaign labels from tagged links.",
 		applies:
-			"Optional desktop and mobile analytics. Analytics can run while signed out.",
-		choice: "Turn off “Share usage analytics” in desktop or mobile Settings.",
+			"Desktop, mobile, website and documentation analytics. Analytics can run while signed out.",
+		choice:
+			"Turn off “Share usage analytics” in desktop or mobile Settings. For the website, use Do Not Track or Global Privacy Control in your browser.",
 	},
 	{
 		name: "Cloudflare",
@@ -155,7 +156,7 @@ export default function SubprocessorsPage() {
 				Subprocessors and third-party services
 			</h1>
 			<p className="mt-3 text-sm text-muted-foreground">
-				Effective September 9, 2026
+				Effective January 1, 2027
 			</p>
 			<p className="mt-8 text-base leading-7 text-muted-foreground">
 				This page identifies the service providers currently verified in

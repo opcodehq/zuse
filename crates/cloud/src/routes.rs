@@ -3390,21 +3390,32 @@ struct CheckoutReturn {
 }
 async fn checkout_complete(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Query(query): Query<CheckoutReturn>,
 ) -> Response {
+    let now = chrono::Utc::now().timestamp_millis();
     let summary = state
         .store
-        .checkout_receipt(
-            query.t.as_deref(),
-            query.checkout_id.as_deref(),
-            chrono::Utc::now().timestamp_millis(),
-        )
+        .checkout_receipt(query.t.as_deref(), query.checkout_id.as_deref(), now)
         .await;
-    let first_week = query.t.as_deref().is_some_and(|ticket| {
-        state
+    let first_week = query
+        .t
+        .as_deref()
+        .is_some_and(|ticket| state.store.checkout_was_first_week(ticket, now));
+    if let (Some(ticket), Some(receipt), Some(campaign)) = (
+        query.t.as_deref(),
+        summary.as_ref(),
+        crate::billing::Campaign::from_headers(&headers, now),
+    ) {
+        // The receipt matters more than knowing which link led to it.
+        if let Err(error) = state
             .store
-            .checkout_was_first_week(ticket, chrono::Utc::now().timestamp_millis())
-    });
+            .record_campaign(ticket, receipt, &campaign, now)
+            .await
+        {
+            tracing::warn!(code = error.code, "Campaign not recorded");
+        }
+    }
     use zuse_browser_page::{Amount, Payment, Receipt, ReceiptAction};
     let amount = summary.as_ref().map(|summary| Amount {
         cents: summary.amount_cents,

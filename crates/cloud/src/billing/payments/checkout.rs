@@ -480,7 +480,7 @@ impl BillingControl {
     }
 }
 impl BillingControl {
-    fn receipt_claims(&self, ticket: &str, now: i64) -> Option<Value> {
+    pub(in crate::billing) fn receipt_claims(&self, ticket: &str, now: i64) -> Option<Value> {
         let native = self.native.as_ref().and_then(|n| n.signer.as_ref());
         let signer = match native {
             Some(signer) => signer,

@@ -20,7 +20,7 @@ export default function DataRightsPage() {
 					Data rights and account deletion
 				</h1>
 				<p className="mt-3 text-sm text-muted-foreground">
-					Effective September 9, 2026
+					Effective January 1, 2027
 				</p>
 				<p className="mt-6 text-lg leading-8 text-muted-foreground">
 					This page is a practical guide to the controls that exist in Zuse
@@ -296,9 +296,16 @@ export default function DataRightsPage() {
 						history.
 					</p>
 					<p className="mt-2">
-						This is separate from website cookies. The current marketing site
-						does not run the desktop/mobile product-analytics system or a
-						website analytics SDK.
+						This is separate from website analytics and the campaign cookie,
+						which that setting does not control. Your browser’s Do Not Track or
+						Global Privacy Control signal turns both off, and the{" "}
+						<Link
+							href="/cookies"
+							className="text-primary underline underline-offset-4"
+						>
+							Cookie Policy
+						</Link>{" "}
+						explains how to clear them.
 					</p>
 				</section>
 

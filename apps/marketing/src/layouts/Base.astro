@@ -103,6 +103,7 @@ const posthogHost = import.meta.env.NEXT_PUBLIC_POSTHOG_HOST || "https://j.zuse.
 		<slot />
 		<Footer locale={lang} />
 		<script>
+			import { rememberCampaign } from "@/analytics/campaign";
 			import { installPublicSiteTracking, publicSiteAnalyticsConfig } from "@/analytics/public-site";
 
 			// The same PostHog setup as the previous site: production only, and
@@ -112,6 +113,7 @@ const posthogHost = import.meta.env.NEXT_PUBLIC_POSTHOG_HOST || "https://j.zuse.
 			const privacySignal =
 				navigator.doNotTrack === "1" ||
 				(navigator as Navigator & { globalPrivacyControl?: boolean }).globalPrivacyControl;
+			if (!privacySignal) rememberCampaign();
 			// Loaded once the page has finished and the browser is idle, so the
 			// analytics bundle never competes with the page's own scripts.
 			const start = () =>

@@ -15,7 +15,7 @@ export default function CookiesPage() {
 			<header className="mt-8">
 				<h1 className="text-4xl font-semibold">Cookie policy</h1>
 				<p className="mt-3 text-sm text-muted-foreground">
-					Effective September 24, 2026
+					Effective January 1, 2027
 				</p>
 				<p className="mt-6 text-lg leading-8 text-muted-foreground">
 					This policy explains what cookies and similar browser storage are,
@@ -120,6 +120,19 @@ export default function CookiesPage() {
 							</dd>
 						</div>
 						<div>
+							<dt className="font-medium text-foreground">
+								Campaign measurement
+							</dt>
+							<dd className="mt-1">
+								When you open a link that carries campaign labels, such as an ad
+								or a sponsored post, the first-party zuse_campaign cookie keeps
+								those labels and the time of your visit for 90 days. It is shared
+								across zuse.sh sites. If you buy a Cloud plan or trial in the same
+								browser, we store the labels with your Zuse account to learn which
+								campaigns bring customers. It is not shared with ad networks.
+							</dd>
+						</div>
+						<div>
 							<dt className="font-medium text-foreground">Third-party</dt>
 							<dd className="mt-1">
 								Storage set by a service other than the page’s operator. The
@@ -137,8 +150,9 @@ export default function CookiesPage() {
 						Current website practice
 					</h2>
 					<p className="mt-2">
-						The marketing site does not intentionally set advertising cookies.
-						Website analytics are disabled when your browser sends Do Not Track
+						The marketing site does not set cookies for advertising networks and
+						does not use cookies to show you ads elsewhere. Website analytics and
+						the campaign cookie are disabled when your browser sends Do Not Track
 						or Global Privacy Control. It has no website account sign-in flow
 						evidenced in the current public routes, and the public waitlist
 						endpoint does not require authentication. The site may still use
@@ -213,7 +227,9 @@ export default function CookiesPage() {
 						Session storage usually lasts until the relevant browser session
 						ends. Persistent cookies or local storage remain until they expire
 						or you, the browser, or the service removes them. The analytics
-						cookie has the 90-day rolling expiry described above. Other storage
+						cookie has the 90-day rolling expiry described above, and the
+						campaign cookie lasts 90 days from the last campaign link you opened.
+						Other storage
 						periods depend on the browser, deployment, and purpose. You can
 						clear website storage through your browser controls.
 					</p>
@@ -249,8 +265,9 @@ export default function CookiesPage() {
 					<p className="mt-2">
 						The current website does not advertise a separate Do Not Track (DNT)
 						or Global Privacy Control (GPC) preference workflow. The website and
-						documentation do not initialize PostHog when your browser sends DNT
-						or sets the GPC signal.
+						documentation do not initialize PostHog, and the website does not set
+						the campaign cookie, when your browser sends DNT or sets the GPC
+						signal.
 					</p>
 				</section>
 
@@ -260,11 +277,12 @@ export default function CookiesPage() {
 					</h2>
 					<p className="mt-2">
 						There is currently no cookie banner or cookie-preference center on
-						the marketing website. The analytics cookie described above is part
-						of the website and documentation analytics. You can use your
-						browser’s storage controls to block or clear it. Clearing the cookie
-						removes the stored browser identity; a later visit can create a new
-						one unless you block cookies or enable DNT or GPC. The website’s
+						the marketing website. The analytics and campaign cookies described
+						above are part of how we measure the website and documentation. You
+						can use your browser’s storage controls to block or clear them.
+						Clearing them removes the stored browser identity and campaign
+						labels; a later visit can create new ones unless you block cookies or
+						enable DNT or GPC. The website’s
 						appearance setting separately controls its saved theme.
 					</p>
 				</section>

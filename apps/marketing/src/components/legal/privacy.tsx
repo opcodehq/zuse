@@ -16,7 +16,7 @@ export default function PrivacyPage() {
 		<LegalPageShell>
 			<h1 className="mt-8 text-4xl font-semibold">Privacy policy</h1>
 			<p className="mt-3 text-sm text-muted-foreground">
-				Effective September 24, 2026
+				Effective January 1, 2027
 			</p>
 			<p className="mt-8 text-base leading-7 text-muted-foreground">
 				Zuse is built to keep the ordinary coding workspace on your computer.
@@ -113,8 +113,9 @@ export default function PrivacyPage() {
 						The website and documentation use PostHog for page views, selected
 						link clicks, and aggregate active-reading engagement. Events include
 						page paths, referring origins, and browser and device information.
-						We remove URL query strings and fragments before sending events, do
-						not identify website visitors with their Zuse account, and disable
+						We remove URL query strings and fragments before sending events,
+						except for the campaign labels described below. We do not identify
+						website visitors in PostHog with their Zuse account, and we disable
 						automatic interaction capture and session replay.
 					</p>
 					<p className="mt-2">
@@ -126,6 +127,21 @@ export default function PrivacyPage() {
 						requests to the analytics service. These website choices are
 						separate from the usage-analytics setting in the desktop and mobile
 						apps.
+					</p>
+					<p className="mt-2">
+						Some links to Zuse, such as ads and sponsored posts, carry campaign
+						labels that name the site, the campaign and the version of the ad.
+						When you open one, we include those labels in website analytics and
+						keep them, with the time of your visit, in a first-party cookie for
+						90 days. If you then buy a Cloud plan or trial in the same browser,
+						we store the labels with your Zuse account, along with when you
+						subscribed and when you first paid for a plan. We use this only to
+						learn which campaigns bring customers. We do not send what we store
+						with your account to ad networks or to PostHog, and we drop
+						advertising click identifiers. We remove it when you delete your
+						account; labels stored with a team workspace stay with that
+						workspace. None of this happens when your browser sends Do Not Track
+						or Global Privacy Control.
 					</p>
 				</section>
 

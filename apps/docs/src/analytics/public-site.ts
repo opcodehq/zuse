@@ -36,7 +36,7 @@ export function sanitizePublicSiteEvent(
 	}
 	for (const key of Object.keys(event.properties)) {
 		if (
-			/^(\$(initial_|session_entry_)?)?(utm_|gclid|fbclid|msclkid|search_keyword)/.test(
+			/^(\$(initial_|session_entry_)?)?(utm_|(gcl|dcl|fbcl|msclk|twcl|ttcl|qcl|ircl|igsh|scc|bfc)id|gclsrc|gad_source|gbraid|wbraid|li_fat_id|rdt_cid|epik|mc_cid|oppref|_kx|search_keyword)/.test(
 				key,
 			) ||
 			key === "$set" ||

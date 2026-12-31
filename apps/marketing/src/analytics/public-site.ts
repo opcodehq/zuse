@@ -5,6 +5,15 @@ import {
 	rememberBlogArticle,
 	storedArticleAttribution,
 } from "./article-attribution.ts";
+import { campaignLabel } from "./campaign.ts";
+
+/** Campaign labels the website may send; click ids and search terms never are. */
+const CAMPAIGN_PROPERTIES = new Set([
+	"utm_source",
+	"utm_medium",
+	"utm_campaign",
+	"utm_content",
+]);
 
 export type PublicSiteSurface = "website" | "docs";
 
@@ -40,8 +49,12 @@ export function sanitizePublicSiteEvent(
 		}
 	}
 	for (const key of Object.keys(event.properties)) {
-		if (
-			/^(\$(initial_|session_entry_)?)?(utm_|gclid|fbclid|msclkid|search_keyword)/.test(
+		if (surface === "website" && CAMPAIGN_PROPERTIES.has(key)) {
+			const label = campaignLabel(event.properties[key]);
+			if (label) event.properties[key] = label;
+			else delete event.properties[key];
+		} else if (
+			/^(\$(initial_|session_entry_)?)?(utm_|(gcl|dcl|fbcl|msclk|twcl|ttcl|qcl|ircl|igsh|scc|bfc)id|gclsrc|gad_source|gbraid|wbraid|li_fat_id|rdt_cid|epik|mc_cid|oppref|_kx|search_keyword)/.test(
 				key,
 			) ||
 			key === "$set" ||
