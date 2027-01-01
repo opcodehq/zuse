@@ -350,35 +350,83 @@ impl AgentAccounts {
 
 /// Grok's `/billing?format=credits`: the current period, with the Grok Build
 /// product's share of it (the blended `creditUsagePercent` as fallback).
+/// Proto3 JSON omits zero-valued scalars, so an absent `creditUsagePercent`
+/// (or `usagePercent` on a `GrokBuild` entry) means 0% once the payload
+/// carries a credit billing period.
 pub(super) fn grok_usage_snapshot(body: &serde_json::Value) -> Option<UsageSnapshot> {
-    let config = body.get("config")?;
-    let period = config.get("currentPeriod");
-    let used_percent = config
+    let config = body.get("config")?.as_object()?;
+    let period = config.get("currentPeriod").and_then(|p| p.as_object());
+    let resets_at = parse_when(
+        period
+            .and_then(|p| p.get("end"))
+            .or_else(|| config.get("billingPeriodEnd")),
+    );
+    let product_percent = config
         .get("productUsage")
         .and_then(|u| u.as_array())
         .and_then(|products| {
-            products.iter().find_map(|p| {
-                (p.get("product").and_then(|v| v.as_str()) == Some("GrokBuild"))
-                    .then(|| p.get("usagePercent").and_then(|v| v.as_f64()))
-                    .flatten()
-            })
+            products
+                .iter()
+                .find(|p| p.get("product").and_then(|v| v.as_str()) == Some("GrokBuild"))
         })
-        .or_else(|| config.get("creditUsagePercent").and_then(|v| v.as_f64()))?;
-    let label = match period.and_then(|p| p.get("type")).and_then(|v| v.as_str()) {
-        Some("USAGE_PERIOD_TYPE_DAILY") => "Day",
-        Some("USAGE_PERIOD_TYPE_WEEKLY") => "Week",
-        Some("USAGE_PERIOD_TYPE_MONTHLY") => "Month",
-        _ => "Period",
+        .map(|p| match p.get("usagePercent").filter(|v| !v.is_null()) {
+            Some(v) => json_f64(v),
+            // Proto3 JSON omits 0.0 `usagePercent` on the matching product.
+            None => Some(0.0),
+        });
+    let credit_percent = match config.get("creditUsagePercent").filter(|v| !v.is_null()) {
+        Some(v) => Some(json_f64(v)?),
+        None => None,
+    };
+    let period_label = match period.and_then(|p| p.get("type")).and_then(|v| v.as_str()) {
+        Some("USAGE_PERIOD_TYPE_DAILY" | "DAILY") => Some("Day"),
+        Some("USAGE_PERIOD_TYPE_WEEKLY" | "WEEKLY") => Some("Week"),
+        Some("USAGE_PERIOD_TYPE_MONTHLY" | "MONTHLY") => Some("Month"),
+        _ => None,
+    };
+    let has_valid_period = period.is_some_and(|p| {
+        let valid_type = p
+            .get("type")
+            .filter(|v| !v.is_null())
+            .is_none_or(|v| v.is_string());
+        let valid_bounds = period_label.is_some()
+            || parse_when(p.get("start")).is_some()
+            || parse_when(p.get("end")).is_some();
+        valid_type && valid_bounds
+    });
+    let has_credit_period = has_valid_period
+        || (config.get("isUnifiedBillingUser").and_then(|v| v.as_bool()) == Some(true)
+            && resets_at.is_some());
+    let (label, used_fraction) = if let Some(used_percent) = match product_percent {
+        Some(percent) => Some(percent?),
+        None => credit_percent.or_else(|| has_credit_period.then_some(0.0)),
+    } {
+        (
+            period_label.unwrap_or("Period"),
+            (used_percent / 100.0).clamp(0.0, 1.0) as f32,
+        )
+    } else if let Some(limit) = config
+        .get("monthlyLimit")
+        .and_then(|m| m.get("val"))
+        .and_then(json_f64)
+        && limit > 0.0
+    {
+        let used = match config.get("used").filter(|v| !v.is_null()) {
+            None => 0.0,
+            Some(used) => match used.as_object()?.get("val").filter(|v| !v.is_null()) {
+                None => 0.0,
+                Some(v) => json_f64(v)?,
+            },
+        };
+        ("Month", (used / limit).clamp(0.0, 1.0) as f32)
+    } else {
+        return None;
     };
     Some(UsageSnapshot {
         windows: vec![AgentUsageWindow {
             label: label.to_string(),
-            used_fraction: (used_percent / 100.0) as f32,
-            resets_at: parse_when(
-                period
-                    .and_then(|p| p.get("end"))
-                    .or_else(|| config.get("billingPeriodEnd")),
-            ),
+            used_fraction,
+            resets_at,
         }],
         plan_label: None,
     })
