@@ -681,9 +681,11 @@ async fn exercise_inference_grant(
     {
         let mut headers = headers.clone();
         headers.insert("x-zuse-request-id", "ceiling-attempt".parse().unwrap());
-        // Reservations, including uncertain admissions, consume the ceiling.
+        // Reservations, including uncertain admissions, consume the account's
+        // ceiling, whichever computer made them. One computer may use it all.
         for (computer, amount, expected) in [
-            ("computer", 10_000_000i64, "inference_computer_spend_limit"),
+            ("computer", 49_000_000i64, "cloud_billing_writes_disabled"),
+            ("computer", 50_000_000i64, "inference_owner_spend_limit"),
             ("other", 50_000_000i64, "inference_owner_spend_limit"),
         ] {
             sqlx::query("INSERT INTO zuse_inference_requests(account_id,request_id,chat_id,model,price_version,state,created_at,estimate_micros,computer_id) VALUES('owner','ceiling','chat','fixture/model','v1','reconciliation',$1,$2,$3)")
@@ -702,7 +704,7 @@ async fn exercise_inference_grant(
                 .code,
                 expected
             );
-            sqlx::query("DELETE FROM zuse_inference_requests WHERE request_id='ceiling'")
+            sqlx::query("DELETE FROM zuse_inference_requests WHERE request_id IN ('ceiling','ceiling-attempt')")
                 .execute(pool)
                 .await
                 .unwrap();
