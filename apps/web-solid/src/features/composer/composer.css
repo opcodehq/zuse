@@ -103,6 +103,12 @@ button.cmp-pill-body { cursor: pointer; }
 }
 .cmp-text-action:hover:not(:disabled) { background: color-mix(in srgb, var(--text) 7%, transparent); }
 .cmp-text-action:disabled { opacity: 0.45; cursor: default; }
+.cmp-text-action-muted { color: var(--text-muted); }
+.cmp-text-action-muted:hover:not(:disabled) { color: var(--text); }
+.cmp-goal-meta {
+  font-family: var(--font-mono); font-size: var(--text-xs); font-variant-numeric: tabular-nums;
+  color: var(--text-muted); padding: 0 6px; white-space: nowrap;
+}
 .cmp-icon-action {
   width: 28px; height: 28px; display: inline-flex; align-items: center; justify-content: center; border: 0; border-radius: 6px;
   background: transparent; color: var(--text-muted); cursor: pointer; flex-shrink: 0;

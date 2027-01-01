@@ -11571,6 +11571,30 @@ impl Composer {
         self.focus_pending = focus_pending;
     }
 
+    pub(super) fn send_goal_action(&mut self, text: &str, steer: bool, cx: &mut Context<Self>) {
+        let drafted = composer_has_content(
+            self.input.read(cx).text(),
+            self.staged().len() + self.staged_appshots().len(),
+            self.staged_note_count(cx),
+        );
+        if drafted {
+            self.send_prompt(text.to_owned(), cx);
+            return;
+        }
+        self.input
+            .update(cx, |input, cx| input.set_text(text.to_owned(), cx));
+        let focus_pending = self.focus_pending;
+        self.submit_with(
+            if steer {
+                SubmitIntent::Steer
+            } else {
+                SubmitIntent::Enter
+            },
+            cx,
+        );
+        self.focus_pending = focus_pending;
+    }
+
     fn on_submit(&mut self, cx: &mut Context<Self>) {
         self.submit_with(SubmitIntent::Enter, cx);
     }

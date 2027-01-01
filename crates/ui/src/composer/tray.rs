@@ -925,6 +925,8 @@ pub(crate) struct TrayState {
     /// The working threads of the Intern whose coordinator is in front
     /// (see `Composer::set_intern_threads`).
     pub(super) intern_threads: Option<super::background_tray::InternThreads>,
+    /// 1-second refresh task while an active thread goal shows a live timer.
+    goal_tick: Option<Task<()>>,
 }
 
 #[derive(Default, PartialEq, serde::Deserialize)]
@@ -1020,21 +1022,42 @@ fn login_params(target: &Option<String>, mut value: serde_json::Value) -> serde_
 // Rendering
 // ---------------------------------------------------------------------------
 
+fn goal_elapsed_seconds(goal: &zuse_protocol::ThreadGoal, now_ms: i64) -> Option<i64> {
+    if goal.status == "active"
+        && let Some(started) = goal.started_at
+    {
+        return Some(now_ms.saturating_sub(started).max(0) / 1000);
+    }
+    goal.time_used_seconds.map(|secs| secs as i64)
+}
+
+fn goal_meta_label(goal: &zuse_protocol::ThreadGoal, now_ms: i64) -> Option<String> {
+    let mut parts = Vec::new();
+    if let Some(secs) = goal_elapsed_seconds(goal, now_ms) {
+        parts.push(crate::transcript::format_elapsed(secs));
+    }
+    if let Some(count) = goal.continuations.filter(|&n| n > 0) {
+        parts.push(format!("#{count}"));
+    }
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
 fn goal_pill(goal: &zuse_protocol::ThreadGoal) -> Option<TrayPill> {
     let objective = goal.objective.trim();
     if objective.is_empty() {
         return None;
     }
-    let title = match goal.status.as_str() {
+    let (title, tone) = match goal.status.as_str() {
         "complete" => return None,
-        "paused" => "Goal paused",
-        "blocked" => "Goal blocked",
-        "usageLimited" => "Goal · usage limit",
-        "budgetLimited" => "Goal · budget limit",
-        _ => "Goal",
+        "paused" => ("Goal paused", TrayTone::Warning),
+        "blocked" => ("Goal blocked", TrayTone::Warning),
+        "usageLimited" => ("Goal · usage limit", TrayTone::Warning),
+        "budgetLimited" => ("Goal · budget limit", TrayTone::Warning),
+        _ => ("Goal", TrayTone::Default),
     };
     Some(
         TrayPill::new("tray-thread-goal", title)
+            .tone(tone)
             .glyph(icons::FLAG)
             .subtitle(objective.to_owned()),
     )
@@ -1100,14 +1123,7 @@ impl Composer {
         rows.extend(sign_in.map(TrayRow::Pill));
         rows.extend(error.map(TrayRow::Pill));
         rows.extend(self.background_work_pill(cx).map(TrayRow::Pill));
-        rows.extend(
-            self.state
-                .read(cx)
-                .thread_goal
-                .as_ref()
-                .and_then(goal_pill)
-                .map(TrayRow::Pill),
-        );
+        rows.extend(self.goal_row(&theme, cx).map(TrayRow::Pill));
         rows.extend(self.todo_tray_pill(window, cx).map(TrayRow::Pill));
         rows.extend(
             self.render_queue_panel(show_queue_latest_shortcut, window, cx)
@@ -1209,6 +1225,91 @@ impl Composer {
                 row => row,
             })
             .collect()
+    }
+
+    fn goal_row(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Option<TrayPill> {
+        let goal = self.state.read(cx).thread_goal.clone();
+        let live_timer = goal
+            .as_ref()
+            .is_some_and(|g| g.status == "active" && g.started_at.is_some());
+        if live_timer {
+            if self.tray.goal_tick.is_none() {
+                self.tray.goal_tick = Some(cx.spawn(async move |this, cx| {
+                    loop {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_secs(1))
+                            .await;
+                        let keep = this
+                            .update(cx, |this, cx| {
+                                let active =
+                                    this.state.read(cx).thread_goal.as_ref().is_some_and(|g| {
+                                        g.status == "active" && g.started_at.is_some()
+                                    });
+                                if active {
+                                    cx.notify();
+                                } else {
+                                    this.tray.goal_tick = None;
+                                }
+                                active
+                            })
+                            .unwrap_or(false);
+                        if !keep {
+                            break;
+                        }
+                    }
+                }));
+            }
+        } else {
+            self.tray.goal_tick = None;
+        }
+        let goal = goal?;
+        let mut pill = goal_pill(&goal)?;
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        if let Some(meta) = goal_meta_label(&goal, now_ms) {
+            pill = pill.action(
+                div()
+                    .px(px(4.0))
+                    .font_family(theme.font_mono.clone())
+                    .text_size(px(11.0))
+                    .text_color(theme.text_muted)
+                    .child(meta)
+                    .into_any_element(),
+            );
+        }
+        let running = self.run_live(cx);
+        let interrupting = self
+            .state
+            .read(cx)
+            .selected_chat
+            .as_deref()
+            .is_some_and(|chat_id| self.is_interrupting(chat_id, cx));
+        if running && goal.status == "active" {
+            pill = pill.action(
+                tray_text_action("tray-thread-goal-pause", "Pause", None, theme)
+                    .when(!interrupting, |el| {
+                        el.on_click(cx.listener(|this, _, _, cx| {
+                            this.interrupt_selected(cx);
+                        }))
+                    })
+                    .into_any_element(),
+            );
+        } else if !running {
+            pill = pill.action(
+                tray_text_action("tray-thread-goal-resume", "Resume", None, theme)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.send_goal_action("Continue working on the goal.", false, cx);
+                    }))
+                    .into_any_element(),
+            );
+        }
+        pill = pill.action(
+            tray_text_action("tray-thread-goal-end", "End", None, theme)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.send_goal_action("Stop and cancel the current /goal.", running, cx);
+                }))
+                .into_any_element(),
+        );
+        Some(pill)
     }
 
     fn cloud_model_notice_row(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<TrayPill> {
@@ -3798,10 +3899,24 @@ mod tests {
         let mut goal = zuse_protocol::ThreadGoal {
             objective: "  Finish the release  ".into(),
             status: "active".into(),
+            started_at: Some(1_000_000),
+            time_used_seconds: None,
+            continuations: Some(2),
         };
         let pill = goal_pill(&goal).unwrap();
         assert!(pill.can_be_readable());
         assert_eq!(pill.full_text().as_ref(), "Goal: Finish the release");
+        assert_eq!(
+            goal_meta_label(&goal, 1_125_000).as_deref(),
+            Some("2m 5s · #2")
+        );
+        goal.status = "paused".into();
+        goal.time_used_seconds = Some(90);
+        assert_eq!(goal_pill(&goal).unwrap().title.as_ref(), "Goal paused");
+        assert_eq!(
+            goal_meta_label(&goal, 9_999_000).as_deref(),
+            Some("1m 30s · #2")
+        );
         goal.status = "blocked".into();
         assert_eq!(goal_pill(&goal).unwrap().title.as_ref(), "Goal blocked");
         goal.status = "complete".into();

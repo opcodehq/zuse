@@ -60,12 +60,48 @@ export function queueHoldMessage(code: unknown): string | null {
 export const queueHeader = (queue: { degraded: boolean; paused: boolean; error: unknown }) =>
   queue.degraded ? "Waiting for connection" : queue.paused ? "Queue paused" : queueHoldMessage(queue.error) ?? "Queued";
 
+export interface GoalPillView {
+  title: string;
+  objective: string;
+  status: string;
+  startedAt: number | null;
+  timeUsedSeconds: number | null;
+  continuations: number | null;
+}
+
 /** A goal the agent keeps working on (crates/ui/src/composer/tray.rs goal_pill). */
-export function goalPill(goal: unknown): { title: string; objective: string } | null {
-  const { objective, status } = (goal ?? {}) as { objective?: unknown; status?: unknown };
+export function goalPill(goal: unknown): GoalPillView | null {
+  const { objective, status, startedAt, timeUsedSeconds, continuations } = (goal ?? {}) as {
+    objective?: unknown;
+    status?: unknown;
+    startedAt?: unknown;
+    timeUsedSeconds?: unknown;
+    continuations?: unknown;
+  };
   if (typeof objective !== "string" || !objective.trim() || status === "complete") return null;
-  const titles: Record<string, string> = { paused: "Goal paused", blocked: "Goal blocked", usageLimited: "Goal · usage limit", budgetLimited: "Goal · budget limit" };
-  return { title: (typeof status === "string" && titles[status]) || "Goal", objective: objective.trim() };
+  const normalizedStatus = typeof status === "string" && status.trim() ? status : "active";
+  const titles: Record<string, string> = {
+    paused: "Goal paused",
+    blocked: "Goal blocked",
+    usageLimited: "Goal · usage limit",
+    budgetLimited: "Goal · budget limit",
+  };
+  return {
+    title: titles[normalizedStatus] || "Goal",
+    objective: objective.trim(),
+    status: normalizedStatus,
+    startedAt: typeof startedAt === "number" && Number.isFinite(startedAt) ? startedAt : null,
+    timeUsedSeconds: typeof timeUsedSeconds === "number" && Number.isFinite(timeUsedSeconds) ? timeUsedSeconds : null,
+    continuations: typeof continuations === "number" && Number.isFinite(continuations) && continuations > 0 ? continuations : null,
+  };
+}
+
+/** Active goals tick live from `startedAt`; paused/limited goals freeze on `timeUsedSeconds`. */
+export function goalElapsedSeconds(goal: Pick<GoalPillView, "status" | "startedAt" | "timeUsedSeconds">, nowMs: number): number | null {
+  if (goal.status === "active" && goal.startedAt !== null) {
+    return Math.max(0, Math.floor((nowMs - goal.startedAt) / 1000));
+  }
+  return goal.timeUsedSeconds;
 }
 
 /**

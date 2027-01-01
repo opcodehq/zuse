@@ -6573,8 +6573,9 @@ async fn run_session(session: Session) {
                         && let Some(failure) =
                             inspect_antigravity_turn_outcome(db_path, antigravity_step_cursor).await
                     {
-                        if failure.is_quota
-                            && !send(
+                        if failure.is_quota {
+                            emitted_usage_limit = true;
+                            if !send(
                                 &event_tx,
                                 AgentEvent::UsageLimit {
                                     resets_at: failure.resets_at,
@@ -6582,18 +6583,32 @@ async fn run_session(session: Session) {
                                 },
                             )
                             .await
-                        {
-                            break 'main;
+                            {
+                                break 'main;
+                            }
                         }
                         status = DoneStatus::Errored;
                         error = Some(failure.message);
                     }
                     antigravity_goal_tick = None;
-                    if let Some(tracker) = antigravity_goal.as_mut()
-                        && let Some(event) = tracker.sync().await
-                        && !send(&event_tx, event).await
-                    {
-                        break 'main;
+                    if let Some(tracker) = antigravity_goal.as_mut() {
+                        if let Some(event) = tracker.sync().await
+                            && !send(&event_tx, event).await
+                        {
+                            break 'main;
+                        }
+                        let state_event = if status == DoneStatus::Interrupted {
+                            tracker.mark_paused()
+                        } else if emitted_usage_limit {
+                            tracker.mark_usage_limited()
+                        } else {
+                            None
+                        };
+                        if let Some(event) = state_event
+                            && !send(&event_tx, event).await
+                        {
+                            break 'main;
+                        }
                     }
                     done_current = true;
                     if interrupted {
@@ -6675,7 +6690,12 @@ async fn run_session(session: Session) {
                     current_prompt_text = texts.join("\n\n");
                     antigravity_step_cursor =
                         snapshot_antigravity_step_cursor(&antigravity_db_path).await;
-                    if antigravity_goal.is_some() {
+                    if let Some(tracker) = antigravity_goal.as_mut() {
+                        if let Some(event) = tracker.mark_active()
+                            && !send(&event_tx, event).await
+                        {
+                            break 'main;
+                        }
                         antigravity_goal_tick = Some(
                             tokio::time::Instant::now() + antigravity_goal::INITIAL_POLL_DELAY,
                         );
@@ -7001,7 +7021,12 @@ async fn run_session(session: Session) {
                     current_prompt_text = text.clone();
                     antigravity_step_cursor =
                         snapshot_antigravity_step_cursor(&antigravity_db_path).await;
-                    if antigravity_goal.is_some() {
+                    if let Some(tracker) = antigravity_goal.as_mut() {
+                        if let Some(event) = tracker.mark_active()
+                            && !send(&event_tx, event).await
+                        {
+                            break 'main;
+                        }
                         antigravity_goal_tick = Some(
                             tokio::time::Instant::now() + antigravity_goal::INITIAL_POLL_DELAY,
                         );
@@ -7100,7 +7125,12 @@ async fn run_session(session: Session) {
                     current_prompt_text = text.clone();
                     antigravity_step_cursor =
                         snapshot_antigravity_step_cursor(&antigravity_db_path).await;
-                    if antigravity_goal.is_some() {
+                    if let Some(tracker) = antigravity_goal.as_mut() {
+                        if let Some(event) = tracker.mark_active()
+                            && !send(&event_tx, event).await
+                        {
+                            break 'main;
+                        }
                         antigravity_goal_tick = Some(
                             tokio::time::Instant::now() + antigravity_goal::INITIAL_POLL_DELAY,
                         );
@@ -7154,11 +7184,18 @@ async fn run_session(session: Session) {
                     break 'main;
                 }
                 antigravity_goal_tick = None;
-                if let Some(tracker) = antigravity_goal.as_mut()
-                    && let Some(event) = tracker.sync().await
-                    && !send(&event_tx, event).await
-                {
-                    break 'main;
+                if let Some(tracker) = antigravity_goal.as_mut() {
+                    if let Some(event) = tracker.sync().await
+                        && !send(&event_tx, event).await
+                    {
+                        break 'main;
+                    }
+                    if settle_status == DoneStatus::Interrupted
+                        && let Some(event) = tracker.mark_paused()
+                        && !send(&event_tx, event).await
+                    {
+                        break 'main;
+                    }
                 }
                 done_current = true;
                 if !send(
@@ -7211,7 +7248,12 @@ async fn run_session(session: Session) {
                     current_prompt_text = text.clone();
                     antigravity_step_cursor =
                         snapshot_antigravity_step_cursor(&antigravity_db_path).await;
-                    if antigravity_goal.is_some() {
+                    if let Some(tracker) = antigravity_goal.as_mut() {
+                        if let Some(event) = tracker.mark_active()
+                            && !send(&event_tx, event).await
+                        {
+                            break 'main;
+                        }
                         antigravity_goal_tick = Some(
                             tokio::time::Instant::now() + antigravity_goal::INITIAL_POLL_DELAY,
                         );
@@ -7361,7 +7403,12 @@ async fn run_session(session: Session) {
                     current_prompt_text = text.clone();
                     antigravity_step_cursor =
                         snapshot_antigravity_step_cursor(&antigravity_db_path).await;
-                    if antigravity_goal.is_some() {
+                    if let Some(tracker) = antigravity_goal.as_mut() {
+                        if let Some(event) = tracker.mark_active()
+                            && !send(&event_tx, event).await
+                        {
+                            break 'main;
+                        }
                         antigravity_goal_tick = Some(
                             tokio::time::Instant::now() + antigravity_goal::INITIAL_POLL_DELAY,
                         );
@@ -7603,6 +7650,14 @@ async fn run_session(session: Session) {
     // consumer already hung up.
     if !event_tx.is_closed() {
         if interrupted && !done_after_interrupt {
+            if let Some(tracker) = antigravity_goal.as_mut() {
+                if let Some(event) = tracker.sync().await {
+                    let _ = send(&event_tx, event).await;
+                }
+                if let Some(event) = tracker.mark_paused() {
+                    let _ = send(&event_tx, event).await;
+                }
+            }
             let _ = event_tx
                 .send(Ok(AgentEvent::Done {
                     status: DoneStatus::Interrupted,

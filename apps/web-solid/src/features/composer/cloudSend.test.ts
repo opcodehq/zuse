@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Model } from "./catalog";
-import { goalPill, onAccount, queueHeader, rowRevision, runSelection, sendIntent, steersInto, filesBack, type SavedConfig } from "./cloudSend";
+import { goalElapsedSeconds, goalPill, onAccount, queueHeader, rowRevision, runSelection, sendIntent, steersInto, filesBack, type SavedConfig } from "./cloudSend";
 
 const models: Model[] = [{ id: "m", label: "M", reasoningLevels: ["low", "high"], options: [{ id: "serviceTier", label: "Tier", defaultChoice: "standard", choices: [{ id: "standard", label: "Standard" }, { id: "fast", label: "Fast" }] }] }];
 const selection = { harness: "codex", model: "m", reasoning: "high", modelOptions: {}, sandbox: "danger-full-access" };
@@ -51,7 +51,12 @@ test("the queue says what it waits for", () => {
 });
 
 test("a goal shows until it is complete", () => {
-  assert.deepEqual(goalPill({ objective: " Ship ", status: "active" }), { title: "Goal", objective: "Ship" });
+  const active = goalPill({ objective: " Ship ", status: "active", startedAt: 100_000, continuations: 2 });
+  assert.deepEqual(active, { title: "Goal", objective: "Ship", status: "active", startedAt: 100_000, timeUsedSeconds: null, continuations: 2 });
+  assert.equal(goalElapsedSeconds(active!, 225_000), 125);
+  const paused = goalPill({ objective: "Ship", status: "paused", startedAt: 100_000, timeUsedSeconds: 90 });
+  assert.equal(paused?.title, "Goal paused");
+  assert.equal(goalElapsedSeconds(paused!, 999_000), 90);
   assert.equal(goalPill({ objective: "Ship", status: "usageLimited" })?.title, "Goal · usage limit");
   assert.equal(goalPill({ objective: "Ship", status: "complete" }), null);
   assert.equal(goalPill(null), null);
