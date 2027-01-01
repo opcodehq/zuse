@@ -244,7 +244,7 @@ async fn a_busy_model_is_waited_for() {
     for code in [
         "http_429",
         "insufficient_quota",
-        "inference_owner_spend_limit",
+        "inference_computer_spend_limit",
         "inference_upstream_quota",
     ] {
         let host = Arc::new(failing_host(code, Some(429)));

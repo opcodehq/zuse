@@ -408,6 +408,7 @@ fn refusal(code: &str) -> Option<Error> {
         )),
         "cloud_usage_cap_reached" => Some(Error::paused(USAGE_CAP_REACHED)),
         "cloud_member_limit_reached" => Some(Error::paused(MEMBER_LIMIT_REACHED)),
+        "inference_computer_spend_limit" => Some(Error::paused(COMPUTER_DAY_LIMIT)),
         "inference_owner_spend_limit" => Some(Error::paused(ACCOUNT_DAY_LIMIT)),
         "inference_upstream_quota" => Some(Error::paused(MODEL_DAY_LIMIT)),
         _ => None,
@@ -431,8 +432,9 @@ impl ManagedInferenceCredentials for MemberSession {
 pub(crate) const MEMBER_LIMIT_REACHED: &str = "You've used your monthly limit in this workspace, which covers Cloud computers and credit models. Ask a workspace admin to raise it.";
 pub(crate) const USAGE_CAP_REACHED: &str = "Your Cloud plan's usage for this period is used up, including pay as you go up to your cap. Raise the cap in Settings → Billing to keep using credit models.";
 
-/// Our own daily limit on credits, and the provider's on one model. They
-/// open up again with time, so neither of them is an overloaded model.
+/// Our own daily limits on credits, and the provider's on one model. They
+/// open up again with time, so none of them is an overloaded model.
+pub(crate) const COMPUTER_DAY_LIMIT: &str = "This cloud computer has used as many Zuse credits as it can in 24 hours. Pick a model from an account you connected to go on now, or start a new chat.";
 pub(crate) const ACCOUNT_DAY_LIMIT: &str = "You've used as many Zuse credits as you can in 24 hours. Pick a model from an account you connected to go on now.";
 pub(crate) const MODEL_DAY_LIMIT: &str =
     "This model is used up for today. Pick another model to go on now.";

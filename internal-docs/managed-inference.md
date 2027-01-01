@@ -218,7 +218,9 @@ owner in a rolling 24-hour window and 32 active requests per process bound work.
 waiting on reconciliation do not hold an account's slots. Capacity refusals do
 not dispatch. Computer rate refusals use `inference_computer_rate_limit`, owner
 rate/concurrency refusals use `inference_owner_rate_limit` / `inference_owner_active_limit`, and spend refusals use
-`inference_owner_spend_limit` (HTTP 429).
+`inference_owner_spend_limit` (HTTP 429). Servers before 2027-01 also had a
+$10 limit per computer (`inference_computer_spend_limit`); computers still know
+its code, for a server that is rolled back.
 Settled requests count their verified charge; released requests count zero;
 all other requests count their full reservation, including older unresolved
 requests. The owner advisory lock serializes admission across all computers.
