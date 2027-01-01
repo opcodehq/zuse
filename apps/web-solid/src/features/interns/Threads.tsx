@@ -1,6 +1,7 @@
 import { useReport, WorkerUsage } from "@/features/settings/usage/ScopedUsage";
 import { finishedThreads, workerRank, workerStatus } from "./threads-model";
 import { InternModelPicker, InternSelect } from "./Controls";
+import { repositoryName } from "./form-options";
 import { ACCOUNT_OPTION } from "@/features/composer/catalog";
 import { without } from "@/ui/harness";
 import { Icon } from "@/ui/Icon";
@@ -209,7 +210,7 @@ export function WorkerDialog(props: {
         <label>
           Repository
           <InternSelect label="Repository" value={String(repo())}
-            options={props.intern.config.repositories.map((r, index) => ({ value: String(index), label: `${state.spaces[r.spaceId]?.name || state.spaces[r.spaceId]?.path || r.spaceId} · ${state.devices[r.deviceId]?.name || "This computer"}`, icon: "folder" }))}
+            options={props.intern.config.repositories.map((r, index) => ({ value: String(index), label: `${repositoryName(r)} · ${state.devices[r.deviceId]?.name || "This computer"}`, icon: "folder" }))}
             onChange={value => { setRepo(Number(value)); setChat(""); }} />
         </label>
         <Show when={!props.intern.config.repositories.length}>

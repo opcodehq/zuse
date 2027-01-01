@@ -1380,11 +1380,14 @@ struct WorkspaceView: View {
         && workspace.heldMessages.isEmpty)
     let asked =
       live && workspace.viewOnlyNote == nil && !workspace.transcript.interactions.isEmpty
+    let introducing =
+      live && !opening && messages.isEmpty && workspace.sendingMessages.isEmpty
+      && coordinatedBy(session)?.speaksFirst == true
     let openFile: OpenChatFile = { target, name in
       composerFocused = false
       paneContext(chat).open(.filePreview, target: target.identity, title: name)
     }
-    return ChatColumn {
+    return ChatColumn(fades: !held && !asked) {
       Isolated {
         if live, lead != nil {
           LeadDock(
@@ -1417,7 +1420,7 @@ struct WorkspaceView: View {
       TranscriptView(
         messages: talked ? messages : [], sending: live ? workspace.sendingMessages : [],
         sessionID: session.id, rpc: workspace.rpc,
-        running: live && workspace.transcript.activeTurnID != nil,
+        running: introducing || (live && workspace.transcript.activeTurnID != nil),
         starting: live ? workspace.startingInChat : nil,
         // Clear of the fade above the composer, so the latest line reads at full strength.
         bottomInset: held || asked ? 12 : composerHeight + 44,
@@ -1431,6 +1434,7 @@ struct WorkspaceView: View {
       )
       #if os(iOS)
         .environment(\.conversationAvatar, conversationOwner(chat)?.avatar)
+        .environment(\.agentAsking, asked)
       #endif
       .environment(\.retryCloudStart, { workspace.retryCloudStart() })
       #if os(iOS)
@@ -1447,7 +1451,7 @@ struct WorkspaceView: View {
           LeadGreeting(store: workspace.lead, lead: lead)
             .padding(.bottom, composerHeight).allowsHitTesting(false)
         } else if live && messages.isEmpty && workspace.sendingMessages.isEmpty
-          && workspace.transcript.activeTurnID == nil
+          && workspace.transcript.activeTurnID == nil && !introducing
         {
           ChatEmptyState(
             intern: coordinatedBy(session),

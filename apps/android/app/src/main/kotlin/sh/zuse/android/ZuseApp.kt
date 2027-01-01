@@ -1307,6 +1307,16 @@ private fun LiveTranscript(workspace: WorkspaceViewModel, session: Session, modi
             showEarlier()
         }
     }
+    val coordinator = workspace.interns.coordinating(session.id)
+    /** An Intern's conversation with nothing in it yet. */
+    val untouched =
+        coordinator?.takeIf {
+            it.lead == null &&
+                workspace.synced &&
+                workspace.messages.isEmpty() &&
+                workspace.pending.isEmpty() &&
+                workspace.activeTurnId == null
+        }
     val surface = MaterialTheme.colorScheme.surface
             Box(modifier) {
                 LazyColumn(
@@ -1320,11 +1330,12 @@ private fun LiveTranscript(workspace: WorkspaceViewModel, session: Session, modi
                     // Laid out from the bottom: the newest rows come first.
                     // A running activity line already says what's happening.
                     if (
-                        workspace.activeTurnId != null &&
-                            groups.lastOrNull()?.let {
-                                if (it.agents) SubagentGroup(it, live = true).running
-                                else it.isActivity && it.hasRunningTool
-                            } != true
+                        untouched?.speaksFirst == true ||
+                            workspace.activeTurnId != null &&
+                                groups.lastOrNull()?.let {
+                                    if (it.agents) SubagentGroup(it, live = true).running
+                                    else it.isActivity && it.hasRunningTool
+                                } != true
                     )
                         item("working") {
                             Row(
@@ -1519,17 +1530,8 @@ private fun LiveTranscript(workspace: WorkspaceViewModel, session: Session, modi
                             }
                         }
                 }
-                // An Intern's conversation with nothing in it yet says the Intern is ready.
-                val coordinator = workspace.interns.coordinating(session.id)
-                if (
-                    coordinator != null &&
-                        coordinator.lead == null &&
-                        workspace.synced &&
-                        workspace.messages.isEmpty() &&
-                        workspace.pending.isEmpty() &&
-                        workspace.activeTurnId == null
-                )
-                    InternChatEmpty(coordinator, Modifier.align(Alignment.Center))
+                if (untouched?.speaksFirst == false)
+                    InternChatEmpty(untouched, Modifier.align(Alignment.Center))
                 // Messages dissolve into the header and toward the composer.
                 Box(
                     Modifier.align(Alignment.TopCenter)

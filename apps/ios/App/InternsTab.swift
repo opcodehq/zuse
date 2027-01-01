@@ -437,7 +437,9 @@ struct NewInternSheet: View {
         Section {
           Picker(selection: $draft.projectID) {
             if draft.projectID == nil { Text("Choose").tag(String?.none) }
-            ForEach(projects) { project in Text(project.name).tag(String?.some(project.id)) }
+            ForEach(RepositoryChoice.projects(projects)) { choice in
+              Text(choice.title).tag(String?.some(choice.id))
+            }
           } label: {
             FormRowLabel(title: "Project", symbol: "folder")
           }

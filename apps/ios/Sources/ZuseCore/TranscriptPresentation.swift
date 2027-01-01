@@ -586,6 +586,8 @@ public enum ChatTimeline {
     starting: ChatStarting? = nil
   ) -> [TimelineItem] {
     var items = project(messages, running: running)
+    // At work before anything was written down, as a new Intern is until its hello.
+    if running && items.isEmpty && sending.isEmpty { items = [.waiting(id: "waiting", since: nil)] }
     if !sending.isEmpty { items += project(sending) }
     if let starting {
       // Getting the code can still fail once the agent has started to answer.
