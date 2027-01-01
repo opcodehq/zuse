@@ -12958,6 +12958,20 @@ impl Shell {
         )
         .fade_overflow_y(&self.sidebar_scroll);
 
+        self.render_sidebar_column(sidebar_lists.into_any_element(), theme, cx)
+    }
+
+    /// Frames a chat sidebar body with the shared header, cloud status, footer
+    /// cards (connection pill, GitHub star, Wrapped, What's new, setup
+    /// checklist) and footer row. Every chat sidebar layout — single computer,
+    /// multi-computer, and shared projects — goes through here so cards cannot
+    /// disappear in one layout.
+    pub(super) fn render_sidebar_column(
+        &mut self,
+        body: AnyElement,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let setup_checklist = self.render_setup_checklist(theme, cx);
         // One card at the foot of the sidebar: the checklist outranks the star.
         let github_star_banner = setup_checklist
@@ -12993,7 +13007,7 @@ impl Shell {
             // window above this column.)
             .children(header)
             .children(status)
-            .child(sidebar_lists)
+            .child(body)
             // Global connection pill (durable-by-design UI truth): appears
             // whenever the edge posture is degraded; hidden while healthy —
             // appearing IS the signal.

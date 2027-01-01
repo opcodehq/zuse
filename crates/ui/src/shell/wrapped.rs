@@ -76,6 +76,8 @@ impl Shell {
         Some(
             div()
                 .id("wrapped-card")
+                .debug_selector(|| "wrapped-card".into())
+                .flex_none()
                 .role(gpui::Role::Button)
                 .aria_label(tr(cx, |l| msg::wrapped::open(l, year.as_str())))
                 .tab_index(0)
