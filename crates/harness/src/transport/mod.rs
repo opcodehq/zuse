@@ -700,7 +700,6 @@ fn refusal_code(body: &Value, status: u16) -> String {
                     *code,
                     "cloud_usage_cap_reached"
                         | "cloud_member_limit_reached"
-                        | "inference_computer_spend_limit"
                         | "inference_owner_spend_limit"
                         | "subscription_sharing_usage_limit_exceeded"
                         | "subscription_sharing_unavailable"
@@ -736,8 +735,8 @@ mod refusal_tests {
                 "http_403",
             ),
             (
-                serde_json::json!({"error":"inference_computer_spend_limit"}),
-                "inference_computer_spend_limit",
+                serde_json::json!({"error":"inference_owner_spend_limit"}),
+                "inference_owner_spend_limit",
             ),
         ] {
             assert_eq!(refusal_code(&body, 403), code);

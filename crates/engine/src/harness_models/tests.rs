@@ -639,7 +639,7 @@ async fn our_own_daily_limit_is_never_called_an_overload() {
         async {
             (
                 axum::http::StatusCode::TOO_MANY_REQUESTS,
-                Json(json!({"error":"inference_computer_spend_limit"})),
+                Json(json!({"error":"inference_owner_spend_limit"})),
             )
         }
     }))
