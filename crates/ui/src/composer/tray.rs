@@ -925,6 +925,8 @@ pub(crate) struct TrayState {
     /// The working threads of the Intern whose coordinator is in front
     /// (see `Composer::set_intern_threads`).
     pub(super) intern_threads: Option<super::background_tray::InternThreads>,
+    /// 1-second refresh task while an active thread goal shows a live timer.
+    goal_tick: Option<Task<()>>,
 }
 
 #[derive(Default, PartialEq, serde::Deserialize)]
@@ -1020,23 +1022,50 @@ fn login_params(target: &Option<String>, mut value: serde_json::Value) -> serde_
 // Rendering
 // ---------------------------------------------------------------------------
 
+fn goal_elapsed_seconds(goal: &zuse_protocol::ThreadGoal, now_ms: i64) -> Option<i64> {
+    if goal.status == "active"
+        && let Some(started) = goal.started_at
+    {
+        return Some(now_ms.saturating_sub(started).max(0) / 1000);
+    }
+    goal.time_used_seconds.map(|secs| secs as i64)
+}
+
+/// "Paused · 2m 5s": why the goal is not moving, and how long it ran.
+fn goal_meta_label(goal: &zuse_protocol::ThreadGoal, now_ms: i64) -> Option<String> {
+    let state = match goal.status.as_str() {
+        "paused" => Some("Paused"),
+        "blocked" => Some("Blocked"),
+        "usageLimited" => Some("Usage limit"),
+        "budgetLimited" => Some("Budget limit"),
+        _ => None,
+    };
+    let elapsed = goal_elapsed_seconds(goal, now_ms).map(crate::transcript::format_elapsed);
+    let parts: Vec<String> = state
+        .map(str::to_owned)
+        .into_iter()
+        .chain(elapsed)
+        .collect();
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
 fn goal_pill(goal: &zuse_protocol::ThreadGoal) -> Option<TrayPill> {
-    let objective = goal.objective.trim();
+    // The row is one line of plain text, so code ticks and line breaks go.
+    let objective = zuse_protocol::view::single_line(&goal.objective.replace('`', ""));
     if objective.is_empty() {
         return None;
     }
-    let title = match goal.status.as_str() {
+    // Pausing is the person's own choice, not a problem to flag.
+    let tone = match goal.status.as_str() {
         "complete" => return None,
-        "paused" => "Goal paused",
-        "blocked" => "Goal blocked",
-        "usageLimited" => "Goal · usage limit",
-        "budgetLimited" => "Goal · budget limit",
-        _ => "Goal",
+        "blocked" | "usageLimited" | "budgetLimited" => TrayTone::Warning,
+        _ => TrayTone::Default,
     };
     Some(
-        TrayPill::new("tray-thread-goal", title)
+        TrayPill::new("tray-thread-goal", "Goal")
+            .tone(tone)
             .glyph(icons::FLAG)
-            .subtitle(objective.to_owned()),
+            .subtitle(objective),
     )
 }
 
@@ -1100,14 +1129,7 @@ impl Composer {
         rows.extend(sign_in.map(TrayRow::Pill));
         rows.extend(error.map(TrayRow::Pill));
         rows.extend(self.background_work_pill(cx).map(TrayRow::Pill));
-        rows.extend(
-            self.state
-                .read(cx)
-                .thread_goal
-                .as_ref()
-                .and_then(goal_pill)
-                .map(TrayRow::Pill),
-        );
+        rows.extend(self.goal_row(&theme, cx).map(TrayRow::Pill));
         rows.extend(self.todo_tray_pill(window, cx).map(TrayRow::Pill));
         rows.extend(
             self.render_queue_panel(show_queue_latest_shortcut, window, cx)
@@ -1209,6 +1231,108 @@ impl Composer {
                 row => row,
             })
             .collect()
+    }
+
+    fn goal_row(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Option<TrayPill> {
+        let goal = self.state.read(cx).thread_goal.clone();
+        let live_timer = goal
+            .as_ref()
+            .is_some_and(|g| g.status == "active" && g.started_at.is_some());
+        if live_timer {
+            if self.tray.goal_tick.is_none() {
+                self.tray.goal_tick = Some(cx.spawn(async move |this, cx| {
+                    loop {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_secs(1))
+                            .await;
+                        let keep = this
+                            .update(cx, |this, cx| {
+                                let active =
+                                    this.state.read(cx).thread_goal.as_ref().is_some_and(|g| {
+                                        g.status == "active" && g.started_at.is_some()
+                                    });
+                                if active {
+                                    cx.notify();
+                                } else {
+                                    this.tray.goal_tick = None;
+                                }
+                                active
+                            })
+                            .unwrap_or(false);
+                        if !keep {
+                            break;
+                        }
+                    }
+                }));
+            }
+        } else {
+            self.tray.goal_tick = None;
+        }
+        let goal = goal?;
+        let mut pill = goal_pill(&goal)?;
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        if let Some(meta) = goal_meta_label(&goal, now_ms) {
+            pill = pill.action(
+                div()
+                    .pr(px(6.0))
+                    .font_features(crate::typography::tabular())
+                    .text_color(theme.text_muted)
+                    .child(meta)
+                    .into_any_element(),
+            );
+        }
+        let running = self.run_live(cx);
+        let interrupting = self
+            .state
+            .read(cx)
+            .selected_chat
+            .as_deref()
+            .is_some_and(|chat_id| self.is_interrupting(chat_id, cx));
+        if running && goal.status == "active" {
+            pill = pill.action(
+                tray_icon_action(
+                    "tray-thread-goal-pause",
+                    icons::PAUSE,
+                    "Pause goal",
+                    TEXT_ACTION_HEIGHT,
+                    theme,
+                )
+                .when(!interrupting, |el| {
+                    el.on_click(cx.listener(|this, _, _, cx| {
+                        this.interrupt_selected(cx);
+                    }))
+                })
+                .into_any_element(),
+            );
+        } else if !running {
+            pill = pill.action(
+                tray_icon_action(
+                    "tray-thread-goal-resume",
+                    icons::ACTION_PLAY,
+                    "Resume goal",
+                    TEXT_ACTION_HEIGHT,
+                    theme,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.send_beside_draft("Continue working on the goal.".into(), false, cx);
+                }))
+                .into_any_element(),
+            );
+        }
+        pill = pill.action(
+            tray_icon_action(
+                "tray-thread-goal-end",
+                icons::CLOSE,
+                "End goal",
+                TEXT_ACTION_HEIGHT,
+                theme,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.send_beside_draft("Stop and cancel the current /goal.".into(), true, cx);
+            }))
+            .into_any_element(),
+        );
+        Some(pill)
     }
 
     fn cloud_model_notice_row(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<TrayPill> {
@@ -3469,7 +3593,8 @@ fn annotation_file_chip(comment: &crate::comments::ReviewComment, theme: &Theme)
 impl Composer {
     /// Seed one tray state over the worked transcript: `offline`, `error`,
     /// `error-open`, `error-danger`, `signin`, `annotations`, `attachments`,
-    /// `todo`, `todo-open`, `queue`, `question`, `question-files`,
+    /// `todo`, `todo-open`, `goal`, `goal-paused`, `goal-limit`, `goal-todo`,
+    /// `queue`, `question`, `question-files`,
     /// `question-failed`, `question-answered`, `computers`,
     /// `computers-open`, or `stack` (several at once).
     pub fn fixture_seed_trays(&mut self, kind: &str, cx: &mut Context<Self>) {
@@ -3495,6 +3620,13 @@ impl Composer {
             "background-open" => self.fixture_background(true, cx),
             "todo" => self.fixture_todo(false, cx),
             "todo-open" => self.fixture_todo(true, cx),
+            "goal" => self.fixture_goal("active", cx),
+            "goal-paused" => self.fixture_goal("paused", cx),
+            "goal-limit" => self.fixture_goal("usageLimited", cx),
+            "goal-todo" => {
+                self.fixture_goal("active", cx);
+                self.fixture_todo(false, cx);
+            }
             "queue" => self.fixture_queue(cx),
             "question" | "question-files" | "question-failed" | "question-answered" => {
                 self.fixture_question(kind, cx)
@@ -3537,6 +3669,31 @@ impl Composer {
             state.connectivity.state = initial;
             state.take_review_comments(&key);
             state.queue.clear();
+            state.thread_goal = None;
+            cx.notify();
+        });
+    }
+
+    /// A `/goal` 12m 14s in; an active one has its turn running.
+    fn fixture_goal(&mut self, status: &str, cx: &mut Context<Self>) {
+        let now = chrono::Utc::now();
+        let active = status == "active";
+        self.state.update(cx, |state, cx| {
+            state.thread_goal = Some(zuse_protocol::ThreadGoal {
+                objective: "Move every settings page to the new form, keep `cargo test -p zuse-ui` green, and write down what changed for the release notes".into(),
+                status: status.into(),
+                started_at: Some(now.timestamp_millis() - 734_000),
+                time_used_seconds: (!active).then_some(734),
+            });
+            if let Some(chat_id) = state.selected_chat.clone() {
+                let session = serde_json::from_value::<zuse_protocol::Session>(serde_json::json!({
+                    "chatId": chat_id, "deviceId": "local",
+                    "status": if active { "working" } else { "idle" },
+                    "startedAt": now, "updatedAt": now,
+                }))
+                .expect("fixture session");
+                state.apply_sessions(vec![session]);
+            }
             cx.notify();
         });
     }
@@ -3796,14 +3953,26 @@ mod tests {
     #[test]
     fn thread_goal_is_readable_until_complete() {
         let mut goal = zuse_protocol::ThreadGoal {
-            objective: "  Finish the release  ".into(),
+            objective: "  Finish the\n`release`  ".into(),
             status: "active".into(),
+            started_at: Some(1_000_000),
+            time_used_seconds: None,
         };
         let pill = goal_pill(&goal).unwrap();
         assert!(pill.can_be_readable());
         assert_eq!(pill.full_text().as_ref(), "Goal: Finish the release");
+        assert_eq!(goal_meta_label(&goal, 1_125_000).as_deref(), Some("2m 5s"));
+        goal.status = "paused".into();
+        goal.time_used_seconds = Some(90);
+        assert_eq!(
+            goal_meta_label(&goal, 9_999_000).as_deref(),
+            Some("Paused · 1m 30s")
+        );
         goal.status = "blocked".into();
-        assert_eq!(goal_pill(&goal).unwrap().title.as_ref(), "Goal blocked");
+        assert_eq!(
+            goal_meta_label(&goal, 9_999_000).as_deref(),
+            Some("Blocked · 1m 30s")
+        );
         goal.status = "complete".into();
         assert!(goal_pill(&goal).is_none());
     }

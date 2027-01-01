@@ -20,6 +20,7 @@
 mod agent_session;
 mod at_work;
 mod compact_idle;
+mod goal_clock;
 mod handoff_fence;
 mod run_progress;
 mod usage_resume;
@@ -7622,6 +7623,10 @@ async fn drive_run(
         }
         // Goal notifications also arrive between turns and must not unpark them.
         if let AgentEvent::ThreadGoal { goal } = &event {
+            let goal = goal.clone().map(|goal| {
+                let now = chrono::Utc::now().timestamp_millis();
+                goal_clock::carry(doc_ref.thread_goal().as_ref(), goal, now)
+            });
             if let Err(err) = doc_ref.set_thread_goal(goal.as_ref()) {
                 tracing::warn!(%chat_id, error = %err, "thread goal write failed");
             }

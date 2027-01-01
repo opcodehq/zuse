@@ -1309,9 +1309,16 @@ pub enum DoneStatus {
 
 /// Provider-owned objective, independent of the current turn's checklist.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ThreadGoal {
     pub objective: String,
     pub status: String,
+    /// Unix timestamp in milliseconds when the goal started, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<i64>,
+    /// Cumulative active time reported by the provider in seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_used_seconds: Option<u64>,
 }
 
 /// The normalized streaming event every harness emits.

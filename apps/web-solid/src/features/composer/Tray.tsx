@@ -8,20 +8,21 @@ import { writeClipboard } from "@/ui/clipboard";
 import { Icon } from "@/ui/Icon";
 import { ImageViewer } from "@/ui/ImageViewer";
 import { Spinner, toast } from "@/ui/primitives";
-import { createEffect, createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Match, onCleanup, Show, Switch } from "solid-js";
 import { deviceOnline, draftSpace, resolve, selectedChat } from "./catalog";
 import { attachmentsFor, clearFailure, composer, draftFor, fail, focusComposer, removeDraftAnnotation, removeAttachment, setComposer } from "./drafts";
 import { cancelLogin, login, providerName, reopenLoginPage, signsIn, startLogin, submitLoginCode } from "./login";
 import { beginQueueEdit, cancelQueueEdit, commitQueueEdit, queueEdit, queuedRows, queueTitle, type QueuedMessage } from "./queueEdit";
 import { classifyError, providerErrorMessage, type ErrorKind } from "./failureClass";
-import { goalPill, queueHeader } from "./cloudSend";
+import { goalElapsedSeconds, goalPill, queueHeader } from "./cloudSend";
 import { act, conversation, reference, resumeQueue, unrunRecords } from "./messages";
 import { codeWords, heldLabel, needsPerson, notice, queuedRecords } from "./messages/contract";
 import { openCloud } from "./cloudCatalog";
 import { TrayPill } from "./TrayPill";
 import { useUsageResume } from "./usageResume";
+import { formatElapsed } from "@/features/transcript/model";
 import { canGoBack, undoGoingBack, undoing } from "@/features/transcript/goBack";
-import { draftKey, hasContent, lastPrompt, queueAction, retry, runLive } from "./send";
+import { draftKey, hasContent, interrupt, lastPrompt, queueAction, retry, runLive, sendText } from "./send";
 
 
 /** One tray row: icon, medium title, muted subtitle, trailing actions, and optional details below. */
@@ -155,7 +156,89 @@ function DeliveryRow() {
 
 function GoalRow() {
   const goal = () => goalPill(threadGoal(view.selectedChatId));
-  return <Show when={goal()}>{item => <TrayPill icon="flag" title={item().title} subtitle={item().objective} details={item().objective} />}</Show>;
+  const [nowMs, setNowMs] = createSignal(Date.now());
+  const [busy, setBusy] = createSignal(false);
+
+  createEffect(
+    () => {
+      const item = goal();
+      return Boolean(item && item.status === "active" && item.startedAt !== null);
+    },
+    (live) => {
+      if (!live) return;
+      setNowMs(Date.now());
+      const id = setInterval(() => setNowMs(Date.now()), 1000);
+      onCleanup(() => clearInterval(id));
+    },
+  );
+
+  const running = () => runLive(view.selectedChatId);
+  const interrupting = () => Boolean(view.selectedChatId && composer.interrupting[view.selectedChatId]);
+  const offline = () => !openCloud && state.connection.kind !== "connected";
+  const meta = () => {
+    const item = goal();
+    if (!item) return "";
+    const secs = goalElapsedSeconds(item, nowMs());
+    return [item.state, secs === null ? null : formatElapsed(secs)].filter(Boolean).join(" · ");
+  };
+  const sendControl = async (text: string, steer: boolean) => {
+    const chatId = view.selectedChatId;
+    if (!chatId || busy()) return;
+    setBusy(true);
+    try {
+      await sendText(chatId, text, steer);
+    } catch (error) {
+      fail(chatId, error instanceof Error ? error.message : String(error));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Show when={goal()}>
+      {item => (
+        <TrayPill icon="flag" tone={item().tone} title="Goal" subtitle={item().objective} oneLine>
+          <Show when={meta()}>{text => <span class="cmp-pill-meta">{text()}</span>}</Show>
+          <Switch>
+            <Match when={running() && item().status === "active"}>
+              <button
+                type="button"
+                class="cmp-icon-action"
+                aria-label="Pause goal"
+                title="Pause goal"
+                disabled={interrupting() || offline()}
+                onClick={() => void interrupt(view.selectedChatId)}
+              >
+                <Icon name="pause" size={14} />
+              </button>
+            </Match>
+            <Match when={!running()}>
+              <button
+                type="button"
+                class="cmp-icon-action"
+                aria-label="Resume goal"
+                title="Resume goal"
+                disabled={busy() || offline()}
+                onClick={() => void sendControl("Continue working on the goal.", false)}
+              >
+                <Icon name="action-play" size={14} />
+              </button>
+            </Match>
+          </Switch>
+          <button
+            type="button"
+            class="cmp-icon-action"
+            aria-label="End goal"
+            title="End goal"
+            disabled={busy() || offline()}
+            onClick={() => void sendControl("Stop and cancel the current /goal.", running())}
+          >
+            <Icon name="close" size={14} />
+          </button>
+        </TrayPill>
+      )}
+    </Show>
+  );
 }
 
 /** "Went back 3 messages · Undo", until something new is in the chat. */

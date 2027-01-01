@@ -28,6 +28,7 @@
 //! - Interrupt: `session/cancel`, escalating SIGTERM → SIGKILL; the stream
 //!   always ends with `Done { status: Interrupted }`.
 
+mod antigravity_goal;
 mod antigravity_outcome;
 mod antigravity_paths;
 mod devin_models;
@@ -2993,9 +2994,14 @@ impl Harness for AcpHarness {
             external_auth,
             sessions_root: self.sessions_root.clone(),
             antigravity_app_data: (self.spec.id == HarnessId::Antigravity)
-                .then(|| antigravity_paths::home().ok())
-                .flatten()
-                .map(|home| home.join(self.antigravity_app_data_dir())),
+                .then(|| {
+                    self.sessions_root.clone().or_else(|| {
+                        antigravity_paths::home()
+                            .ok()
+                            .map(|home| home.join(self.antigravity_app_data_dir()))
+                    })
+                })
+                .flatten(),
             interrupt_grace: self.interrupt_grace,
             kill_grace: self.kill_grace,
             handshake_timeout: self.handshake_timeout,
@@ -5795,7 +5801,7 @@ async fn run_session(session: Session) {
             "mcpServers": acp_mcp_servers(request.mcp.as_ref()),
         });
         attach_antigravity_session_meta(&mut session_params, harness, &init);
-        let (session_id, session_response) = if let Some(resume) = &request.resume {
+        let (session_id, session_response, resumed) = if let Some(resume) = &request.resume {
             let mut load = session_params.clone();
             load["sessionId"] = Value::String(resume.clone());
             // Prefer `session/resume` when advertised (e.g. agy >= 1.5.0): it
@@ -5866,7 +5872,7 @@ async fn run_session(session: Session) {
                 .await;
             }
             match loaded {
-                Ok(resp) => (resume.clone(), resp),
+                Ok(resp) => (resume.clone(), resp, true),
                 Err(e) if auth_method.is_some() && is_auth_required(&e) => {
                     return Err(HarnessError::Protocol(not_signed_in(agent_name)));
                 }
@@ -5895,6 +5901,7 @@ async fn run_session(session: Session) {
                             .unwrap_or_default()
                             .to_owned(),
                         new,
+                        false,
                     )
                 }
             }
@@ -5915,6 +5922,7 @@ async fn run_session(session: Session) {
                     .unwrap_or_default()
                     .to_owned(),
                 new,
+                false,
             )
         };
         if session_id.is_empty() {
@@ -5938,16 +5946,17 @@ async fn run_session(session: Session) {
             devin_selection.clone(),
         )
         .await?;
-        Ok::<(String, bool, bool, Vec<SlashCommand>, Value), HarnessError>((
+        Ok::<(String, bool, bool, Vec<SlashCommand>, Value, bool), HarnessError>((
             session_id,
             steer_ext,
             mid_turn,
             init_commands,
             session_options,
+            resumed,
         ))
     };
     let setup = unless_sign_in_prompted(setup, &sign_in_prompted, agent_name);
-    let (session_id, steer_ext, mid_turn, init_commands, mut session_options) = tokio::select! {
+    let (session_id, steer_ext, mid_turn, init_commands, mut session_options, resumed) = tokio::select! {
         res = tokio::time::timeout(handshake_timeout, setup) => {
             let res = res.unwrap_or_else(|_| {
                 // A hung handshake (agent waiting on a login it can never
@@ -6083,6 +6092,26 @@ async fn run_session(session: Session) {
         .as_ref()
         .and_then(|app_data| antigravity_outcome::conversation_db_path(app_data, &session_id));
     let mut antigravity_step_cursor = snapshot_antigravity_step_cursor(&antigravity_db_path).await;
+    let mut antigravity_goal = antigravity_db_path
+        .clone()
+        .map(|path| antigravity_goal::AntigravityGoalTracker::new(path, resumed));
+    if harness == HarnessId::Antigravity && !resumed && request.resume.is_some() {
+        // A fresh-start fallback must not inherit the old thread's goal.
+        if !send(&event_tx, AgentEvent::ThreadGoal { goal: None }).await {
+            child.shutdown(kill_grace).await;
+            return;
+        }
+    } else if resumed
+        && let Some(tracker) = antigravity_goal.as_mut()
+        && let Some(event) = tracker.sync().await
+        && !send(&event_tx, event).await
+    {
+        child.shutdown(kill_grace).await;
+        return;
+    }
+    let mut antigravity_goal_tick: Option<tokio::time::Instant> = antigravity_goal
+        .is_some()
+        .then(|| tokio::time::Instant::now() + antigravity_goal::INITIAL_POLL_DELAY);
 
     // ---- main loop --------------------------------------------------------
     // Prompt-completion settlement state (the prompt-complete extension):
@@ -6262,6 +6291,20 @@ async fn run_session(session: Session) {
             },
             _ = tokio::time::sleep_until(exit_drain_deadline.unwrap_or_else(tokio::time::Instant::now)),
                 if exit_drain_deadline.is_some() => break 'main,
+
+            _ = tokio::time::sleep_until(
+                antigravity_goal_tick.unwrap_or_else(tokio::time::Instant::now)
+            ), if antigravity_goal.is_some() && antigravity_goal_tick.is_some() => {
+                if let Some(tracker) = antigravity_goal.as_mut()
+                    && let Some(event) = tracker.sync().await
+                    && !send(&event_tx, event).await
+                {
+                    break 'main;
+                }
+                antigravity_goal_tick = turn
+                    .is_some()
+                    .then(|| tokio::time::Instant::now() + antigravity_goal::POLL_INTERVAL);
+            },
 
             res = async { turn.as_mut().expect("guarded by if").await }, if turn.is_some() => {
                 turn = None;
@@ -6530,8 +6573,9 @@ async fn run_session(session: Session) {
                         && let Some(failure) =
                             inspect_antigravity_turn_outcome(db_path, antigravity_step_cursor).await
                     {
-                        if failure.is_quota
-                            && !send(
+                        if failure.is_quota {
+                            emitted_usage_limit = true;
+                            if !send(
                                 &event_tx,
                                 AgentEvent::UsageLimit {
                                     resets_at: failure.resets_at,
@@ -6539,11 +6583,32 @@ async fn run_session(session: Session) {
                                 },
                             )
                             .await
-                        {
-                            break 'main;
+                            {
+                                break 'main;
+                            }
                         }
                         status = DoneStatus::Errored;
                         error = Some(failure.message);
+                    }
+                    antigravity_goal_tick = None;
+                    if let Some(tracker) = antigravity_goal.as_mut() {
+                        if let Some(event) = tracker.sync().await
+                            && !send(&event_tx, event).await
+                        {
+                            break 'main;
+                        }
+                        let state_event = if status == DoneStatus::Interrupted {
+                            tracker.mark_paused()
+                        } else if emitted_usage_limit {
+                            tracker.mark_usage_limited()
+                        } else {
+                            None
+                        };
+                        if let Some(event) = state_event
+                            && !send(&event_tx, event).await
+                        {
+                            break 'main;
+                        }
                     }
                     done_current = true;
                     if interrupted {
@@ -6625,6 +6690,16 @@ async fn run_session(session: Session) {
                     current_prompt_text = texts.join("\n\n");
                     antigravity_step_cursor =
                         snapshot_antigravity_step_cursor(&antigravity_db_path).await;
+                    if let Some(tracker) = antigravity_goal.as_mut() {
+                        if let Some(event) = tracker.mark_active()
+                            && !send(&event_tx, event).await
+                        {
+                            break 'main;
+                        }
+                        antigravity_goal_tick = Some(
+                            tokio::time::Instant::now() + antigravity_goal::INITIAL_POLL_DELAY,
+                        );
+                    }
                     turn = Some(prompt_turn(
                         client.clone(),
                         session_id.clone(),
@@ -6662,6 +6737,14 @@ async fn run_session(session: Session) {
                         );
                     if !boilerplate {
                         prompt_stall_deadline = None;
+                        if turn.is_none()
+                            && antigravity_goal.is_some()
+                            && antigravity_goal_tick.is_none()
+                        {
+                            antigravity_goal_tick = Some(
+                                tokio::time::Instant::now() + antigravity_goal::INITIAL_POLL_DELAY,
+                            );
+                        }
                     }
                     if method == "session/update" {
                         match params
@@ -6880,6 +6963,11 @@ async fn run_session(session: Session) {
                         {
                             break 'main;
                         }
+                        if antigravity_goal.is_some() {
+                            antigravity_goal_tick = Some(
+                                tokio::time::Instant::now() + antigravity_goal::INITIAL_POLL_DELAY,
+                            );
+                        }
                     }
                 } else if turn.is_some() {
                     // Raced the turn end: redeliver at the boundary the
@@ -6933,6 +7021,16 @@ async fn run_session(session: Session) {
                     current_prompt_text = text.clone();
                     antigravity_step_cursor =
                         snapshot_antigravity_step_cursor(&antigravity_db_path).await;
+                    if let Some(tracker) = antigravity_goal.as_mut() {
+                        if let Some(event) = tracker.mark_active()
+                            && !send(&event_tx, event).await
+                        {
+                            break 'main;
+                        }
+                        antigravity_goal_tick = Some(
+                            tokio::time::Instant::now() + antigravity_goal::INITIAL_POLL_DELAY,
+                        );
+                    }
                     turn = Some(prompt_turn(
                         client.clone(),
                         session_id.clone(),
@@ -7027,6 +7125,16 @@ async fn run_session(session: Session) {
                     current_prompt_text = text.clone();
                     antigravity_step_cursor =
                         snapshot_antigravity_step_cursor(&antigravity_db_path).await;
+                    if let Some(tracker) = antigravity_goal.as_mut() {
+                        if let Some(event) = tracker.mark_active()
+                            && !send(&event_tx, event).await
+                        {
+                            break 'main;
+                        }
+                        antigravity_goal_tick = Some(
+                            tokio::time::Instant::now() + antigravity_goal::INITIAL_POLL_DELAY,
+                        );
+                    }
                     turn = Some(prompt_turn(
                         client.clone(),
                         session_id.clone(),
@@ -7074,6 +7182,20 @@ async fn run_session(session: Session) {
                 .await
                 {
                     break 'main;
+                }
+                antigravity_goal_tick = None;
+                if let Some(tracker) = antigravity_goal.as_mut() {
+                    if let Some(event) = tracker.sync().await
+                        && !send(&event_tx, event).await
+                    {
+                        break 'main;
+                    }
+                    if settle_status == DoneStatus::Interrupted
+                        && let Some(event) = tracker.mark_paused()
+                        && !send(&event_tx, event).await
+                    {
+                        break 'main;
+                    }
                 }
                 done_current = true;
                 if !send(
@@ -7126,6 +7248,16 @@ async fn run_session(session: Session) {
                     current_prompt_text = text.clone();
                     antigravity_step_cursor =
                         snapshot_antigravity_step_cursor(&antigravity_db_path).await;
+                    if let Some(tracker) = antigravity_goal.as_mut() {
+                        if let Some(event) = tracker.mark_active()
+                            && !send(&event_tx, event).await
+                        {
+                            break 'main;
+                        }
+                        antigravity_goal_tick = Some(
+                            tokio::time::Instant::now() + antigravity_goal::INITIAL_POLL_DELAY,
+                        );
+                    }
                     turn = Some(prompt_turn(
                         client.clone(),
                         session_id.clone(),
@@ -7271,6 +7403,16 @@ async fn run_session(session: Session) {
                     current_prompt_text = text.clone();
                     antigravity_step_cursor =
                         snapshot_antigravity_step_cursor(&antigravity_db_path).await;
+                    if let Some(tracker) = antigravity_goal.as_mut() {
+                        if let Some(event) = tracker.mark_active()
+                            && !send(&event_tx, event).await
+                        {
+                            break 'main;
+                        }
+                        antigravity_goal_tick = Some(
+                            tokio::time::Instant::now() + antigravity_goal::INITIAL_POLL_DELAY,
+                        );
+                    }
                     turn = Some(prompt_turn(
                         client.clone(),
                         session_id.clone(),
@@ -7508,6 +7650,14 @@ async fn run_session(session: Session) {
     // consumer already hung up.
     if !event_tx.is_closed() {
         if interrupted && !done_after_interrupt {
+            if let Some(tracker) = antigravity_goal.as_mut() {
+                if let Some(event) = tracker.sync().await {
+                    let _ = send(&event_tx, event).await;
+                }
+                if let Some(event) = tracker.mark_paused() {
+                    let _ = send(&event_tx, event).await;
+                }
+            }
             let _ = event_tx
                 .send(Ok(AgentEvent::Done {
                     status: DoneStatus::Interrupted,

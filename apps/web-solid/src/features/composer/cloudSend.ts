@@ -60,12 +60,49 @@ export function queueHoldMessage(code: unknown): string | null {
 export const queueHeader = (queue: { degraded: boolean; paused: boolean; error: unknown }) =>
   queue.degraded ? "Waiting for connection" : queue.paused ? "Queue paused" : queueHoldMessage(queue.error) ?? "Queued";
 
+export interface GoalPillView {
+  objective: string;
+  status: string;
+  /** Why the goal is not moving, when it isn't. */
+  state: string | null;
+  tone: "default" | "warning";
+  startedAt: number | null;
+  timeUsedSeconds: number | null;
+}
+
+const GOAL_STATES: Record<string, string> = {
+  paused: "Paused",
+  blocked: "Blocked",
+  usageLimited: "Usage limit",
+  budgetLimited: "Budget limit",
+};
+
 /** A goal the agent keeps working on (crates/ui/src/composer/tray.rs goal_pill). */
-export function goalPill(goal: unknown): { title: string; objective: string } | null {
-  const { objective, status } = (goal ?? {}) as { objective?: unknown; status?: unknown };
-  if (typeof objective !== "string" || !objective.trim() || status === "complete") return null;
-  const titles: Record<string, string> = { paused: "Goal paused", blocked: "Goal blocked", usageLimited: "Goal · usage limit", budgetLimited: "Goal · budget limit" };
-  return { title: (typeof status === "string" && titles[status]) || "Goal", objective: objective.trim() };
+export function goalPill(goal: unknown): GoalPillView | null {
+  const { objective, status, startedAt, timeUsedSeconds } = (goal ?? {}) as Record<string, unknown>;
+  // The row is one line of plain text, so code ticks and line breaks go.
+  const line = typeof objective === "string" ? objective.replaceAll("`", "").replace(/\s+/g, " ").trim() : "";
+  if (!line || status === "complete") return null;
+  const current = typeof status === "string" && status.trim() ? status : "active";
+  const state = GOAL_STATES[current] ?? null;
+  const number = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : null);
+  return {
+    objective: line,
+    status: current,
+    state,
+    // Pausing is the person's own choice, not a problem to flag.
+    tone: state && current !== "paused" ? "warning" : "default",
+    startedAt: number(startedAt),
+    timeUsedSeconds: number(timeUsedSeconds),
+  };
+}
+
+/** Active goals tick live from `startedAt`; paused/limited goals freeze on `timeUsedSeconds`. */
+export function goalElapsedSeconds(goal: Pick<GoalPillView, "status" | "startedAt" | "timeUsedSeconds">, nowMs: number): number | null {
+  if (goal.status === "active" && goal.startedAt !== null) {
+    return Math.max(0, Math.floor((nowMs - goal.startedAt) / 1000));
+  }
+  return goal.timeUsedSeconds;
 }
 
 /**

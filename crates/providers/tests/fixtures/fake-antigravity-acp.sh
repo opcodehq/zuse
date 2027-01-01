@@ -19,6 +19,7 @@ REJECT_MODEL=0
 SETS=""
 PROMPT_AUTH=0
 EMPTY=0
+SID="agy-1"
 while read -r line; do
   if has "$line" '"method":"session/cancel"' && [ "${AUTH_AFTER_CANCEL:-0}" -eq 1 ]; then
     printf 'Open the following link to authenticate the ACP server: https://accounts.google.com/o/oauth2/auth?client_id=fake\n' >&2
@@ -51,7 +52,14 @@ while read -r line; do
       emit "{\"method\":\"session/update\",\"params\":{\"sessionId\":\"agy-1\",\"update\":{\"sessionUpdate\":\"available_commands_update\",\"availableCommands\":[{\"name\":\"plan\",\"description\":\"Plan carefully\"},{\"name\":\"logout\",\"description\":\"Log out and clear stored credentials.\"}]}}}"
     fi
   elif has "$line" '"method":"session/load"'; then
-    emit "{\"id\":$id,\"error\":{\"code\":-32000,\"message\":\"Authentication required\"}}"
+    if has "$line" '"sessionId":"agy-goal"'; then
+      SID="agy-goal"
+      emit "{\"id\":$id,\"result\":{\"configOptions\":$OPTIONS}}"
+    elif has "$line" '"sessionId":"agy-missing"'; then
+      emit "{\"id\":$id,\"error\":{\"code\":-32001,\"message\":\"session not found\"}}"
+    else
+      emit "{\"id\":$id,\"error\":{\"code\":-32000,\"message\":\"Authentication required\"}}"
+    fi
   elif has "$line" '"method":"authenticate"'; then
     has "$line" '"methodId":"oauth-personal"' || exit 1
     printf 'Sign in here: https://accounts.google.com/o/oauth2/auth?client_id=fake\n' >&2
@@ -74,6 +82,11 @@ while read -r line; do
     for text in 'Waiting for the build.\n\n<SYSTEM_' 'MESSAGE>\n[Message] timestamp=2026-09-18T10:07:35Z sender=c1/task-156 priority=MESSAGE_PRIORITY_HIGH content=Task id \"c1/task-156\" finished with result:\n\nThe command exited with code 0.\n</SYSTEM_MES' 'SAGE>\n\nThe build finished.'; do
       emit "{\"method\":\"session/update\",\"params\":{\"sessionId\":\"agy-1\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"$text\"}}}}"
     done
+    emit "{\"id\":$id,\"result\":{\"stopReason\":\"end_turn\"}}"
+    exit 0
+  elif has "$line" '"method":"session/prompt"' && has "$line" 'goal-delayed'; then
+    sleep 0.6
+    emit "{\"method\":\"session/update\",\"params\":{\"sessionId\":\"$SID\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"Working on goal\"}}}}"
     emit "{\"id\":$id,\"result\":{\"stopReason\":\"end_turn\"}}"
     exit 0
   elif has "$line" '"method":"session/prompt"'; then

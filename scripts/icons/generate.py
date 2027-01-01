@@ -30,7 +30,7 @@ DESKTOP = [
     'git-lane-branch', 'git-lane-merge', 'git-lane-pr', 'git-lane-pr-closed',
     'git-lane-pr-draft', 'git-state-branch', 'git-state-closed',
     'git-state-draft', 'git-state-merged', 'git-state-open', 'git-state-review',
-    'history', 'model-favorite-filled', 'panel-bottom', 'restore', 'skill',
+    'history', 'model-favorite-filled', 'panel-bottom', 'pause', 'restore', 'skill',
     'status-failed', 'status-permission', 'status-plan', 'status-question',
     'status-queued', 'tool-agent', 'tool-edit', 'tool-generic', 'tool-thinking',
     'tool-todo', 'tool-web', 'tool-intern', 'upload', 'contact-discord',

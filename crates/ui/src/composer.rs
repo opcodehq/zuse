@@ -11698,6 +11698,17 @@ impl Composer {
     /// behind or into a running turn, like a normal busy send. Returns false
     /// when nothing was sent.
     pub(crate) fn send_reply(&mut self, text: String, cx: &mut Context<Self>) -> bool {
+        self.send_beside_draft(text, self.enter_steers(cx), cx)
+    }
+
+    /// [`Self::send_reply`], choosing whether it joins a running turn or
+    /// waits behind it.
+    pub(super) fn send_beside_draft(
+        &mut self,
+        text: String,
+        steer: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if text.trim().is_empty() {
             return false;
         }
@@ -11706,7 +11717,7 @@ impl Composer {
             return false;
         }
         let queue = self.button_mode(cx) != SendButtonMode::Send;
-        self.send(text, queue, self.enter_steers(cx), true, cx)
+        self.send(text, queue, steer, true, cx)
     }
 
     /// Queue a Run doc command with an optimistic echo — or, with the agent

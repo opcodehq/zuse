@@ -605,3 +605,148 @@ async fn antigravity_lists_what_agy_advertises_and_runs_the_picked_variant() {
         .collect();
     assert!(text.contains("model=gemini-4-neon-low;"), "{events:?}");
 }
+
+#[tokio::test]
+async fn antigravity_tracks_goal_on_resume_fallback_and_mid_turn() {
+    fn push_varint(out: &mut Vec<u8>, mut v: u64) {
+        loop {
+            let mut b = (v & 0x7f) as u8;
+            v >>= 7;
+            if v != 0 {
+                b |= 0x80;
+            }
+            out.push(b);
+            if v == 0 {
+                break;
+            }
+        }
+    }
+    fn encode_bytes(field: u32, payload: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        push_varint(&mut out, ((field as u64) << 3) | 2);
+        push_varint(&mut out, payload.len() as u64);
+        out.extend_from_slice(payload);
+        out
+    }
+    fn goal_user_step(text: &str) -> Vec<u8> {
+        let mut cmd = Vec::new();
+        cmd.extend(encode_bytes(1, b"goal"));
+        cmd.extend(encode_bytes(2, b"The user has marked this task with /goal"));
+        let scope_item = encode_bytes(2, &encode_bytes(27, &encode_bytes(1, &cmd)));
+        let mut u = Vec::new();
+        u.extend(encode_bytes(2, text.as_bytes()));
+        u.extend(encode_bytes(3, &scope_item));
+        encode_bytes(19, &u)
+    }
+    fn planner_step(text: &str) -> Vec<u8> {
+        encode_bytes(20, &encode_bytes(1, text.as_bytes()))
+    }
+    fn init_db(path: &std::path::Path) -> rusqlite::Connection {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let conn = rusqlite::Connection::open(path).unwrap();
+        conn.execute(
+            "CREATE TABLE steps (
+                idx INTEGER PRIMARY KEY,
+                step_type INTEGER NOT NULL DEFAULT 0,
+                status INTEGER NOT NULL DEFAULT 0,
+                error_details BLOB,
+                step_payload BLOB
+            )",
+            [],
+        )
+        .unwrap();
+        conn
+    }
+
+    let workspace = tempfile::tempdir().unwrap();
+    let app_data = tempfile::tempdir().unwrap();
+
+    // 1. Resume restores an active goal immediately and clears it when
+    //    `<!-- GOAL_COMPLETE -->` lands before the turn settles.
+    let resumed_db = app_data.path().join("conversations").join("agy-goal.db");
+    {
+        let conn = init_db(&resumed_db);
+        let payload = goal_user_step("/goal find coprime pair for 2310");
+        conn.execute(
+            "INSERT INTO steps (idx, step_type, status, step_payload) VALUES (0, 14, 3, ?1)",
+            [&payload],
+        )
+        .unwrap();
+    }
+    let writer_db = resumed_db.clone();
+    let writer = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        let conn = rusqlite::Connection::open(&writer_db).unwrap();
+        let done = planner_step("Found pair!\n\n<!-- GOAL_COMPLETE -->");
+        conn.execute(
+            "INSERT INTO steps (idx, step_type, status, step_payload) VALUES (1, 15, 3, ?1)",
+            [&done],
+        )
+        .unwrap();
+    });
+
+    let harness = antigravity_harness().with_sessions_root(app_data.path());
+    let mut req = request("goal-delayed");
+    req.model = Some("gemini-4-neon".into());
+    req.reasoning = Some(zuse_protocol::ReasoningLevel::Low);
+    req.cwd = workspace.path().display().to_string();
+    req.resume = Some("agy-goal".into());
+    let (ctrl, _steer, _token) = controls();
+    let events = run_to_end(&harness, req, ctrl).await;
+    writer.await.unwrap();
+
+    let goals: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            AgentEvent::ThreadGoal { goal } => Some(
+                goal.as_ref()
+                    .map(|g| (g.objective.as_str(), g.status.as_str())),
+            ),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        goals,
+        vec![Some(("find coprime pair for 2310", "active")), None],
+        "{events:?}"
+    );
+
+    // 2. Fresh-start fallback clears any inherited goal, then picks up a
+    //    new `/goal` written into the new session's DB mid-turn.
+    let fresh_db = app_data.path().join("conversations").join("agy-1.db");
+    let writer2 = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let conn = init_db(&fresh_db);
+        let payload = goal_user_step("hey /goal ship release");
+        conn.execute(
+            "INSERT INTO steps (idx, step_type, status, step_payload) VALUES (0, 14, 3, ?1)",
+            [&payload],
+        )
+        .unwrap();
+    });
+
+    let mut req2 = request("goal-delayed");
+    req2.model = Some("gemini-4-neon".into());
+    req2.reasoning = Some(zuse_protocol::ReasoningLevel::Low);
+    req2.cwd = workspace.path().display().to_string();
+    req2.resume = Some("agy-missing".into());
+    let (ctrl2, _steer2, _token2) = controls();
+    let events2 = run_to_end(&harness, req2, ctrl2).await;
+    writer2.await.unwrap();
+
+    let goals2: Vec<_> = events2
+        .iter()
+        .filter_map(|event| match event {
+            AgentEvent::ThreadGoal { goal } => Some(
+                goal.as_ref()
+                    .map(|g| (g.objective.as_str(), g.status.as_str())),
+            ),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        goals2,
+        vec![None, Some(("ship release", "active"))],
+        "{events2:?}"
+    );
+}
