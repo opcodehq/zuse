@@ -2,6 +2,9 @@ use super::lifecycle::{self, State};
 use super::*;
 use crate::billing::native::ModelReservation;
 
+/// Credits one account may use in 24 hours, on one computer or many.
+const OWNER_DAY_LIMIT_MICROS: i64 = 50_000_000;
+
 fn now() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
@@ -91,25 +94,19 @@ impl Ledger for Database {
         // The owner lock serializes all computers against the same budget.
         // Outstanding/uncertain work consumes its full reservation until released.
         if let Some(grant) = workload {
-            for (computer, limit, code) in [
-                (
-                    Some(grant.computer.as_str()),
-                    10_000_000i64,
-                    "inference_computer_spend_limit",
-                ),
-                (None, 50_000_000i64, "inference_owner_spend_limit"),
-            ] {
-                let (spent, recent): (i64, i64) = sqlx::query_as("SELECT coalesce(sum(CASE WHEN state='released' THEN 0 WHEN state='settled' THEN actual_micros ELSE estimate_micros END),0)::bigint, count(*) FILTER (WHERE created_at>$3) FROM zuse_inference_requests WHERE account_id=$1 AND NOT plan_covered AND ($2::text IS NULL OR computer_id=$2) AND (created_at>$4 OR state NOT IN ('settled','released'))")
-                    .bind(owner).bind(computer).bind(now()-60_000).bind(now()-86_400_000).fetch_one(&mut *tx).await?;
-                if !plan && spent.saturating_add(estimate) > limit {
-                    return Err(ApiError::new(StatusCode::TOO_MANY_REQUESTS, code));
-                }
-                if computer.is_some() && recent >= 20 {
-                    return Err(ApiError::new(
-                        StatusCode::TOO_MANY_REQUESTS,
-                        "inference_computer_rate_limit",
-                    ));
-                }
+            let (spent, recent): (i64, i64) = sqlx::query_as("SELECT coalesce(sum(CASE WHEN state='released' THEN 0 WHEN state='settled' THEN actual_micros ELSE estimate_micros END),0)::bigint, count(*) FILTER (WHERE computer_id=$2 AND created_at>$3) FROM zuse_inference_requests WHERE account_id=$1 AND NOT plan_covered AND (created_at>$4 OR state NOT IN ('settled','released'))")
+                .bind(owner).bind(&grant.computer).bind(now()-60_000).bind(now()-86_400_000).fetch_one(&mut *tx).await?;
+            if !plan && spent.saturating_add(estimate) > OWNER_DAY_LIMIT_MICROS {
+                return Err(ApiError::new(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "inference_owner_spend_limit",
+                ));
+            }
+            if recent >= 20 {
+                return Err(ApiError::new(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "inference_computer_rate_limit",
+                ));
             }
         }
         let result = sqlx::query("INSERT INTO zuse_inference_requests(account_id,request_id,chat_id,model,price_version,state,created_at,estimate_micros,plan_covered) VALUES($1,$2,$3,$4,$5,'reserving',$6,$7,$8) ON CONFLICT DO NOTHING")

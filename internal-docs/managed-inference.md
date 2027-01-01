@@ -213,12 +213,12 @@ The way back needs no change to the files. The release before this one gives
 
 A unique PostgreSQL row fences execution before a credit reservation is made.
 Four in-flight requests per account (reserving, dispatching or streaming), 60
-owner admissions per minute, 20 admissions per computer per minute, $10 per
-computer and $50 per owner in a rolling 24-hour window and 32 active requests per process bound work. Requests
+owner admissions per minute, 20 admissions per computer per minute and $50 per
+owner in a rolling 24-hour window and 32 active requests per process bound work. Requests
 waiting on reconciliation do not hold an account's slots. Capacity refusals do
 not dispatch. Computer rate refusals use `inference_computer_rate_limit`, owner
 rate/concurrency refusals use `inference_owner_rate_limit` / `inference_owner_active_limit`, and spend refusals use
-`inference_computer_spend_limit` or `inference_owner_spend_limit` (HTTP 429).
+`inference_owner_spend_limit` (HTTP 429).
 Settled requests count their verified charge; released requests count zero;
 all other requests count their full reservation, including older unresolved
 requests. The owner advisory lock serializes admission across all computers.
