@@ -15,7 +15,7 @@ import { CharacterPicker, LimitOptions, MemoryOptions } from "./CharacterPicker"
 import { clearCloudInternError, cloudInterns, createCloudIntern, hostedInterns, loadLaunchOptions, openCloudIntern } from "./cloud";
 import { coordinatorFor, defaultModel, launchModels, launchRefusal } from "./cloud-model";
 import { InternModelPicker, InternSelect } from "./Controls";
-import { computerOptions, repositoryName, spaceName } from "./form-options";
+import { computerOptions, repositoryName, projectLabel } from "./form-options";
 import { StarterTemplates } from "./StarterTemplates";
 import { command, commandState, openIntern, setNewInternOpen } from "./state";
 import { applyInternTemplate } from "./templates";
@@ -110,7 +110,7 @@ function WorksIn(props: { config: InternConfig; onChange: (value: InternConfig["
       trigger={attrs => <button {...attrs} type="button" class="zp-select" aria-label="Works in" data-empty={picked().length ? undefined : "true"}><Icon name="folder" size={13} /><span>{label()}</span><Icon name="alt-arrow-down" size={12} /></button>}
       items={[
         ...rows().map(s => ({
-          label: spaceName(s), icon: on(s.id) ? "check" : "folder",
+          label: projectLabel(s), icon: on(s.id) ? "check" : "folder",
           onSelect: () => props.onChange(on(s.id) ? picked().filter(r => r.spaceId !== s.id) : [...picked(), { spaceId: s.id, deviceId: s.deviceId }]),
         })),
         ...(rows().length ? [{ label: "", separator: true }] : []),

@@ -353,12 +353,6 @@ public struct Intern: Codable, Sendable, Hashable, Identifiable {
     self.issues = issues
     self.lead = lead
   }
-  /// A new Intern speaks first: until its hello is on its way its empty chat shows it at work,
-  /// as on the desktop, and doesn't ask for a message. A conversation started fresh waits for
-  /// its owner.
-  public var speaksFirst: Bool {
-    lead == nil && status == .active && previousCoordinatorChats.isEmpty
-  }
   private enum Keys: String, CodingKey {
     case id, revision, activityRevision, config, status, coordinatorChatId
     case previousCoordinatorChats, workers, decisions, issues, lead

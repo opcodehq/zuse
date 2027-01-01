@@ -1380,9 +1380,9 @@ struct WorkspaceView: View {
         && workspace.heldMessages.isEmpty)
     let asked =
       live && workspace.viewOnlyNote == nil && !workspace.transcript.interactions.isEmpty
-    let introducing =
+    let preparing =
       live && !opening && messages.isEmpty && workspace.sendingMessages.isEmpty
-      && coordinatedBy(session)?.speaksFirst == true
+      && coordinatedBy(session).map(workspace.interns.preparing) == true
     let openFile: OpenChatFile = { target, name in
       composerFocused = false
       paneContext(chat).open(.filePreview, target: target.identity, title: name)
@@ -1420,7 +1420,7 @@ struct WorkspaceView: View {
       TranscriptView(
         messages: talked ? messages : [], sending: live ? workspace.sendingMessages : [],
         sessionID: session.id, rpc: workspace.rpc,
-        running: introducing || (live && workspace.transcript.activeTurnID != nil),
+        running: preparing || (live && workspace.transcript.activeTurnID != nil),
         starting: live ? workspace.startingInChat : nil,
         // Clear of the fade above the composer, so the latest line reads at full strength.
         bottomInset: held || asked ? 12 : composerHeight + 44,
@@ -1451,7 +1451,7 @@ struct WorkspaceView: View {
           LeadGreeting(store: workspace.lead, lead: lead)
             .padding(.bottom, composerHeight).allowsHitTesting(false)
         } else if live && messages.isEmpty && workspace.sendingMessages.isEmpty
-          && workspace.transcript.activeTurnID == nil && !introducing
+          && workspace.transcript.activeTurnID == nil && !preparing
         {
           ChatEmptyState(
             intern: coordinatedBy(session),

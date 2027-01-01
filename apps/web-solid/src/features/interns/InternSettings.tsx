@@ -9,7 +9,7 @@ import { Avatar, defaultAvatar } from "./Avatar";
 import { CharacterPicker, LimitOptions, MemoryOptions, OptionRow } from "./CharacterPicker";
 import { cloudInterns } from "./cloud";
 import { InternModelPicker, InternSelect } from "./Controls";
-import { computerOptions, repositoryName, spaceName } from "./form-options";
+import { computerOptions, repositoryName, projectLabel } from "./form-options";
 import { setEditingIntern } from "./panel";
 import { removalNote, removeIntern, type Removal } from "./RemoveIntern";
 import { act, command, commandState, openIntern } from "./state";
@@ -81,9 +81,9 @@ export function InternSettings(props: { intern: Intern }) {
 
 function Repositories(props: { value: InternRepository[]; onChange: (value: InternRepository[]) => void }) {
   const [query, setQuery] = createSignal("");
-  const all = createMemo(() => Object.values(state.spaces).map(s => ({ spaceId: s.id, deviceId: s.deviceId, name: spaceName(s), path: s.path }))
+  const all = createMemo(() => Object.values(state.spaces).map(s => ({ spaceId: s.id, deviceId: s.deviceId, name: projectLabel(s), ownName: s.name ?? "", path: s.path }))
     .sort((a, b) => a.name.localeCompare(b.name)));
-  const shown = () => all().filter(row => `${row.name} ${row.path}`.toLowerCase().includes(query().trim().toLowerCase()));
+  const shown = () => all().filter(row => `${row.name} ${row.ownName} ${row.path}`.toLowerCase().includes(query().trim().toLowerCase()));
   const on = (row: InternRepository) => props.value.some(r => same(r, row));
   const toggle = (row: InternRepository) => props.onChange(on(row) ? props.value.filter(r => !same(r, row)) : [...props.value, { spaceId: row.spaceId, deviceId: row.deviceId }]);
   return (

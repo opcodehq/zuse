@@ -421,13 +421,6 @@ data class Intern(
     /** Set on the lead, which has its own place instead of a row among the Interns. */
     val lead: Lead? = null,
 ) {
-    /**
-     * A new Intern speaks first: until its hello is on its way its empty chat shows it at work, as
-     * on the desktop, and doesn't ask for a message. A conversation started fresh waits for its owner.
-     */
-    val speaksFirst: Boolean
-        get() = lead == null && status == InternStatus.Active && previousCoordinatorChats.isEmpty()
-
     companion object {
         fun from(value: JsonElement): Intern? {
             if (value !is JsonObject) return null

@@ -10,7 +10,7 @@ struct InteractionView: View {
   /// The question on show, of the several one request can hold.
   @State private var page = 0
   @State private var questionHeight: CGFloat = 0
-  /// The answer went out; the card leaves once the agent has it.
+  /// The answer went out on this connection; the card leaves once the agent has it.
   @State private var sent = false
   @State private var selected: [Int: Set<Int>] = [:]
   @State private var other: [Int: String] = [:]
@@ -28,6 +28,11 @@ struct InteractionView: View {
   var body: some View {
     if kind == "Question" {
       questionCard.task(id: id) { await restoreResponse() }
+        // A new connection brings the chat's history. A question still open in it can be answered
+        // again: should the first answer arrive after all, the computer ignores the second.
+        .onChange(of: workspace.connectionState) { _, state in
+          if state == "Connected" { sent = false }
+        }
     } else {
       planReview
     }

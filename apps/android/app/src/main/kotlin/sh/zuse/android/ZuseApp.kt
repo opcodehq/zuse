@@ -1317,6 +1317,7 @@ private fun LiveTranscript(workspace: WorkspaceViewModel, session: Session, modi
                 workspace.pending.isEmpty() &&
                 workspace.activeTurnId == null
         }
+    val preparing = untouched != null && workspace.interns.preparing(untouched)
     val surface = MaterialTheme.colorScheme.surface
             Box(modifier) {
                 LazyColumn(
@@ -1330,7 +1331,7 @@ private fun LiveTranscript(workspace: WorkspaceViewModel, session: Session, modi
                     // Laid out from the bottom: the newest rows come first.
                     // A running activity line already says what's happening.
                     if (
-                        untouched?.speaksFirst == true ||
+                        preparing ||
                             workspace.activeTurnId != null &&
                                 groups.lastOrNull()?.let {
                                     if (it.agents) SubagentGroup(it, live = true).running
@@ -1530,7 +1531,7 @@ private fun LiveTranscript(workspace: WorkspaceViewModel, session: Session, modi
                             }
                         }
                 }
-                if (untouched?.speaksFirst == false)
+                if (untouched != null && !preparing)
                     InternChatEmpty(untouched, Modifier.align(Alignment.Center))
                 // Messages dissolve into the header and toward the composer.
                 Box(
