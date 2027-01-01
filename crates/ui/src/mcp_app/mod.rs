@@ -128,6 +128,7 @@ pub(crate) struct McpApp {
     feed: Option<Task<()>>,
     view: Option<Snapshot>,
     page: Option<Page>,
+    hidden: bool,
     started: bool,
     failed: bool,
     live: Option<bool>,
@@ -160,6 +161,7 @@ impl McpApp {
             feed: None,
             view: None,
             page: None,
+            hidden: false,
             started: false,
             failed: false,
             live: None,
@@ -315,6 +317,23 @@ impl McpApp {
 
     /// The row is far away: let the page finish what it is doing, then let go
     /// of it. It starts again from its last result.
+    pub fn set_hidden(&mut self, hidden: bool, cx: &mut Context<Self>) {
+        if self.hidden == hidden {
+            return;
+        }
+        self.hidden = hidden;
+        if let Some(page) = &self.page {
+            let presentation = if hidden {
+                Presentation::Hidden
+            } else {
+                Presentation::Live
+            };
+            page.browser
+                .update(cx, |browser, cx| browser.set_presentation(presentation, cx));
+        }
+        cx.notify();
+    }
+
     pub fn close(&mut self, cx: &mut Context<Self>) {
         if let Some(page) = self.page.as_ref() {
             page.browser.update(cx, |browser, cx| {
@@ -493,6 +512,9 @@ impl McpApp {
 
     /// Start the page once there is a view, and keep it told of the look.
     fn prepare(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.hidden {
+            return;
+        }
         let Some(view) = &self.view else {
             return;
         };

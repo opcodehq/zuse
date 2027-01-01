@@ -102,6 +102,9 @@ enum ReloadDecision {
 pub(super) struct FilePreviewState {
     pub(super) open_in: super::open_in::FileOpenIn,
     images_visible: bool,
+    /// Native web previews stay hidden and uncreated while a full-window stage
+    /// or takeover covers this surface, even if the parent stays mounted.
+    web_hidden: bool,
     pub(super) documents: HashMap<String, FileDocument>,
     document_recency: VecDeque<String>,
     pub(super) active: Option<String>,
@@ -131,6 +134,7 @@ impl FilePreviewState {
         Self {
             open_in: Default::default(),
             images_visible: true,
+            web_hidden: false,
             documents: HashMap::new(),
             document_recency: VecDeque::new(),
             active: None,
@@ -532,6 +536,67 @@ impl Render for FileEditorTooltip {
 }
 
 impl FilesSurface {
+    pub(crate) fn set_web_hidden(&mut self, hidden: bool, cx: &mut Context<Self>) {
+        if self.preview.web_hidden == hidden {
+            return;
+        }
+        self.preview.web_hidden = hidden;
+        if hidden {
+            for document in self.preview.documents.values() {
+                if let Some(web) = &document.web {
+                    web.browser.update(cx, |v, cx| {
+                        v.set_presentation(crate::browser::model::Presentation::Hidden, cx)
+                    });
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn web_preview_browser(
+        &self,
+        path: &str,
+    ) -> Option<Entity<crate::browser::BrowserSurface>> {
+        self.preview
+            .documents
+            .get(path)
+            .and_then(|d| d.web.as_ref())
+            .map(|web| web.browser.clone())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn seed_local_web_preview_for_test(
+        &mut self,
+        path: &str,
+        root: &std::path::Path,
+        cx: &mut Context<Self>,
+    ) {
+        self.request_context = Some(FilesRequestContext {
+            profile_id: None,
+            target: zuse_protocol::WorkspaceTarget {
+                chat_id: Some("chat-1".into()),
+                space_id: None,
+                checkout_path: None,
+            },
+            target_device_id: None,
+            remote_host: false,
+            cwd: root.to_string_lossy().into_owned(),
+            checkout_id: None,
+        });
+        let key = super::document::DocumentKey {
+            chat_id: "chat-1".into(),
+            checkout_id: None,
+            path: path.to_owned(),
+        };
+        let mut doc = super::document::FileDocument::loading(key);
+        doc.show_web = true;
+        doc.phase = DocumentPhase::Ready;
+        self.preview.documents.insert(path.to_owned(), doc);
+        self.preview.active = Some(path.to_owned());
+        cx.notify();
+    }
+
     pub(crate) fn suspend_images(&mut self, cx: &mut Context<Self>) {
         if !self.preview.images_visible {
             return;
@@ -3221,6 +3286,19 @@ impl FilesSurface {
         } else if super::web_preview::supported(path)
             && self.preview.documents.get(path).is_some_and(|d| d.show_web)
         {
+            if self.preview.web_hidden {
+                if let Some(web) = self
+                    .preview
+                    .documents
+                    .get(path)
+                    .and_then(|d| d.web.as_ref())
+                {
+                    web.browser.update(cx, |v, cx| {
+                        v.set_presentation(crate::browser::model::Presentation::Hidden, cx)
+                    });
+                }
+                return div().flex_1().min_h_0().into_any_element();
+            }
             // A file on this disk is served from it; an HTML page on the
             // chat's machine (a cloud computer) from the text read through
             // the workspace file service. Anything else — still loading,

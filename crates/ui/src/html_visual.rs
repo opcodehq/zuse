@@ -26,6 +26,7 @@ pub(crate) struct HtmlVisual {
     source: Option<String>,
     error: Option<SharedString>,
     preview: Option<WebPreview>,
+    hidden: bool,
     height: f32,
     measurement: Option<Task<()>>,
     task: Option<Task<()>>,
@@ -51,6 +52,7 @@ impl HtmlVisual {
             source: None,
             error: None,
             preview: None,
+            hidden: false,
             height: 160.0,
             measurement: None,
             task: None,
@@ -58,6 +60,28 @@ impl HtmlVisual {
         };
         view.load(cx);
         view
+    }
+
+    pub(crate) fn height(&self) -> f32 {
+        self.height
+    }
+
+    pub(crate) fn set_hidden(&mut self, hidden: bool, cx: &mut Context<Self>) {
+        if self.hidden == hidden {
+            return;
+        }
+        self.hidden = hidden;
+        if let Some(preview) = &self.preview {
+            let presentation = if hidden {
+                crate::browser::model::Presentation::Hidden
+            } else {
+                crate::browser::model::Presentation::Live
+            };
+            preview
+                .browser
+                .update(cx, |browser, cx| browser.set_presentation(presentation, cx));
+        }
+        cx.notify();
     }
 
     pub(crate) fn close(&mut self, cx: &mut Context<Self>) {
@@ -111,6 +135,14 @@ impl HtmlVisual {
 
 impl Render for HtmlVisual {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.hidden {
+            if let Some(preview) = &self.preview {
+                preview.browser.update(cx, |browser, cx| {
+                    browser.set_presentation(crate::browser::model::Presentation::Hidden, cx);
+                });
+            }
+            return div().w_full().h(px(self.height));
+        }
         let theme = Theme::of(cx).clone();
         let text = theme.text_muted;
         if self.preview.is_none()

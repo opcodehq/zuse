@@ -17572,10 +17572,10 @@ impl Render for Shell {
         self.with_chat(cx, |chat, cx| chat.track_horizontal_fit(cx));
         let voice_stage_covering =
             self.voice.read(cx).stage_open || self.voice_stage_reveal(cx) > 0.001;
-        let chat_visible = matches!(gate, GatePhase::Ready)
-            && matches!(self.route, Route::Chat)
-            && !voice_stage_covering;
-        self.suspend_hidden_right_images(chat_visible, cx);
+        let on_chat = matches!(gate, GatePhase::Ready) && matches!(self.route, Route::Chat);
+        let chat_visible = on_chat && !voice_stage_covering;
+        self.sync_file_web_visibility(!chat_visible, cx);
+        self.suspend_hidden_right_images(on_chat, cx);
         // After the fit tracking, which starts a fit exit this frame.
         let browser_active = chat_visible
             // A pane the fit evicts keeps painting while it slides out.
@@ -17585,14 +17585,20 @@ impl Render for Shell {
         // Native clipping follows the animated GPUI mask. Drags only transfer
         // pointer ownership; the browser continues rendering and reflowing.
         let browser_dragging = cx.has_active_drag();
-        if !chat_visible {
-            self.release_all_embedded_pages(cx);
-        } else if self.chat(cx).front.cloud().is_some() {
-            self.chat(cx)
-                .transcript()
-                .clone()
-                .update(cx, |transcript, cx| transcript.release_embedded_pages(cx));
+        if !on_chat {
+            self.release_chat_embedded_pages(cx);
+        } else if voice_stage_covering {
+            self.set_chat_embedded_pages_hidden(true, cx);
+        } else {
+            self.set_chat_embedded_pages_hidden(false, cx);
+            if self.chat(cx).front.cloud().is_some() {
+                self.chat(cx)
+                    .transcript()
+                    .clone()
+                    .update(cx, |transcript, cx| transcript.release_embedded_pages(cx));
+            }
         }
+        self.sync_archive_embedded_pages(&gate, voice_stage_covering, cx);
         #[cfg(target_os = "macos")]
         let browser_resize_inset = if self.right_pane_open(cx)
             && !self.chat(cx).right_pane_expanded

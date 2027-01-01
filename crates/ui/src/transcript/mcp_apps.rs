@@ -60,6 +60,17 @@ pub(super) struct McpApps {
 }
 
 impl McpApps {
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.views.len()
+    }
+
+    pub fn set_hidden(&self, hidden: bool, cx: &mut App) {
+        for view in self.views.values() {
+            view.update(cx, |view, cx| view.set_hidden(hidden, cx));
+        }
+    }
+
     pub fn clear(&mut self, cx: &mut App) {
         for (_, view) in self.views.drain() {
             view.update(cx, |view, cx| view.close(cx));
@@ -105,6 +116,16 @@ impl Transcript {
         let Some(chat) = self.chat_id.clone() else {
             return gpui::Empty.into_any_element();
         };
+        if self.embedded_pages_hidden {
+            let height = self
+                .mcp_apps
+                .views
+                .get(row)
+                .map(|view| view.read(cx).height())
+                .or_else(|| self.mcp_apps.heights.get(row).copied())
+                .unwrap_or(crate::mcp_app::DEFAULT_HEIGHT);
+            return div().w_full().h(px(height)).into_any_element();
+        }
         let view = match self.mcp_apps.views.get(row) {
             Some(view) => view.clone(),
             None => {

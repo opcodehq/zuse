@@ -114,9 +114,18 @@ impl ProjectArchive {
         self.reading = false;
         cx.notify();
     }
+    pub(crate) fn set_embedded_pages_hidden(&self, hidden: bool, cx: &mut App) {
+        self.transcript.update(cx, |transcript, cx| {
+            transcript.set_embedded_pages_hidden(hidden, cx)
+        });
+    }
     pub(crate) fn release_embedded_pages(&self, cx: &mut App) {
         self.transcript
             .update(cx, |transcript, cx| transcript.release_embedded_pages(cx));
+    }
+    #[cfg(test)]
+    pub(crate) fn transcript_for_test(&self) -> Entity<Transcript> {
+        self.transcript.clone()
     }
     pub fn on_visible(&mut self, cx: &mut Context<Self>) {
         if let Some(id) = self.session.clone() {

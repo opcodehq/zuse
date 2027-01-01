@@ -4741,6 +4741,9 @@ pub struct Transcript {
     visuals: HashMap<SharedString, Entity<crate::visuals::VisualFrame>>,
     html_visuals: HashMap<SharedString, Entity<crate::html_visual::HtmlVisual>>,
     mcp_apps: mcp_apps::McpApps,
+    /// Native embedded pages stay hidden and uncreated while a stage covers
+    /// this transcript even though it remains mounted.
+    embedded_pages_hidden: bool,
     /// Inline `show_ui` blocks, keyed by row id.
     ui_blocks: HashMap<SharedString, Entity<zuse_viewport::ui_block::UiBlockView>>,
     /// Follows the app's plugins once a block shows live plugin cards.
@@ -5144,6 +5147,45 @@ impl Transcript {
         transcript
     }
 
+    /// Hide (or restore) embedded HTML visuals and MCP apps while a full-pane
+    /// stage covers this transcript. Existing pages stay alive as `Hidden` and
+    /// no new `Live` pages are created while covered.
+    pub(crate) fn set_embedded_pages_hidden(&mut self, hidden: bool, cx: &mut Context<Self>) {
+        if self.embedded_pages_hidden == hidden {
+            return;
+        }
+        self.embedded_pages_hidden = hidden;
+        for frame in self.html_visuals.values() {
+            frame.update(cx, |frame, cx| frame.set_hidden(hidden, cx));
+        }
+        self.mcp_apps.set_hidden(hidden, cx);
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn embedded_pages_count(&self) -> (usize, usize) {
+        (self.html_visuals.len(), self.mcp_apps.len())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn embedded_pages_hidden(&self) -> bool {
+        self.embedded_pages_hidden
+    }
+
+    #[cfg(test)]
+    pub(crate) fn seed_html_visual_for_test(
+        &mut self,
+        row_id: &str,
+        path: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let state = self.state.clone();
+        let frame = cx.new(|cx| {
+            crate::html_visual::HtmlVisual::new(path.to_owned(), "chat-1".into(), state, cx)
+        });
+        self.html_visuals.insert(row_id.to_owned().into(), frame);
+    }
+
     /// Let go of the embedded pages: the chat is off screen.
     pub(crate) fn release_embedded_pages(&mut self, cx: &mut Context<Self>) {
         for (_, frame) in self.html_visuals.drain() {
@@ -5359,6 +5401,7 @@ impl Transcript {
             visuals: HashMap::new(),
             html_visuals: HashMap::new(),
             mcp_apps: Default::default(),
+            embedded_pages_hidden: false,
             ui_blocks: HashMap::new(),
             plugin_watch: None,
             machine_setup_watch: None,
@@ -11222,6 +11265,13 @@ impl Transcript {
                         .and_then(|top| zuse_markdown::visualization::from_block(&top.block))
                         .is_some() =>
             {
+                if self.embedded_pages_hidden {
+                    let height = self
+                        .html_visuals
+                        .get(&row.id)
+                        .map_or(160.0, |frame| frame.read(cx).height());
+                    return div().w_full().h(px(height)).into_any_element();
+                }
                 let reference =
                     zuse_markdown::visualization::from_block(&tree.blocks[*block_ix].block)
                         .unwrap();
@@ -16151,7 +16201,11 @@ impl Render for Transcript {
         let root = root.children(self.render_selection_annotation(cx));
         let root = root.children(self.render_find_bar(cx));
         let root = root.children(self.render_image_menu(cx));
-        let root = root.children(self.mcp_apps.render_full_screen(window, cx));
+        let root = root.children(
+            (!self.embedded_pages_hidden)
+                .then(|| self.mcp_apps.render_full_screen(window, cx))
+                .flatten(),
+        );
         // Full-size viewer for a clicked user-bubble thumbnail
         // (AttachmentPreviewDialog: bare lightbox, click closes).
         if !self.attachment_gallery.is_empty() {
