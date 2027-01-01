@@ -778,6 +778,7 @@ impl super::restore::RestoreProvider for RuntimeProvider {
             workspace_id: plan.workspace_id.clone(),
             source_machine_id: machine.into(),
             config: zeroize::Zeroizing::new(plan.config.to_string()),
+            leave_caches: false,
         };
         super::recovery::RecoveryProvider::capture(self, &target).await
     }

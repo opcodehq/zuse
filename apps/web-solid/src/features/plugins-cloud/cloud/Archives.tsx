@@ -39,6 +39,11 @@ function status(row: Workspace): { label: string; description: string; attention
   return { label: "Archived", description: "Saved history is available.", attention: false };
 }
 
+/** Its computer and backup are gone, so nothing about either is worth saying. */
+function onlyMessages(value: ArchiveStatus) {
+  return !value.phase && !value.errorCode && value.archived && !value.machineRetained && !value.backupVerified;
+}
+
 function recoveryTitle(value: ArchiveStatus) {
   if (value.errorCode) return "Recovery needs attention";
   switch (value.phase) {
@@ -51,6 +56,7 @@ function recoveryTitle(value: ArchiveStatus) {
     case "restoring":
       return "Restoring files";
     default:
+      if (onlyMessages(value)) return "Only the messages are saved";
       return value.backupVerified ? "Backup verified" : "Backup not yet verified";
   }
 }
@@ -174,24 +180,26 @@ function Card(props: { row: Workspace; enabled: boolean; onDelete: () => void })
         {(value) => (
           <div class="pc-recovery">
             <strong data-attention={value().errorCode ? "true" : undefined}>{recoveryTitle(value())}</strong>
-            <span>{value().computeRetired ? "Compute retired" : value().machineRetained ? "Machine retained" : "No retained machine"}</span>
-            <Show when={value().backupVerified && recoveryTitle(value()) !== "Backup verified"}>
-              <span>Backup verified</span>
-            </Show>
-            <Show when={value().phase === "verifying" && value().totalChunks > 0 && value().verifiedChunks <= value().totalChunks}>
-              <span>
-                {value().verifiedChunks} of {value().totalChunks} backup parts verified
-              </span>
-            </Show>
-            <Show when={value().retentionDeadline}>
-              {(deadline) => (
-                <>
-                  <span>Compute retention deadline: {new Date(deadline()).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}</span>
-                  <Show when={!value().computeRetired}>
-                    <span>Retirement waits for a verified backup.</span>
-                  </Show>
-                </>
-              )}
+            <Show when={!onlyMessages(value())}>
+              <span>{value().computeRetired ? "Compute retired" : value().machineRetained ? "Machine retained" : "No retained machine"}</span>
+              <Show when={value().backupVerified && recoveryTitle(value()) !== "Backup verified"}>
+                <span>Backup verified</span>
+              </Show>
+              <Show when={value().phase === "verifying" && value().totalChunks > 0 && value().verifiedChunks <= value().totalChunks}>
+                <span>
+                  {value().verifiedChunks} of {value().totalChunks} backup parts verified
+                </span>
+              </Show>
+              <Show when={value().retentionDeadline}>
+                {(deadline) => (
+                  <>
+                    <span>Compute retention deadline: {new Date(deadline()).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}</span>
+                    <Show when={!value().computeRetired}>
+                      <span>Retirement waits for a verified backup.</span>
+                    </Show>
+                  </>
+                )}
+              </Show>
             </Show>
             <Show when={value().errorCode}>
               <span>Refresh to check this archive again.</span>
