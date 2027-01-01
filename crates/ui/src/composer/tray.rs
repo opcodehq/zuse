@@ -1314,7 +1314,7 @@ impl Composer {
                     theme,
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.send_goal_action("Continue working on the goal.", false, cx);
+                    this.send_beside_draft("Continue working on the goal.".into(), false, cx);
                 }))
                 .into_any_element(),
             );
@@ -1328,7 +1328,7 @@ impl Composer {
                 theme,
             )
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.send_goal_action("Stop and cancel the current /goal.", running, cx);
+                this.send_beside_draft("Stop and cancel the current /goal.".into(), true, cx);
             }))
             .into_any_element(),
         );

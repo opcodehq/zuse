@@ -11571,30 +11571,6 @@ impl Composer {
         self.focus_pending = focus_pending;
     }
 
-    pub(super) fn send_goal_action(&mut self, text: &str, steer: bool, cx: &mut Context<Self>) {
-        let drafted = composer_has_content(
-            self.input.read(cx).text(),
-            self.staged().len() + self.staged_appshots().len(),
-            self.staged_note_count(cx),
-        );
-        if drafted {
-            self.send_prompt(text.to_owned(), cx);
-            return;
-        }
-        self.input
-            .update(cx, |input, cx| input.set_text(text.to_owned(), cx));
-        let focus_pending = self.focus_pending;
-        self.submit_with(
-            if steer {
-                SubmitIntent::Steer
-            } else {
-                SubmitIntent::Enter
-            },
-            cx,
-        );
-        self.focus_pending = focus_pending;
-    }
-
     fn on_submit(&mut self, cx: &mut Context<Self>) {
         self.submit_with(SubmitIntent::Enter, cx);
     }
@@ -11722,6 +11698,17 @@ impl Composer {
     /// behind or into a running turn, like a normal busy send. Returns false
     /// when nothing was sent.
     pub(crate) fn send_reply(&mut self, text: String, cx: &mut Context<Self>) -> bool {
+        self.send_beside_draft(text, self.enter_steers(cx), cx)
+    }
+
+    /// [`Self::send_reply`], choosing whether it joins a running turn or
+    /// waits behind it.
+    pub(super) fn send_beside_draft(
+        &mut self,
+        text: String,
+        steer: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if text.trim().is_empty() {
             return false;
         }
@@ -11730,7 +11717,7 @@ impl Composer {
             return false;
         }
         let queue = self.button_mode(cx) != SendButtonMode::Send;
-        self.send(text, queue, self.enter_steers(cx), true, cx)
+        self.send(text, queue, steer, true, cx)
     }
 
     /// Queue a Run doc command with an optimistic echo — or, with the agent
