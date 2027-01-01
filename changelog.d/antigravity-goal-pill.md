@@ -1,3 +1,3 @@
 ### Fixed
 
-- Antigravity `/goal` chats now show the active goal pill above the composer with live elapsed time, continuation count, and Pause/Resume/End controls (and clear automatically when the goal completes or is cancelled).
+- Antigravity `/goal` chats now show the goal above the message box with its running time and buttons to pause, resume or end it. It goes away when the goal is done or cancelled.

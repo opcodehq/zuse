@@ -8180,7 +8180,6 @@ mod tests {
             status: "active".into(),
             started_at: None,
             time_used_seconds: None,
-            continuations: None,
         };
         for expected in [Some(goal), None] {
             doc.set_thread_goal(expected.as_ref()).unwrap();

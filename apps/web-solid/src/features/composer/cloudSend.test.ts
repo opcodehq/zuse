@@ -51,13 +51,14 @@ test("the queue says what it waits for", () => {
 });
 
 test("a goal shows until it is complete", () => {
-  const active = goalPill({ objective: " Ship ", status: "active", startedAt: 100_000, continuations: 2 });
-  assert.deepEqual(active, { title: "Goal", objective: "Ship", status: "active", startedAt: 100_000, timeUsedSeconds: null, continuations: 2 });
+  const active = goalPill({ objective: " Ship\n`it` ", status: "active", startedAt: 100_000 });
+  assert.deepEqual(active, { objective: "Ship it", status: "active", state: null, tone: "default", startedAt: 100_000, timeUsedSeconds: null });
   assert.equal(goalElapsedSeconds(active!, 225_000), 125);
   const paused = goalPill({ objective: "Ship", status: "paused", startedAt: 100_000, timeUsedSeconds: 90 });
-  assert.equal(paused?.title, "Goal paused");
+  assert.deepEqual([paused?.state, paused?.tone], ["Paused", "default"]);
   assert.equal(goalElapsedSeconds(paused!, 999_000), 90);
-  assert.equal(goalPill({ objective: "Ship", status: "usageLimited" })?.title, "Goal · usage limit");
+  const limited = goalPill({ objective: "Ship", status: "usageLimited" });
+  assert.deepEqual([limited?.state, limited?.tone], ["Usage limit", "warning"]);
   assert.equal(goalPill({ objective: "Ship", status: "complete" }), null);
   assert.equal(goalPill(null), null);
 });

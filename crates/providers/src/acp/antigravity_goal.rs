@@ -2,9 +2,8 @@
 //!
 //! `agy acp` does not emit ACP `session/update` notifications for `/goal` mode.
 //! Instead, Antigravity records `/goal` activation on `USER_INPUT` steps
-//! (`step_type = 14`, slash command scope item `"goal"`), automatic stop-hook
-//! continuations on `SYSTEM_MESSAGE` steps (`step_type = 101`), and terminates
-//! the active goal when a `PLANNER_RESPONSE` step (`step_type = 15`) includes
+//! (`step_type = 14`, slash command scope item `"goal"`) and terminates the
+//! active goal when a `PLANNER_RESPONSE` step (`step_type = 15`) includes
 //! `<!-- GOAL_COMPLETE -->` or `<!-- GOAL_CANCELLED -->` in its response text.
 //!
 //! Reading `<app data>/conversations/<sessionId>.db` read-only with an
@@ -21,7 +20,6 @@ use super::antigravity_outcome::{open_readonly, read_varint};
 /// Antigravity `steps.step_type` enum codes (verified live against `agy 1.6.7`).
 const STEP_TYPE_USER_INPUT: i64 = 14;
 const STEP_TYPE_PLANNER_RESPONSE: i64 = 15;
-const STEP_TYPE_SYSTEM_MESSAGE: i64 = 101;
 
 /// `CortexStepStatus` terminal codes: DONE (3), INVALID (4), CLEARED (5),
 /// CANCELED (6), ERROR (7), INTERRUPTED (12). Active/streaming rows (PENDING=1,
@@ -32,7 +30,6 @@ fn is_settled_step(step_type: i64, status: i64) -> bool {
 
 const GOAL_COMPLETE_MARKER: &str = "<!-- GOAL_COMPLETE -->";
 const GOAL_CANCELLED_MARKER: &str = "<!-- GOAL_CANCELLED -->";
-const STOP_HOOK_CONTINUATION_MARKER: &[u8] = b"Stop hook blocked termination:";
 const RECOVERY_MARKER: &str = "\n\nThe request you were working on:\n\n";
 const HANDOFF_PREFIX: &str =
     "Continue this conversation using the following prior conversation as context.";
@@ -224,16 +221,6 @@ fn sync_db(
                         goal_step_idx = None;
                     }
                 }
-                STEP_TYPE_SYSTEM_MESSAGE if goal.is_some() => {
-                    if payload
-                        .windows(STOP_HOOK_CONTINUATION_MARKER.len())
-                        .any(|w| w == STOP_HOOK_CONTINUATION_MARKER)
-                        && let Some(active) = goal.as_mut()
-                    {
-                        active.continuations =
-                            Some(active.continuations.unwrap_or(0).saturating_add(1));
-                    }
-                }
                 _ => {}
             }
         }
@@ -398,16 +385,10 @@ fn parse_user_input_goal(
     let is_recovery = raw.contains(RECOVERY_MARKER);
     let same_as_prior = prior.is_some_and(|p| p.objective == objective);
     let preserved_prior = is_recovery && same_as_prior;
-    let (started_at, continuations) = if preserved_prior {
-        let prev = prior.expect("guarded by same_as_prior");
-        (
-            prev.started_at
-                .or_else(|| parse_step_created_at_ms(step_payload)),
-            prev.continuations,
-        )
-    } else {
-        (parse_step_created_at_ms(step_payload), None)
-    };
+    let started_at = prior
+        .filter(|_| preserved_prior)
+        .and_then(|prev| prev.started_at)
+        .or_else(|| parse_step_created_at_ms(step_payload));
 
     Some((
         ThreadGoal {
@@ -415,7 +396,6 @@ fn parse_user_input_goal(
             status: "active".into(),
             started_at,
             time_used_seconds: None,
-            continuations,
         },
         preserved_prior,
     ))
@@ -645,7 +625,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tracks_goal_start_timing_continuations_pause_completion_and_resume() {
+    async fn tracks_goal_start_timing_pause_completion_and_resume() {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("sess.db");
         let mut tracker = AntigravityGoalTracker::new(db.clone(), false);
@@ -691,31 +671,11 @@ mod tests {
                     status: "active".into(),
                     started_at: Some(1_700_000_123_000),
                     time_used_seconds: None,
-                    continuations: None,
                 }),
             })
         );
         // Unchanged poll emits nothing.
         assert_eq!(tracker.sync().await, None);
-
-        // A stop-hook continuation increments `continuations`.
-        conn.execute(
-            "INSERT INTO steps (idx, step_type, status, step_payload) VALUES (2, 101, 3, ?1)",
-            [b"Stop hook blocked termination: keep working".as_slice()],
-        )
-        .unwrap();
-        assert_eq!(
-            tracker.sync().await,
-            Some(AgentEvent::ThreadGoal {
-                goal: Some(ThreadGoal {
-                    objective: "get me co primes for 2310".into(),
-                    status: "active".into(),
-                    started_at: Some(1_700_000_123_000),
-                    time_used_seconds: None,
-                    continuations: Some(1),
-                }),
-            })
-        );
 
         // Pausing flips status to "paused" and freezes elapsed seconds.
         let paused = tracker.mark_paused();
@@ -724,7 +684,6 @@ mod tests {
                 assert_eq!(g.status, "paused");
                 assert_eq!(g.started_at, Some(1_700_000_123_000));
                 assert!(g.time_used_seconds.is_some());
-                assert_eq!(g.continuations, Some(1));
             }
             other => panic!("expected paused goal event, got {other:?}"),
         }
@@ -738,7 +697,6 @@ mod tests {
                     status: "active".into(),
                     started_at: Some(1_700_000_123_000),
                     time_used_seconds: None,
-                    continuations: Some(1),
                 }),
             })
         );
@@ -792,7 +750,6 @@ mod tests {
                     status: "active".into(),
                     started_at: Some(1_700_001_000_000),
                     time_used_seconds: None,
-                    continuations: None,
                 }),
             })
         );
@@ -823,7 +780,6 @@ mod tests {
                     status: "active".into(),
                     started_at: Some(1_700_001_000_000),
                     time_used_seconds: None,
-                    continuations: None,
                 }),
             })
         );
@@ -862,7 +818,6 @@ mod tests {
             status: "active".into(),
             started_at: None,
             time_used_seconds: None,
-            continuations: None,
         };
         assert_eq!(
             extract_goal_objective("/goal", "", "", Some(&prior)),

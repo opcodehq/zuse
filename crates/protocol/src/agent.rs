@@ -1319,9 +1319,6 @@ pub struct ThreadGoal {
     /// Cumulative active time reported by the provider in seconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub time_used_seconds: Option<u64>,
-    /// Number of automatic continuations (e.g. Antigravity stop hook).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub continuations: Option<u32>,
 }
 
 /// The normalized streaming event every harness emits.

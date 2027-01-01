@@ -177,12 +177,9 @@ function GoalRow() {
   const offline = () => !openCloud && state.connection.kind !== "connected";
   const meta = () => {
     const item = goal();
-    if (!item) return null;
-    const parts: string[] = [];
+    if (!item) return "";
     const secs = goalElapsedSeconds(item, nowMs());
-    if (secs !== null) parts.push(formatElapsed(secs));
-    if (item.continuations) parts.push(`#${item.continuations}`);
-    return parts.length ? parts.join(" · ") : null;
+    return [item.state, secs === null ? null : formatElapsed(secs)].filter(Boolean).join(" · ");
   };
   const sendControl = async (text: string, steer: boolean) => {
     const chatId = view.selectedChatId;
@@ -200,48 +197,43 @@ function GoalRow() {
   return (
     <Show when={goal()}>
       {item => (
-        <TrayPill
-          icon="flag"
-          tone={item().status === "active" ? "default" : "warning"}
-          title={item().title}
-          subtitle={item().objective}
-          details={item().objective}
-        >
-          <Show when={meta()}>
-            {text => <span class="cmp-goal-meta" title={item().continuations ? `Continuation #${item().continuations}` : "Elapsed goal time"}>{text()}</span>}
-          </Show>
-          <Show
-            when={running() && item().status === "active"}
-            fallback={
-              <Show when={!running()}>
-                <button
-                  type="button"
-                  class="cmp-text-action"
-                  disabled={busy() || offline()}
-                  onClick={() => void sendControl("Continue working on the goal.", false)}
-                >
-                  Resume
-                </button>
-              </Show>
-            }
-          >
-            <button
-              type="button"
-              class="cmp-text-action"
-              disabled={interrupting() || offline()}
-              onClick={() => void interrupt(view.selectedChatId)}
-            >
-              Pause
-            </button>
-          </Show>
+        <TrayPill icon="flag" tone={item().tone} title="Goal" subtitle={item().objective} oneLine>
+          <Show when={meta()}>{text => <span class="cmp-pill-meta">{text()}</span>}</Show>
+          <Switch>
+            <Match when={running() && item().status === "active"}>
+              <button
+                type="button"
+                class="cmp-icon-action"
+                aria-label="Pause goal"
+                title="Pause goal"
+                disabled={interrupting() || offline()}
+                onClick={() => void interrupt(view.selectedChatId)}
+              >
+                <Icon name="pause" size={14} />
+              </button>
+            </Match>
+            <Match when={!running()}>
+              <button
+                type="button"
+                class="cmp-icon-action"
+                aria-label="Resume goal"
+                title="Resume goal"
+                disabled={busy() || offline()}
+                onClick={() => void sendControl("Continue working on the goal.", false)}
+              >
+                <Icon name="action-play" size={14} />
+              </button>
+            </Match>
+          </Switch>
           <button
             type="button"
-            class="cmp-text-action cmp-text-action-muted"
+            class="cmp-icon-action"
+            aria-label="End goal"
+            title="End goal"
             disabled={busy() || offline()}
-            title="Ask the agent to end this goal"
             onClick={() => void sendControl("Stop and cancel the current /goal.", running())}
           >
-            End
+            <Icon name="close" size={14} />
           </button>
         </TrayPill>
       )}

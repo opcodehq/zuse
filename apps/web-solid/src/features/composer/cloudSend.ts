@@ -61,38 +61,39 @@ export const queueHeader = (queue: { degraded: boolean; paused: boolean; error: 
   queue.degraded ? "Waiting for connection" : queue.paused ? "Queue paused" : queueHoldMessage(queue.error) ?? "Queued";
 
 export interface GoalPillView {
-  title: string;
   objective: string;
   status: string;
+  /** Why the goal is not moving, when it isn't. */
+  state: string | null;
+  tone: "default" | "warning";
   startedAt: number | null;
   timeUsedSeconds: number | null;
-  continuations: number | null;
 }
+
+const GOAL_STATES: Record<string, string> = {
+  paused: "Paused",
+  blocked: "Blocked",
+  usageLimited: "Usage limit",
+  budgetLimited: "Budget limit",
+};
 
 /** A goal the agent keeps working on (crates/ui/src/composer/tray.rs goal_pill). */
 export function goalPill(goal: unknown): GoalPillView | null {
-  const { objective, status, startedAt, timeUsedSeconds, continuations } = (goal ?? {}) as {
-    objective?: unknown;
-    status?: unknown;
-    startedAt?: unknown;
-    timeUsedSeconds?: unknown;
-    continuations?: unknown;
-  };
-  if (typeof objective !== "string" || !objective.trim() || status === "complete") return null;
-  const normalizedStatus = typeof status === "string" && status.trim() ? status : "active";
-  const titles: Record<string, string> = {
-    paused: "Goal paused",
-    blocked: "Goal blocked",
-    usageLimited: "Goal · usage limit",
-    budgetLimited: "Goal · budget limit",
-  };
+  const { objective, status, startedAt, timeUsedSeconds } = (goal ?? {}) as Record<string, unknown>;
+  // The row is one line of plain text, so code ticks and line breaks go.
+  const line = typeof objective === "string" ? objective.replaceAll("`", "").replace(/\s+/g, " ").trim() : "";
+  if (!line || status === "complete") return null;
+  const current = typeof status === "string" && status.trim() ? status : "active";
+  const state = GOAL_STATES[current] ?? null;
+  const number = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : null);
   return {
-    title: titles[normalizedStatus] || "Goal",
-    objective: objective.trim(),
-    status: normalizedStatus,
-    startedAt: typeof startedAt === "number" && Number.isFinite(startedAt) ? startedAt : null,
-    timeUsedSeconds: typeof timeUsedSeconds === "number" && Number.isFinite(timeUsedSeconds) ? timeUsedSeconds : null,
-    continuations: typeof continuations === "number" && Number.isFinite(continuations) && continuations > 0 ? continuations : null,
+    objective: line,
+    status: current,
+    state,
+    // Pausing is the person's own choice, not a problem to flag.
+    tone: state && current !== "paused" ? "warning" : "default",
+    startedAt: number(startedAt),
+    timeUsedSeconds: number(timeUsedSeconds),
   };
 }
 

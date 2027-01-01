@@ -569,6 +569,9 @@ def _():
 @icon('action-play')
 def _(): return poly([(7, 4.5), (19.5, 12), (7, 19.5)], 2.0)
 
+@icon('pause')
+def _(): return U(rr(6, 5, 4, 14, 1.4), rr(14, 5, 4, 14, 1.4))
+
 @icon('stop')
 def _(): return rr(5.5, 5.5, 13, 13, 3.2)
 

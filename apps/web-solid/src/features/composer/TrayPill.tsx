@@ -12,6 +12,8 @@ export function TrayPill(props: {
   title: string;
   subtitle?: string;
   details?: string;
+  /** Keep to one line; clicking it shows the whole subtitle in place. */
+  oneLine?: boolean;
   role?: "status" | "alert";
   children?: JSX.Element;
 }) {
@@ -24,9 +26,9 @@ export function TrayPill(props: {
   );
   return (
     <div role={props.role ?? "status"}>
-      <div class="cmp-pill" data-tone={props.tone ?? "default"}>
+      <div class="cmp-pill" data-tone={props.tone ?? "default"} data-line={props.oneLine ? (expanded() ? "open" : "closed") : undefined}>
         <Show
-          when={props.details}
+          when={props.details || props.oneLine}
           fallback={
             <span class="cmp-pill-body">
               {icon()}

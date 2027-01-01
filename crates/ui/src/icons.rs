@@ -205,6 +205,7 @@ icon_assets![
     (CHECK, "check"),
     (COPY, "copy"),
     (ACTION_PLAY, "action-play"),
+    (PAUSE, "pause"),
     (ACTION_TEST, "action-test"),
     (ACTION_LINT, "action-lint"),
     (ACTION_CONFIGURE, "action-configure"),
