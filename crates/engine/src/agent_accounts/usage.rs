@@ -378,31 +378,46 @@ pub(super) fn grok_usage_snapshot(body: &serde_json::Value) -> Option<UsageSnaps
         Some(v) => Some(json_f64(v)?),
         None => None,
     };
-    let has_credit_period = period.is_some_and(|p| !p.is_empty())
+    let period_label = match period.and_then(|p| p.get("type")).and_then(|v| v.as_str()) {
+        Some("USAGE_PERIOD_TYPE_DAILY" | "DAILY") => Some("Day"),
+        Some("USAGE_PERIOD_TYPE_WEEKLY" | "WEEKLY") => Some("Week"),
+        Some("USAGE_PERIOD_TYPE_MONTHLY" | "MONTHLY") => Some("Month"),
+        _ => None,
+    };
+    let has_valid_period = period.is_some_and(|p| {
+        let valid_type = p
+            .get("type")
+            .filter(|v| !v.is_null())
+            .is_none_or(|v| v.is_string());
+        let valid_bounds = period_label.is_some()
+            || parse_when(p.get("start")).is_some()
+            || parse_when(p.get("end")).is_some();
+        valid_type && valid_bounds
+    });
+    let has_credit_period = has_valid_period
         || (config.get("isUnifiedBillingUser").and_then(|v| v.as_bool()) == Some(true)
             && resets_at.is_some());
     let (label, used_fraction) = if let Some(used_percent) = match product_percent {
         Some(percent) => Some(percent?),
         None => credit_percent.or_else(|| has_credit_period.then_some(0.0)),
     } {
-        let label = match period.and_then(|p| p.get("type")).and_then(|v| v.as_str()) {
-            Some("USAGE_PERIOD_TYPE_DAILY" | "DAILY") => "Day",
-            Some("USAGE_PERIOD_TYPE_WEEKLY" | "WEEKLY") => "Week",
-            Some("USAGE_PERIOD_TYPE_MONTHLY" | "MONTHLY") => "Month",
-            _ => "Period",
-        };
-        (label, (used_percent / 100.0).clamp(0.0, 1.0) as f32)
+        (
+            period_label.unwrap_or("Period"),
+            (used_percent / 100.0).clamp(0.0, 1.0) as f32,
+        )
     } else if let Some(limit) = config
         .get("monthlyLimit")
         .and_then(|m| m.get("val"))
         .and_then(json_f64)
         && limit > 0.0
     {
-        let used = config
-            .get("used")
-            .and_then(|u| u.get("val"))
-            .and_then(json_f64)
-            .unwrap_or(0.0);
+        let used = match config.get("used").filter(|v| !v.is_null()) {
+            None => 0.0,
+            Some(used) => match used.as_object()?.get("val").filter(|v| !v.is_null()) {
+                None => 0.0,
+                Some(v) => json_f64(v)?,
+            },
+        };
         ("Month", (used / limit).clamp(0.0, 1.0) as f32)
     } else {
         return None;

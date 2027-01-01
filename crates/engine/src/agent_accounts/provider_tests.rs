@@ -359,11 +359,26 @@ async fn grok_usage_treats_omitted_proto3_zero_percent_as_zero_and_rejects_empty
     assert_eq!(snap.windows[0].label, "Month");
     assert!((snap.windows[0].used_fraction - 0.25).abs() < 1e-6);
 
+    let dollar_limit_omitted_used = serde_json::json!({
+        "config": {
+            "monthlyLimit": { "val": 10000 },
+            "billingPeriodEnd": "2027-02-01T00:00:00Z"
+        }
+    });
+    let snap = usage::grok_usage_snapshot(&dollar_limit_omitted_used)
+        .expect("monthlyLimit with omitted used");
+    assert_eq!(snap.windows[0].label, "Month");
+    assert_eq!(snap.windows[0].used_fraction, 0.0);
+
     for bad in [
         serde_json::json!({}),
         serde_json::json!({ "config": {} }),
         serde_json::json!({ "config": { "currentPeriod": {} } }),
+        serde_json::json!({ "config": { "currentPeriod": { "type": false } } }),
+        serde_json::json!({ "config": { "currentPeriod": { "type": "UNKNOWN" } } }),
         serde_json::json!({ "config": { "monthlyLimit": { "val": 0 }, "used": { "val": 0 } } }),
+        serde_json::json!({ "config": { "monthlyLimit": { "val": 10000 }, "used": { "val": "bad" } } }),
+        serde_json::json!({ "config": { "monthlyLimit": { "val": 10000 }, "used": "bad" } }),
         serde_json::json!({ "config": { "creditUsagePercent": "bad", "currentPeriod": { "type": "USAGE_PERIOD_TYPE_WEEKLY" } } }),
     ] {
         assert!(
