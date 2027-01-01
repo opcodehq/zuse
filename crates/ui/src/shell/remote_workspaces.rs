@@ -1016,48 +1016,22 @@ impl Shell {
                     .into_any_element(),
             );
         }
-        let rail = self.rail_enabled();
-        let header = (!rail).then(|| self.render_computer_sidebar_header(theme, cx));
-        let status = rail
-            .then(|| self.render_cloud_sidebar_status(theme, cx))
-            .flatten();
-        let interns = (!rail).then(|| self.render_computer_interns(theme, cx));
-        let footer = (!rail).then(|| {
-            div()
-                .px(px(8.))
-                .min_h(px(36.))
-                .flex_none()
-                .flex()
-                .items_center()
-                .child(self.render_sidebar_footer_row(theme, cx))
-        });
-        div()
-            .w(px((self.sidebar_content_width(cx)
-                - self.workspace_gutter())
-            .max(0.)))
-            .h_full()
-            .flex()
-            .flex_col()
-            .children(header)
-            .children(status)
-            .child(
-                div()
-                    .id("multi-computer-sidebar-list")
-                    .debug_selector(|| "multi-computer-sidebar-list".into())
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.sidebar_scroll)
-                    .px(px(Theme::SPACE_SM))
-                    .children(interns)
-                    .child(self.render_sidebar_list_heading(theme, cx))
-                    .children(elements)
-                    // The source slot stays in its project; paint the carried
-                    // row once above the list, including its return animation.
-                    .children(moving_rows),
-            )
-            .children(footer)
-            .into_any_element()
+        let interns = (!self.rail_enabled()).then(|| self.render_computer_interns(theme, cx));
+        let list = div()
+            .id("multi-computer-sidebar-list")
+            .debug_selector(|| "multi-computer-sidebar-list".into())
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.sidebar_scroll)
+            .px(px(Theme::SPACE_SM))
+            .children(interns)
+            .child(self.render_sidebar_list_heading(theme, cx))
+            .children(elements)
+            // The source slot stays in its project; paint the carried
+            // row once above the list, including its return animation.
+            .children(moving_rows);
+        self.render_sidebar_column(list.into_any_element(), theme, cx)
     }
 
     pub(super) fn sidebar_owns_device(&self, state: &AppState, device: &str) -> bool {
@@ -1512,21 +1486,7 @@ impl Shell {
         } else {
             self.render_computer_groups(theme, cx)
         };
-        let rail = self.rail_enabled();
-        let header = (!rail).then(|| self.render_computer_sidebar_header(theme, cx));
-        let status = rail
-            .then(|| self.render_cloud_sidebar_status(theme, cx))
-            .flatten();
-        let interns = (!rail).then(|| self.render_computer_interns(theme, cx));
-        let footer = (!rail).then(|| {
-            div()
-                .px(px(8.))
-                .min_h(px(36.))
-                .flex_none()
-                .flex()
-                .items_center()
-                .child(self.render_sidebar_footer_row(theme, cx))
-        });
+        let interns = (!self.rail_enabled()).then(|| self.render_computer_interns(theme, cx));
         let list = div()
             .id("multi-computer-sidebar-list")
             .debug_selector(|| "multi-computer-sidebar-list".into())
@@ -1538,21 +1498,9 @@ impl Shell {
             .children(interns)
             .child(self.render_sidebar_list_heading(theme, cx))
             .children(groups);
-        div()
-            .w(px((self.sidebar_content_width(cx)
-                - self.workspace_gutter())
-            .max(0.)))
-            .h_full()
-            .flex()
-            .flex_col()
-            .children(header)
-            .children(status)
-            .child(
-                crate::edge_fade::edge_faded(SIDEBAR_GLASS_FADE_BAND, true, true, list)
-                    .fade_overflow_y(&self.sidebar_scroll),
-            )
-            .children(footer)
-            .into_any_element()
+        let body = crate::edge_fade::edge_faded(SIDEBAR_GLASS_FADE_BAND, true, true, list)
+            .fade_overflow_y(&self.sidebar_scroll);
+        self.render_sidebar_column(body.into_any_element(), theme, cx)
     }
 
     /// One group per computer, each under its heading.
