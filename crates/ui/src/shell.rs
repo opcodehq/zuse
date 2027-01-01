@@ -144,6 +144,7 @@ mod slack_link;
 pub(crate) mod spaces;
 mod submenu;
 mod summary_pull_request;
+mod takeover;
 mod thread_groups;
 mod thread_search;
 mod usage_dashboard;
@@ -5060,10 +5061,11 @@ impl ChatSurface {
     }
 
     /// Release image previews of the right pane's surfaces. The file tab on
-    /// screen in the main area keeps its own.
+    /// screen in the main area keeps its own while the chat route is visible.
     fn suspend_file_images(&mut self, cx: &mut Context<Self>) {
-        let on_screen = self
-            .active_main_file(cx)
+        let on_screen = matches!(self.chrome.route, Route::Chat)
+            .then(|| self.active_main_file(cx))
+            .flatten()
             .and_then(|id| self.chat.file_surfaces.get(&id))
             .map(|file| file.entity_id());
         for files in self
@@ -5079,10 +5081,11 @@ impl ChatSurface {
     }
 
     /// Release image previews once the surface host stops painting: after
-    /// its close mask lands, while the window fit hides it, or off the chat
-    /// route. Once per hide, so a quick reversal never unloads the frame.
-    fn suspend_hidden_right_images(&mut self, cx: &mut Context<Self>) {
-        let painting = matches!(self.chrome.route, Route::Chat)
+    /// its close mask lands, while the window fit hides it, off the chat
+    /// route, or while a full-pane stage covers it. Once per hide, so a quick
+    /// reversal never unloads the frame.
+    fn suspend_hidden_right_images(&mut self, visible: bool, cx: &mut Context<Self>) {
+        let painting = visible
             && ((self.horizontal_fit().right
                 && (self.right_pane_open(cx) || self.tween_active(self.chat.right_tween)))
                 || self.fit_exit_width(1).is_some());
@@ -5091,6 +5094,14 @@ impl ChatSurface {
         } else if !self.chat.right_images_suspended {
             self.suspend_file_images(cx);
             self.chat.right_images_suspended = true;
+        }
+        if !visible
+            && let Some(file) = self
+                .active_main_file(cx)
+                .and_then(|id| self.chat.file_surfaces.get(&id))
+                .cloned()
+        {
+            file.update(cx, |file, cx| file.suspend_images(cx));
         }
     }
 }
@@ -17249,104 +17260,6 @@ fn pane_resize_handle<T: 'static>(
         })
 }
 
-impl Shell {
-    /// The whole window while the bedtime lock is on: only the lock screen and
-    /// the window's own caption controls. Nothing of the app is rendered, so
-    /// none of its controls or shortcut handlers can be reached.
-    fn render_bedtime_lock(
-        &mut self,
-        locked: crate::bedtime::Locked,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let lock = match &self.bedtime_lock {
-            Some(lock) => lock.clone(),
-            None => {
-                let lock = cx.new(|cx| crate::bedtime::lock_screen::LockScreen::new(locked, cx));
-                cx.subscribe(
-                    &lock,
-                    |_: &mut Shell, _, event: &crate::bedtime::lock_screen::LockScreenEvent, cx| {
-                        match event {
-                            crate::bedtime::lock_screen::LockScreenEvent::ExitPreview => {
-                                crate::bedtime::set_preview(false, cx)
-                            }
-                        }
-                    },
-                )
-                .detach();
-                self.bedtime_lock = Some(lock.clone());
-                lock
-            }
-        };
-        let working = {
-            let state = self.state.read(cx);
-            let now = Utc::now();
-            state
-                .chats
-                .iter()
-                .filter(|chat| {
-                    !chat.archived && state.indicator_for(&chat.id, now) == Indicator::Working
-                })
-                .count()
-        };
-        lock.update(cx, |lock, cx| lock.set_locked(locked, working, window, cx));
-        self.render_time = None;
-        self.render_takeover("bedtime-root", gpui::rgb(0x050505).into(), lock, window, cx)
-    }
-
-    /// A window that shows only `content`, with its own frame and caption
-    /// controls, in place of the app.
-    fn render_takeover(
-        &mut self,
-        id: &'static str,
-        ground: gpui::Hsla,
-        content: impl IntoElement,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let font = Theme::of(cx).font_sans.clone();
-        let root = div()
-            .id(id)
-            .relative()
-            .size_full()
-            .bg(ground)
-            .font(gpui::Font {
-                family: font,
-                fallbacks: Some(zuse_viewport::language_fonts::fallbacks(
-                    crate::localization::localizer(cx).locale(),
-                )),
-                ..Default::default()
-            })
-            .text_size(crate::typography::text_base())
-            .when(Self::linux_window_floating(window), |el| {
-                el.rounded(px(LINUX_WINDOW_CORNER_RADIUS)).overflow_hidden()
-            })
-            .child(content);
-        let root = if cfg!(target_os = "macos") {
-            root
-        } else {
-            root.child(
-                self.titlebar_drag_region(
-                    "takeover-titlebar-drag",
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .right_0()
-                        .h(px(Theme::TITLEBAR_HEIGHT)),
-                    cx,
-                ),
-            )
-        };
-        root.children(crate::toast::render_toaster(window, cx))
-            .children(self.sensitive_text_indicator(cx))
-            .children(self.render_windows_caption_controls(Theme::of(cx), window))
-            .children(self.render_linux_caption_controls(Theme::of(cx), window, cx))
-            .children(Self::render_linux_resize_borders(window))
-            .into_any_element()
-    }
-}
-
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_workspace_identity(window, cx);
@@ -17383,8 +17296,28 @@ impl Render for Shell {
         // Every repaint (state frame, input, or the clock firing) reschedules
         // the next clock-driven one; the sidebar and transcript follow this
         // view's notifications.
+        let now = Utc::now();
+        let wake = shell_clock_wake(self.state.read(cx), now);
+        // Bedtime starts and ends exactly on time, not at the next repaint.
+        let wake = crate::bedtime::next_change(cx).map_or(wake, |change| wake.min(change));
+        self.clock
+            .arm(wake, now, |shell: &mut Shell| &mut shell.clock, cx);
+        if let Some(message) = crate::bedtime::take_heads_up(cx) {
+            crate::toast::info(cx, message);
+        }
+        if let Some(locked) = crate::bedtime::locked(cx) {
+            self.suspend_surfaces_for_takeover(cx);
+            return self.render_bedtime_lock(locked, window, cx);
+        }
+        self.bedtime_lock = None;
+        if let Some(wrapped) = self.wrapped.clone() {
+            self.suspend_surfaces_for_takeover(cx);
+            return self.render_wrapped(wrapped, window, cx);
+        }
+        let voice_stage_covering =
+            self.voice.read(cx).stage_open || self.voice_stage_reveal(cx) > 0.001;
         let on_chat = matches!(self.route, Route::Chat);
-        let simulator_active = on_chat && self.right_pane_shown(cx);
+        let simulator_active = on_chat && !voice_stage_covering && self.right_pane_shown(cx);
         let selected = self.resolved_right_active(cx);
         for (id, pane) in self.chat(cx).simulators.clone() {
             pane.update(cx, |pane, cx| {
@@ -17444,22 +17377,6 @@ impl Render for Shell {
             tab.page.update(cx, |page, cx| {
                 page.set_active(pr_visible && active_pr == Some(index), cx)
             });
-        }
-        let now = Utc::now();
-        let wake = shell_clock_wake(self.state.read(cx), now);
-        // Bedtime starts and ends exactly on time, not at the next repaint.
-        let wake = crate::bedtime::next_change(cx).map_or(wake, |change| wake.min(change));
-        self.clock
-            .arm(wake, now, |shell: &mut Shell| &mut shell.clock, cx);
-        if let Some(message) = crate::bedtime::take_heads_up(cx) {
-            crate::toast::info(cx, message);
-        }
-        if let Some(locked) = crate::bedtime::locked(cx) {
-            return self.render_bedtime_lock(locked, window, cx);
-        }
-        self.bedtime_lock = None;
-        if let Some(wrapped) = self.wrapped.clone() {
-            return self.render_wrapped(wrapped, window, cx);
         }
         let active_files_key = self.panel_key(cx);
         let explorers = self
@@ -17653,10 +17570,14 @@ impl Render for Shell {
         self.motion_active.set(false);
         self.track_sidebar_fit(cx);
         self.with_chat(cx, |chat, cx| chat.track_horizontal_fit(cx));
-        self.suspend_hidden_right_images(cx);
+        let voice_stage_covering =
+            self.voice.read(cx).stage_open || self.voice_stage_reveal(cx) > 0.001;
+        let on_chat = matches!(gate, GatePhase::Ready) && matches!(self.route, Route::Chat);
+        let chat_visible = on_chat && !voice_stage_covering;
+        self.sync_file_web_visibility(!chat_visible, cx);
+        self.suspend_hidden_right_images(on_chat, cx);
         // After the fit tracking, which starts a fit exit this frame.
-        let browser_active = matches!(gate, GatePhase::Ready)
-            && matches!(self.route, Route::Chat)
+        let browser_active = chat_visible
             // A pane the fit evicts keeps painting while it slides out.
             && (self.horizontal_fit(cx).right
                 || self.chat_surface.read(cx).fit_exit_width(1).is_some())
@@ -17664,15 +17585,20 @@ impl Render for Shell {
         // Native clipping follows the animated GPUI mask. Drags only transfer
         // pointer ownership; the browser continues rendering and reflowing.
         let browser_dragging = cx.has_active_drag();
-        if !matches!(gate, GatePhase::Ready)
-            || !matches!(self.route, Route::Chat)
-            || self.chat(cx).front.cloud().is_some()
-        {
-            self.chat(cx)
-                .transcript()
-                .clone()
-                .update(cx, |transcript, _| transcript.release_embedded_pages());
+        if !on_chat {
+            self.release_chat_embedded_pages(cx);
+        } else if voice_stage_covering {
+            self.set_chat_embedded_pages_hidden(true, cx);
+        } else {
+            self.set_chat_embedded_pages_hidden(false, cx);
+            if self.chat(cx).front.cloud().is_some() {
+                self.chat(cx)
+                    .transcript()
+                    .clone()
+                    .update(cx, |transcript, cx| transcript.release_embedded_pages(cx));
+            }
         }
+        self.sync_archive_embedded_pages(&gate, voice_stage_covering, cx);
         #[cfg(target_os = "macos")]
         let browser_resize_inset = if self.right_pane_open(cx)
             && !self.chat(cx).right_pane_expanded
@@ -18812,8 +18738,8 @@ impl Shell {
         self.with_chat(cx, |chat, cx| chat.suspend_file_images(cx))
     }
 
-    pub(super) fn suspend_hidden_right_images(&mut self, cx: &mut Context<Self>) {
-        self.with_chat(cx, |chat, cx| chat.suspend_hidden_right_images(cx))
+    pub(super) fn suspend_hidden_right_images(&mut self, visible: bool, cx: &mut Context<Self>) {
+        self.with_chat(cx, |chat, cx| chat.suspend_hidden_right_images(visible, cx))
     }
 
     pub(super) fn sync_browser_profile(&mut self, cx: &mut Context<Self>) {

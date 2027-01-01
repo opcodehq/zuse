@@ -450,6 +450,11 @@ impl BrowserSurface {
         cx.notify();
     }
 
+    #[cfg(test)]
+    pub(crate) fn presentation(&self) -> Presentation {
+        self.presentation
+    }
+
     /// What the native page shows: the markup editor hides it while open.
     fn shown(&self) -> Presentation {
         if self.markup.is_some() {
