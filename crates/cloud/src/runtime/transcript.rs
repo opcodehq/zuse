@@ -78,12 +78,14 @@ impl RuntimeControl {
             put_projection(objects.as_ref(), &key, upload.ciphertext.as_bytes()).await?;
             None
         };
-        let applied = if page {
-            true
+        // `Some` once this copy is the saved one, naming the copy it replaced.
+        let replaced: Option<Option<String>> = if page {
+            None
         } else {
-            sqlx::query("INSERT INTO api_cloud_transcript_checkpoints (workspace_id,session_id,runtime_generation,stream_epoch,stream_version,object_key,ciphertext_sha256,ciphertext_bytes,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT (workspace_id,session_id) DO UPDATE SET runtime_generation=EXCLUDED.runtime_generation,stream_epoch=EXCLUDED.stream_epoch,stream_version=EXCLUDED.stream_version,object_key=EXCLUDED.object_key,ciphertext_sha256=EXCLUDED.ciphertext_sha256,ciphertext_bytes=EXCLUDED.ciphertext_bytes,created_at=EXCLUDED.created_at WHERE (EXCLUDED.runtime_generation>api_cloud_transcript_checkpoints.runtime_generation AND EXCLUDED.stream_version>=api_cloud_transcript_checkpoints.stream_version) OR (EXCLUDED.runtime_generation=api_cloud_transcript_checkpoints.runtime_generation AND EXCLUDED.stream_epoch=api_cloud_transcript_checkpoints.stream_epoch AND EXCLUDED.stream_version>api_cloud_transcript_checkpoints.stream_version)")
-                .bind(id).bind(&upload.session_id).bind(generation).bind(&upload.cursor.epoch).bind(upload.cursor.version).bind(&key).bind(&upload.ciphertext_sha256).bind(upload.ciphertext.len() as i64).bind(now).execute(&mut *tx).await?.rows_affected()==1
+            sqlx::query_scalar("WITH prior AS MATERIALIZED (SELECT object_key FROM api_cloud_transcript_checkpoints WHERE workspace_id=$1 AND session_id=$2) INSERT INTO api_cloud_transcript_checkpoints (workspace_id,session_id,runtime_generation,stream_epoch,stream_version,object_key,ciphertext_sha256,ciphertext_bytes,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT (workspace_id,session_id) DO UPDATE SET runtime_generation=EXCLUDED.runtime_generation,stream_epoch=EXCLUDED.stream_epoch,stream_version=EXCLUDED.stream_version,object_key=EXCLUDED.object_key,ciphertext_sha256=EXCLUDED.ciphertext_sha256,ciphertext_bytes=EXCLUDED.ciphertext_bytes,created_at=EXCLUDED.created_at WHERE (EXCLUDED.runtime_generation>api_cloud_transcript_checkpoints.runtime_generation AND EXCLUDED.stream_version>=api_cloud_transcript_checkpoints.stream_version) OR (EXCLUDED.runtime_generation=api_cloud_transcript_checkpoints.runtime_generation AND EXCLUDED.stream_epoch=api_cloud_transcript_checkpoints.stream_epoch AND EXCLUDED.stream_version>api_cloud_transcript_checkpoints.stream_version) RETURNING (SELECT object_key FROM prior)")
+                .bind(id).bind(&upload.session_id).bind(generation).bind(&upload.cursor.epoch).bind(upload.cursor.version).bind(&key).bind(&upload.ciphertext_sha256).bind(upload.ciphertext.len() as i64).bind(now).fetch_optional(&mut *tx).await?
         };
+        let applied = page || replaced.is_some();
         if native && !page && !applied {
             let matches:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM api_cloud_transcript_checkpoints WHERE workspace_id=$1 AND session_id=$2 AND runtime_generation=$3 AND stream_epoch=$4 AND stream_version=$5 AND object_key=$6 AND ciphertext_sha256=$7)")
                 .bind(id).bind(&upload.session_id).bind(generation).bind(&upload.cursor.epoch).bind(upload.cursor.version).bind(&key).bind(&upload.ciphertext_sha256).fetch_one(&mut *tx).await?;
@@ -112,9 +114,34 @@ impl RuntimeControl {
         if page {
             return Ok(json!({"applied":true}));
         }
+        if let Some(old) = replaced.flatten().filter(|old| *old != key) {
+            // Off the request: the computer waits for its answer.
+            tokio::spawn(forget_copy(objects.clone(), old));
+        }
         Ok(
             json!({"applied":applied,"cursor":upload.cursor,"archiveRequested":row["desired_state"]=="archived","preservedPrefixCount":preserved}),
         )
+    }
+}
+
+/// Time for someone who began opening a copy to finish: a page of a deleted
+/// copy can't be had again under its cursor.
+const OPENING: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Delete a transcript copy a newer one replaced, with its pages. Only the
+/// saved cursor's copy can be opened, and every save writes a new one, so
+/// keeping them stored a chat thousands of times over. A copy this misses (a
+/// restart, a failed delete) is deleted with its chat.
+async fn forget_copy(objects: Arc<dyn crate::objects::Objects>, key: String) {
+    tokio::time::sleep(OPENING).await;
+    let forgotten = async {
+        if let Some(copy) = key.strip_suffix(".json") {
+            while !objects.purge_prefix(&format!("{copy}/")).await? {}
+        }
+        objects.delete_object(&key).await
+    };
+    if let Err(error) = forgotten.await {
+        tracing::warn!(code = error.code, "Replaced transcript copy not deleted");
     }
 }
 

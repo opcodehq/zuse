@@ -111,6 +111,14 @@ pub fn matches(row: &Workspace, query: &str) -> bool {
             .to_lowercase()
             .contains(&query))
 }
+/// Its computer and backup are gone, so nothing about either is worth saying.
+fn only_messages(status: &CloudArchiveStatus) -> bool {
+    status.phase.is_none()
+        && status.error_code.is_none()
+        && status.archived
+        && !status.machine_retained
+        && !status.backup_verified
+}
 fn recovery_title(status: &CloudArchiveStatus) -> &'static str {
     if status.error_code.is_some() {
         return "Recovery needs attention";
@@ -121,6 +129,7 @@ fn recovery_title(status: &CloudArchiveStatus) -> &'static str {
         Some(ArchivePhase::Retiring) => "Retiring compute",
         Some(ArchivePhase::Restoring) => "Restoring files",
         _ if status.backup_verified => "Backup verified",
+        _ if only_messages(status) => "Only the messages are saved",
         _ => "Backup not yet verified",
     }
 }
@@ -144,14 +153,17 @@ pub fn recovery_details(row: &Workspace) -> Option<Div> {
                     rgb(TEXT).into()
                 })
                 .child(recovery_title(status)),
-        )
-        .child(s::description_text(if status.compute_retired {
-            "Compute retired"
-        } else if status.machine_retained {
-            "Machine retained"
-        } else {
-            "No retained machine"
-        }));
+        );
+    if only_messages(status) {
+        return Some(details);
+    }
+    details = details.child(s::description_text(if status.compute_retired {
+        "Compute retired"
+    } else if status.machine_retained {
+        "Machine retained"
+    } else {
+        "No retained machine"
+    }));
     if status.backup_verified && recovery_title(status) != "Backup verified" {
         details = details.child(s::description_text("Backup verified"));
     }
