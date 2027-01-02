@@ -365,7 +365,7 @@ async fn resource(pool: &sqlx::PgPool, machine: &str) -> Result<Option<Value>, A
     let direct: Option<Value> = sqlx::query_scalar("SELECT COALESCE(
   (SELECT jsonb_build_object('accountId',w.account_id,'kind','workspace','id',w.workspace_id,'createdAt',w.created_at,'config',jsonb_build_object('providerConnectionId',w.request_config->'providerConnectionId'),'terms',md5(w.request_config::text)) FROM api_cloud_workspaces w WHERE w.provider='boxd' AND w.provider_sandbox_id=$1 LIMIT 1),
   (SELECT jsonb_build_object('accountId',b.account_id,'kind','build','id',b.build_id,'createdAt',b.created_at,'config',jsonb_build_object('providerConnectionId',b.settings->'providerConnectionId'),'terms',md5(b.settings::text)) FROM api_cloud_project_builds b WHERE b.provider='boxd' AND b.provider_sandbox_id=$1 LIMIT 1),
-  (SELECT jsonb_build_object('accountId',w.account_id,'kind','workspace','id',w.workspace_id,'createdAt',w.created_at,'config',jsonb_build_object('providerConnectionId',w.request_config->'providerConnectionId'),'terms',md5(w.request_config::text)) FROM zuse_rust_machine_ledger l JOIN api_cloud_workspaces w ON w.workspace_id=l.workspace_id WHERE l.machine_key='id:'||$1 AND w.provider='boxd'))")
+  (SELECT jsonb_build_object('accountId',w.account_id,'kind','workspace','id',w.workspace_id,'createdAt',w.created_at,'config',jsonb_build_object('providerConnectionId',w.request_config->'providerConnectionId','asleepSince',w.request_config->'asleepSince'),'terms',md5(w.request_config::text)) FROM zuse_rust_machine_ledger l JOIN api_cloud_workspaces w ON w.workspace_id=l.workspace_id WHERE l.machine_key='id:'||$1 AND w.provider='boxd'))")
         .bind(machine)
         .fetch_one(pool)
         .await?;
@@ -489,7 +489,8 @@ pub(super) const ASLEEP_IN_LIFECYCLE: &str = "asleep-in-lifecycle";
 /// `[start, end)`: created before it, stopped by a completed pause or archive
 /// before it, and not resumed until after it. Wakes the record does not show
 /// (an archive backup, a sleep that never took) are ours, not the account's.
-/// Read the same way as the unsettled estimate, so both agree.
+/// Read the same way as the unsettled estimate, so both agree. A deleted chat
+/// has only the sleep it never woke from.
 pub(super) async fn asleep_throughout(
     tx: &mut Transaction<'_, Postgres>,
     resource: &Value,
@@ -499,6 +500,9 @@ pub(super) async fn asleep_throughout(
     let created = number(resource, "createdAt")?;
     if created >= start {
         return Ok(false);
+    }
+    if let Some(at) = resource["config"]["asleepSince"].as_i64() {
+        return Ok(at <= start);
     }
     if !crate::db::schema::present_in(
         &mut **tx,

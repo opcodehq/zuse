@@ -14,6 +14,8 @@ use serde_json::Value;
 use sqlx::Row;
 use zuse_protocol::cloud_billing::plans;
 
+const DAY: i64 = 86_400_000;
+
 /// One lifecycle step that started or stopped a computer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Step {
@@ -71,6 +73,37 @@ pub(crate) fn steps(rows: &Value) -> Vec<Step> {
         .collect()
 }
 
+/// When `workspace` last went to sleep, if it has not woken since. Deletion
+/// keeps this (`asleepSince`) of the lifecycle steps it removes: the chat's
+/// last day settles, and is estimated, after they are gone.
+pub(crate) async fn asleep_since(
+    db: &mut sqlx::PgConnection,
+    workspace: &str,
+) -> Result<Option<i64>, ApiError> {
+    if !crate::db::schema::present_in(
+        &mut *db,
+        "SELECT to_regclass('zuse_rust_lifecycle_operations') IS NOT NULL",
+    )
+    .await?
+    {
+        return Ok(None);
+    }
+    let rows: Value = sqlx::query_scalar("SELECT COALESCE(jsonb_agg(jsonb_build_array(action,phase,created_at,updated_at,provider_effects#>'{timings,paused}')),'[]'::jsonb) FROM zuse_rust_lifecycle_operations WHERE workspace_id=$1")
+        .bind(workspace)
+        .fetch_one(&mut *db)
+        .await?;
+    Ok(last_sleep(&steps(&rows)))
+}
+fn last_sleep(steps: &[Step]) -> Option<i64> {
+    let last = steps.iter().max_by_key(|step| match step {
+        Step::Wake(at) | Step::Sleep(at) => *at,
+    })?;
+    match last {
+        Step::Sleep(at) => Some(*at),
+        Step::Wake(_) => None,
+    }
+}
+
 /// Machine time not settled yet in a machine-minute period.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Unsettled {
@@ -123,16 +156,18 @@ pub(crate) async fn unsettled(
     // Only Boxd time is settled, and computers on a person's own provider
     // connection are not billed (see settlement). Per computer: where its
     // settled time ends, and the lifecycle steps from the last one before
-    // that point on (the last one tells whether it was awake then).
-    let rows = sqlx::query("SELECT w.created_at,w.updated_at,w.deleted_at,w.state,COALESCE(w.request_config->>'computerSizeId','default') AS size,s.through,s.settled,COALESCE(o.steps,'[]'::jsonb) AS steps FROM api_cloud_workspaces w
+    // that point on (the last one tells whether it was awake then). A deleted
+    // chat counts until the day it was deleted has had a day to settle; time
+    // settlement has not found by then was never run.
+    let rows = sqlx::query("SELECT w.created_at,w.updated_at,w.deleted_at,w.state,COALESCE(w.request_config->>'computerSizeId','default') AS size,s.through,s.settled,COALESCE(o.steps,jsonb_build_array(jsonb_build_array('pause','paused',w.request_config->'asleepSince',w.request_config->'asleepSince',NULL)),'[]'::jsonb) AS steps FROM api_cloud_workspaces w
 CROSS JOIN LATERAL (SELECT MAX(u.ended_at) AS settled,GREATEST($2::bigint,COALESCE(MAX(u.ended_at),$2)) AS through FROM api_cloud_billing_usage u WHERE u.period_id=$1 AND u.resource_kind='workspace' AND u.resource_id=w.workspace_id AND u.status IN ('confirmed','corrected')) s
 LEFT JOIN LATERAL (SELECT jsonb_agg(jsonb_build_array(x.action,x.phase,x.created_at,x.updated_at,x.provider_effects#>'{timings,paused}')) AS steps FROM (
   (SELECT action,phase,created_at,updated_at,provider_effects FROM zuse_rust_lifecycle_operations WHERE workspace_id=w.workspace_id AND updated_at>=s.through)
   UNION ALL
   (SELECT action,phase,created_at,updated_at,provider_effects FROM zuse_rust_lifecycle_operations WHERE workspace_id=w.workspace_id AND updated_at<s.through ORDER BY updated_at DESC LIMIT 1)
 ) x) o ON true
-WHERE w.account_id=$3 AND w.provider='boxd' AND ($4::text IS NULL OR w.workspace_id=$4) AND w.created_at<$5 AND (w.deleted_at IS NULL OR w.deleted_at>$2) AND jsonb_typeof(w.request_config->'providerConnectionId') IS DISTINCT FROM 'string'")
-        .bind(id).bind(start).bind(owner).bind(workspace).bind(until)
+WHERE w.account_id=$3 AND w.provider='boxd' AND ($4::text IS NULL OR w.workspace_id=$4) AND w.created_at<$5 AND (w.deleted_at IS NULL OR w.deleted_at>GREATEST($2,$6)) AND jsonb_typeof(w.request_config->'providerConnectionId') IS DISTINCT FROM 'string'")
+        .bind(id).bind(start).bind(owner).bind(workspace).bind(until).bind(now / DAY * DAY - DAY)
         .fetch_all(&mut *db).await?;
     let mut result = Unsettled {
         pricing: super::plans::period_rate(period),
@@ -175,7 +210,13 @@ mod tests {
     use super::*;
 
     const HOUR: i64 = 3_600_000;
-    const DAY: i64 = 24 * HOUR;
+
+    #[test]
+    fn a_deleted_chat_keeps_only_a_sleep_it_did_not_wake_from() {
+        assert_eq!(last_sleep(&[]), None);
+        assert_eq!(last_sleep(&[Step::Sleep(5), Step::Wake(3)]), Some(5));
+        assert_eq!(last_sleep(&[Step::Sleep(5), Step::Wake(8)]), None);
+    }
 
     #[test]
     fn paused_time_is_not_counted() {
