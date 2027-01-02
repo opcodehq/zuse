@@ -89,10 +89,13 @@ private func catalog() throws -> [ModelProvider] {
     .init(name: "notes", repository: nil),
     .init(name: "web", repository: "github.com/acme/web"),
     .init(name: "web-2", repository: "github.com/acme/web"),
+    .init(name: "api", repository: "github.com/acme/api", path: "/work/api"),
+    .init(name: "api", repository: "github.com/acme/api", path: "/old/api"),
   ])
   #expect(
     labels == [
       "swarajbachu/zuse", "opcodehq/zuse", "notes", "acme/web (web)", "acme/web (web-2)",
+      "acme/api (/work/api)", "acme/api (/old/api)",
     ])
 }
 

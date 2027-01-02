@@ -413,6 +413,7 @@ fun repositoryChoices(projects: List<Project>): List<Pair<String, String>> {
                 RepositoryNames.Entry(
                     if (it.id == CanonicalWorkspace.PROJECTLESS) ChatList.NO_PROJECT else it.name,
                     it.remoteRepository ?: it.repositoryId,
+                    it.path,
                 )
             }
         )

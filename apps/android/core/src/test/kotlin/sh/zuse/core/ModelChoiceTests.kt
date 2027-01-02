@@ -186,7 +186,7 @@ class ModelChoiceTests {
     @Test
     fun `repositories of one name show their owners`() {
         assertEquals(
-            listOf("swarajbachu/zuse", "opcodehq/zuse", "notes", "acme/web (web)", "acme/web (web-2)"),
+            listOf("swarajbachu/zuse", "opcodehq/zuse", "notes", "acme/web (web)", "acme/web (web-2)", "acme/api (/work/api)", "acme/api (/old/api)"),
             RepositoryNames.labels(
                 listOf(
                     RepositoryNames.Entry("zuse", "github.com/swarajbachu/zuse"),
@@ -194,6 +194,8 @@ class ModelChoiceTests {
                     RepositoryNames.Entry("notes", null),
                     RepositoryNames.Entry("web", "github.com/acme/web"),
                     RepositoryNames.Entry("web-2", "github.com/acme/web"),
+                    RepositoryNames.Entry("api", "github.com/acme/api", "/work/api"),
+                    RepositoryNames.Entry("api", "github.com/acme/api", "/old/api"),
                 )
             ),
         )

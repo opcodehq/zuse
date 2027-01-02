@@ -40,6 +40,8 @@ data class Project(
     val repositoryId: String? = null,
     /** The folder's `origin` remote as `host/owner/repo` (`Space.remoteRepository`), for naming it. */
     val remoteRepository: String? = null,
+    /** The folder on its computer. */
+    val path: String? = null,
 )
 
 @Serializable

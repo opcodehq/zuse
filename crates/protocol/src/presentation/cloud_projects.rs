@@ -97,6 +97,47 @@ pub fn project_labels(projects: &[ProjectLabelInput]) -> Vec<String> {
         .collect()
 }
 
+/// What the Intern forms call each project: `owner/repo`, or its own name
+/// without a remote. Projects of one computer that read the same also show
+/// their own name in brackets, or their path when that is the same too. The
+/// web and the phones follow the same rule (`form-options.ts`,
+/// `RepositoryNames`).
+pub fn repository_labels(spaces: &[Space]) -> Vec<String> {
+    let full: Vec<String> = spaces
+        .iter()
+        .map(|space| {
+            space
+                .remote_repository
+                .as_deref()
+                .and_then(repository_owner_and_name)
+                .unwrap_or_else(|| space.display_name().to_owned())
+        })
+        .collect();
+    let same = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase();
+    spaces
+        .iter()
+        .zip(&full)
+        .map(|(space, label)| {
+            let twins: Vec<&Space> = spaces
+                .iter()
+                .zip(&full)
+                .filter(|(other, other_label)| {
+                    other.id != space.id
+                        && other.device_id == space.device_id
+                        && same(other_label, label)
+                })
+                .map(|(other, _)| other)
+                .collect();
+            if twins.is_empty() {
+                return label.clone();
+            }
+            let own = space.display_name();
+            let unclear = same(own, label) || twins.iter().any(|t| same(t.display_name(), own));
+            format!("{label} ({})", if unclear { &space.path } else { own })
+        })
+        .collect()
+}
+
 /// The short name of a cloud project: its repository name, not the
 /// `owner/repo` path some display names carry.
 pub fn cloud_project_short_name(project: &serde_json::Value) -> String {
@@ -243,4 +284,50 @@ fn unremoted_namesake<'a>(
         }
     }
     found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The phones hold their own copies of this rule to the same cases.
+    #[test]
+    fn projects_that_read_the_same_show_what_tells_them_apart() {
+        let space = |id: &str, device: &str, remote: Option<&str>, path: &str| -> Space {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "deviceId": device, "path": path, "remoteRepository": remote,
+                "createdAt": "2026-01-01T00:00:00Z",
+            }))
+            .unwrap()
+        };
+        let spaces = [
+            space(
+                "a",
+                "mac",
+                Some("github.com/swarajbachu/zuse"),
+                "/work/zuse",
+            ),
+            space("b", "mac", Some("github.com/opcodehq/zuse"), "/team/zuse"),
+            space("c", "mac", None, "/work/notes"),
+            space("d", "mac", Some("github.com/acme/web"), "/work/web"),
+            space("e", "mac", Some("github.com/acme/web"), "/work/web-2"),
+            space("f", "mac", Some("github.com/acme/api"), "/work/api"),
+            space("g", "mac", Some("github.com/acme/api"), "/old/api"),
+            // The computer already tells this one apart.
+            space("h", "linux", Some("github.com/opcodehq/zuse"), "/home/zuse"),
+        ];
+        assert_eq!(
+            repository_labels(&spaces),
+            [
+                "swarajbachu/zuse",
+                "opcodehq/zuse",
+                "notes",
+                "acme/web (web)",
+                "acme/web (web-2)",
+                "acme/api (/work/api)",
+                "acme/api (/old/api)",
+                "opcodehq/zuse",
+            ]
+        );
+    }
 }

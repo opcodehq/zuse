@@ -31,6 +31,8 @@ private enum TextSize {
 
 extension EnvironmentValues {
   @Entry var conversationAvatar: InternAvatar?
+  /// The agent waits for an answer, which the chat asks for below the transcript.
+  @Entry var agentAsking = false
 }
 
 /// One transcript row: a message you sent, the agent's work or reply, or an event between them.
@@ -689,14 +691,19 @@ struct ActivityView: View {
   @State private var expanded = TranscriptPreviewFlags.expandActivity
   @State private var showsEarlier = false
   private var expandable: Bool { !activity.steps.isEmpty }
+  /// Nil when an Intern has finished nothing here: its face says what it is doing now.
+  private var title: String? { avatar == nil ? activity.title : activity.finished }
   /// Long turns open on their latest steps.
   private let recentLimit = 10
   private var hiddenCount: Int {
     showsEarlier ? 0 : max(0, activity.steps.count - recentLimit)
   }
   var body: some View {
+    if let title { work(title) }
+  }
+  private func work(_ title: String) -> some View {
     VStack(alignment: .leading, spacing: 0) {
-      header
+      header(title)
       if expanded && expandable {
         let shown = Array(activity.steps.suffix(activity.steps.count - hiddenCount))
         VStack(alignment: .leading, spacing: 0) {
@@ -723,7 +730,7 @@ struct ActivityView: View {
     .padding(.vertical, 2)
     .frame(maxWidth: .infinity, alignment: .leading)
   }
-  @ViewBuilder private var header: some View {
+  private func header(_ title: String) -> some View {
     Button {
       guard expandable else { return }
       change { expanded.toggle() }
@@ -734,7 +741,7 @@ struct ActivityView: View {
             .fixedSize(horizontal: false, vertical: true)
         } else {
           // One flowing line (two at most), so failures and the chevron stay with the words.
-          summary
+          summary(title)
             .font(.system(size: TextSize.meta))
             .lineLimit(2)
             .fixedSize(horizontal: false, vertical: true)
@@ -745,14 +752,13 @@ struct ActivityView: View {
     }
     .buttonStyle(.plain)
     .disabled(!expandable)
-    .accessibilityLabel(activity.title)
+    .accessibilityLabel(title)
     .accessibilityValue(expandable ? (expanded ? "Expanded" : "Collapsed") : "")
     .accessibilityHint(expandable ? "Shows each step" : "")
     .accessibilityIdentifier("tool-group-\(activity.id)")
   }
-  private var summary: Text {
-    var text = Text(activity.live && avatar != nil ? "Activity" : activity.title)
-      .foregroundStyle(.secondary)
+  private func summary(_ title: String) -> Text {
+    var text = Text(title).foregroundStyle(.secondary)
     if activity.failedCount > 0 {
       text = text + Text(" · \(activity.failedCount) failed").foregroundStyle(AppTheme.removed)
     }

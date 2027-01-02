@@ -54,15 +54,19 @@ fun ToolActivityGroup(
     client: RpcClient? = null,
     /** When the running turn began, for the timer on its live line. */
     since: Long? = null,
+    /** An Intern's chat says what it is doing below its messages, so this shows only finished work. */
+    intern: Boolean = false,
 ) {
+    val finished = if (intern) ToolPresentation.finished(group.rows) ?: return else null
+    val running = live && !intern
     var choice by rememberSaveable(group.id) { mutableStateOf<Boolean?>(null) }
     val expanded = choice ?: false
     var showAll by rememberSaveable(group.id) { mutableStateOf(false) }
     val title =
-        if (live) ToolPresentation.liveTitle(group.rows)
-        else ToolPresentation.summary(group.rows, failures = false)
+        if (running) ToolPresentation.liveTitle(group.rows)
+        else finished ?: ToolPresentation.summary(group.rows, failures = false)
     // Failures follow the summary in red, so they never truncate away.
-    val failed = if (live) 0 else group.rows.count { it.message.kind == "tool_use" && it.failed }
+    val failed = if (running) 0 else group.rows.count { it.message.kind == "tool_use" && it.failed }
     // Like desktop: a few distinct tool icons follow the summary, in order of first use.
     val icons = remember(group.rows) {
         group.rows.map { if (it.isThinking) ToolIcon.Thinking else ToolPresentation.step(it.message).icon }
@@ -94,8 +98,8 @@ fun ToolActivityGroup(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                ActivityTitle(title, live, Modifier.weight(1f, fill = false))
-                if (live && since != null) Elapsed(since)
+                ActivityTitle(title, running, Modifier.weight(1f, fill = false))
+                if (running && since != null) Elapsed(since)
                 if (failed > 0)
                     Text(
                         "· $failed failed",
@@ -103,7 +107,7 @@ fun ToolActivityGroup(
                         color = MaterialTheme.colorScheme.error,
                         maxLines = 1,
                     )
-                if (live && group.rows.size > 1)
+                if (running && group.rows.size > 1)
                     Text(
                         "· ${group.rows.size} steps",
                         style = MaterialTheme.typography.labelMedium,
@@ -111,7 +115,7 @@ fun ToolActivityGroup(
                         maxLines = 1,
                     )
             }
-            if (!live)
+            if (!running)
                 icons.forEach { icon ->
                     Icon(icon.vector(), null, Modifier.size(13.dp), tint = muted.copy(alpha = .7f))
                 }

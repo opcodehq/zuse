@@ -116,7 +116,17 @@ private func event(_ version: Int, _ value: JSONValue) -> JSONValue {
     tool("b", "Agent: Look at the app", "running"), tool("y", "pwd", resolved: false),
   ])
   #expect(InternMotion.current(in: working)?.action == .command)
+  #expect(InternMotion.current(in: working)?.label == "Running command")
   #expect(InternMotion.current(in: Array(working.prefix(2)))?.action == .delegating)
+  // An Intern's chat says what is finished, not what is still running.
+  guard case .activity(let before) = working[0], case .activity(let now) = working[2] else {
+    throw ClientError("No work")
+  }
+  #expect(before.finished == "Ran 1 command" && now.finished == nil)
+  let asking = try items([
+    #"{"id":"q","kind":"tool","call":{"kind":"unknown","name":"AskUserQuestion"},"resolved":false}"#
+  ])
+  #expect(InternMotion.current(in: asking)?.label == "Working")
   #expect(working.map(\.id) == ["e:x:activity", "e:a:agents", "e:t:activity"])
   guard case .agents(let card) = working[1] else { throw ClientError("No card") }
   #expect(card.agents.map(\.title) == ["Look at the server", "Look at the app"])

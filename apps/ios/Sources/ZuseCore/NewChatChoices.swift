@@ -138,24 +138,31 @@ public struct NewChatChoices: Codable, Equatable, Sendable {
   public var repositoryName: String? { repository.flatMap(RepositorySpelling.ownerAndName) }
 }
 
-/// How pickers name repositories: `owner/repo`, so two of the same name are told apart.
+/// How pickers name repositories, by the rule every client follows (`repository_labels` in
+/// crates/protocol): `owner/repo`, then the project's own name in brackets where another reads the
+/// same, or its path where that is the same too.
 public enum RepositoryNames {
   public struct Entry: Sendable {
     public let name: String
     public let repository: String?
-    public init(name: String, repository: String?) {
+    public let path: String?
+    public init(name: String, repository: String?, path: String? = nil) {
       self.name = name
       self.repository = repository
+      self.path = path
     }
   }
-  /// One label per entry. Two checkouts of one repository also show their own names.
   public static func labels(_ entries: [Entry]) -> [String] {
     let full = entries.map { $0.repository.flatMap(RepositorySpelling.ownerAndName) ?? $0.name }
-    let counts = Dictionary(full.map { ($0.lowercased(), 1) }, uniquingKeysWith: +)
+    let twins = Dictionary(
+      grouping: zip(full, entries), by: { $0.0.lowercased() }
+    ).mapValues { $0.map { $0.1.name.lowercased() } }
     return zip(entries, full).map { entry, label in
-      guard counts[label.lowercased()] ?? 0 > 1, entry.name.lowercased() != label.lowercased()
-      else { return label }
-      return "\(label) (\(entry.name))"
+      let names = twins[label.lowercased()] ?? []
+      guard names.count > 1 else { return label }
+      let own = entry.name.lowercased()
+      let clear = own != label.lowercased() && names.filter { $0 == own }.count == 1
+      return (clear ? entry.name : entry.path).map { "\(label) (\($0))" } ?? label
     }
   }
 }

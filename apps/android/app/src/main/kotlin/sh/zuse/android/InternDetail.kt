@@ -517,10 +517,11 @@ private fun LazyListScope.overview(
         }
     if (intern.config.repositories.isNotEmpty())
         item("repositories") {
+            val projects = repositoryChoices(workspace.projects).toMap()
             InternGroup(title = "Repositories") {
                 intern.config.repositories.forEach { repository ->
                     InternRow(
-                        workspace.projects.firstOrNull { it.id == repository.spaceId }?.name ?: "Repository",
+                        projects[repository.spaceId] ?: "Repository",
                         leading = { RowIcon(ZuseIcons.Folder) },
                         onClick = null,
                     )

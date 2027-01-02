@@ -79,6 +79,11 @@ struct UnconfirmedInternCommand: Identifiable, Equatable {
     let title = chats[chat]?.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     return title.isEmpty ? fallback : title
   }
+  /// The Intern is listed before its computer has checked out its project. Its conversation exists
+  /// only after that, with its hello already sent when it was asked for one.
+  func preparing(_ intern: Intern) -> Bool {
+    intern.lead == nil && chats[intern.coordinatorChatId] == nil
+  }
   /// The ordinary chat row used to open an Intern conversation in the transcript.
   func session(for chat: String, fallbackTitle: String, known: [SessionRow]) -> SessionRow {
     if let session = known.first(where: { $0.id == chat }) { return session }

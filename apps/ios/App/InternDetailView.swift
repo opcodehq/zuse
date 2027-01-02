@@ -721,7 +721,8 @@ struct InternDetailView: View {
       fallback: intern.workers.first { $0.chatId == event.workerChatId }?.objective ?? "Thread")
   }
   private func projectName(_ spaceID: String) -> String {
-    workspace.projects.first { $0.id == spaceID }?.name ?? "Repository"
+    RepositoryChoice.projects(workspace.projects).first { $0.id == spaceID }?.title
+      ?? "Repository"
   }
   private func modelLabel(_ model: InternModel) -> String {
     let harness = internHarnessName(model.harness)

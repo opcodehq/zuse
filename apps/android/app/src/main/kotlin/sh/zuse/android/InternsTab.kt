@@ -455,6 +455,7 @@ internal fun NewInternSheet(
 ) {
     val store = workspace.interns
     val projects = workspace.projects.filter { it.id != CanonicalWorkspace.PROJECTLESS }
+    val projectChoices = repositoryChoices(projects)
     var draft by remember {
         mutableStateOf(
             InternDraft().let { draft ->
@@ -543,13 +544,13 @@ internal fun NewInternSheet(
             }
             InternGroup(title = "Where it works", footer = "The Intern and its threads work in this project’s repository.") {
                 Box {
-                    FormRow(ZuseIcons.Folder, "Project", projects.firstOrNull { it.id == draft.projectID }?.name ?: "Choose") {
+                    FormRow(ZuseIcons.Folder, "Project", projectChoices.firstOrNull { it.first == draft.projectID }?.second ?: "Choose") {
                         projectMenu = true
                     }
                     ZuseMenu(projectMenu, { projectMenu = false }) {
-                        projects.forEach { project ->
-                            MenuItem(project.name, ZuseIcons.Folder, selected = project.id == draft.projectID) {
-                                draft = draft.copy(projectID = project.id)
+                        projectChoices.forEach { (id, label) ->
+                            MenuItem(label, ZuseIcons.Folder, selected = id == draft.projectID) {
+                                draft = draft.copy(projectID = id)
                             }
                         }
                     }

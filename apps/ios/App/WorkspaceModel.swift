@@ -3223,13 +3223,6 @@ private struct CloudLaunch {
     try await respondToInteraction(
       method: "session.answerQuestion", itemID: itemID, fields: ["answers": .array(answers)])
   }
-  func cancelQuestion(_ itemID: String) async throws {
-    guard let session = selectedSession, let rpc, connectionState == "Connected" else {
-      throw ClientError("Reconnect before cancelling this question.")
-    }
-    _ = try await rpc.call(
-      "session.cancelQuestion", ["sessionId": .string(session.id), "itemId": .string(itemID)])
-  }
   func respondToPlan(_ itemID: String, outcome: String, feedback: String) async throws {
     var fields: [String: JSONValue] = ["outcome": .string(outcome)]
     if !feedback.isEmpty { fields["feedback"] = .string(feedback) }

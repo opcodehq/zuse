@@ -37,13 +37,17 @@ public struct ProjectRow: Codable, Identifiable, Hashable, Sendable {
   /// The folder's `origin` remote as `host/owner/repo` (`Space.remoteRepository`), for naming
   /// the repository and its owner's picture. Nil outside git or without a remote.
   public let remoteRepository: String?
+  /// The folder on its computer.
+  public let path: String?
   public init(
-    id: String, name: String, repositoryId: String? = nil, remoteRepository: String? = nil
+    id: String, name: String, repositoryId: String? = nil, remoteRepository: String? = nil,
+    path: String? = nil
   ) {
     self.id = id
     self.name = name
     self.repositoryId = repositoryId.flatMap { $0.isEmpty ? nil : $0 }
     self.remoteRepository = remoteRepository.flatMap { $0.isEmpty ? nil : $0 }
+    self.path = path
   }
 }
 

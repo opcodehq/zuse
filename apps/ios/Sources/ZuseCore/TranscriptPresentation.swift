@@ -363,6 +363,12 @@ public struct TimelineActivity: Equatable, Sendable {
     if live { return liveTitle }
     return ToolPresentation.summary(steps, limit: 3, failures: false, names: true)
   }
+  /// The work finished so far; nil when it has only thought, or is still on its first step.
+  public var finished: String? {
+    let done = steps.filter { $0.kind == .tool && !$0.running }
+    return done.isEmpty
+      ? nil : ToolPresentation.summary(done, limit: 3, failures: false, names: true)
+  }
 }
 
 /// What closes a settled turn: how long it took, the files it changed and the reply to copy.
@@ -586,6 +592,8 @@ public enum ChatTimeline {
     starting: ChatStarting? = nil
   ) -> [TimelineItem] {
     var items = project(messages, running: running)
+    // At work before anything was written down, as a new Intern is until its hello.
+    if running && items.isEmpty && sending.isEmpty { items = [.waiting(id: "waiting", since: nil)] }
     if !sending.isEmpty { items += project(sending) }
     if let starting {
       // Getting the code can still fail once the agent has started to answer.
@@ -1056,7 +1064,8 @@ public enum TextDiff {
   }
 }
 
-/// The most recent live turn drives one mascot below the conversation.
+/// The most recent live turn drives one mascot below the conversation. Its words are the web's
+/// (`activityLabel` in turn-activity.ts): what it is doing, never a tool's name or its input.
 public enum InternMotion: String, Sendable {
   case idle, thinking, replying, reading, searching, command, editing, delegating, building
 
@@ -1065,19 +1074,21 @@ public enum InternMotion: String, Sendable {
       switch item {
       case .waiting: return (.thinking, "Thinking")
       case .reply(let reply) where reply.streaming: return (.replying, "Writing")
-      case .agents(let agents) where agents.running: return (.delegating, agents.title)
+      case .agents(let agents) where agents.running: return (.delegating, "Delegating")
       case .activity(let activity) where activity.live:
-        let action: Self
         switch activity.steps.last(where: { $0.kind == .tool && $0.running })?.tool.category {
-        case .command: action = .command
-        case .read: action = .reading
-        case .search, .webSearch, .fetch: action = .searching
-        case .edit, .write, .tool: action = .editing
-        case .agent: action = .delegating
-        case .plan: action = .building
-        case nil: action = activity.replying ? .replying : .thinking
+        case .command: return (.command, "Running command")
+        case .read: return (.reading, "Reading files")
+        case .search: return (.searching, "Searching files")
+        case .webSearch: return (.searching, "Searching the web")
+        case .fetch: return (.searching, "Fetching page")
+        case .edit: return (.editing, "Editing files")
+        case .write: return (.editing, "Writing files")
+        case .agent: return (.delegating, "Delegating")
+        case .plan: return (.building, "Working")
+        case .tool: return (.editing, "Working")
+        case nil: return activity.replying ? (.replying, "Writing") : (.thinking, "Thinking")
         }
-        return (action, activity.liveTitle)
       case .user(let user) where user.sending: continue
       case .user, .footer, .starting: return nil
       default: continue

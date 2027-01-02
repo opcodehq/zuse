@@ -136,6 +136,12 @@ class InternStore(private val workspace: WorkspaceViewModel) {
     /** A thread's title: its chat title once it has one, else its objective. */
     fun title(chat: String, fallback: String): String = chats[chat]?.title?.trim()?.takeIf { it.isNotEmpty() } ?: fallback
 
+    /**
+     * The Intern is listed before its computer has checked out its project. Its conversation exists
+     * only after that, with its hello already sent when it was asked for one.
+     */
+    fun preparing(intern: Intern): Boolean = intern.lead == null && intern.coordinatorChatId !in chats
+
     /** The ordinary chat row used to open an Intern conversation. */
     fun session(chat: String, fallbackTitle: String): Session {
         (workspace.sessions + workspace.archivedSessions).firstOrNull { it.id == chat }?.let { return it }

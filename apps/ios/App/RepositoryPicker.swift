@@ -11,7 +11,7 @@ struct RepositoryChoice: Identifiable, Equatable {
       rows.map {
         .init(
           name: $0.id == CanonicalWorkspace.projectless ? "No project" : $0.name,
-          repository: $0.remoteRepository ?? $0.repositoryId)
+          repository: $0.remoteRepository ?? $0.repositoryId, path: $0.path)
       })
     return zip(rows, labels).map {
       .init(id: $0.id, title: $1, repository: $0.remoteRepository ?? $0.repositoryId)

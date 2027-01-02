@@ -13,6 +13,8 @@ extension EnvironmentValues {
 
 /// A conversation with the composer over its end.
 struct ChatColumn<Composer: View, Conversation: View>: View {
+  /// Messages run under the composer. Off while a card sits there, which has to read clearly.
+  var fades = true
   @ViewBuilder let composer: () -> Composer
   @ViewBuilder let conversation: (_ composerHeight: CGFloat) -> Conversation
   @State private var composerHeight: CGFloat = 56
@@ -38,7 +40,7 @@ struct ChatColumn<Composer: View, Conversation: View>: View {
           } action: {
             composerHeight = $0
           }
-          .background { ChatBottomFade() }
+          .background { if fades { ChatBottomFade() } }
       }
   }
 }
@@ -320,6 +322,7 @@ struct ChatBottomFade: View {
 
   private struct TranscriptScroll: View {
     @Environment(\.conversationAvatar) private var avatar
+    @Environment(\.agentAsking) private var asking
     let sessionID: String
     let items: [TimelineItem]
     /// Replies to draw only the end of.
@@ -392,7 +395,7 @@ struct ChatBottomFade: View {
               if let old, let new { keeper.shift(by: new - old) }
             }
           }
-          if let avatar, let work = InternMotion.current(in: items) {
+          if let avatar, !asking, let work = InternMotion.current(in: items) {
             HStack(spacing: 12) {
               LiveInternFace(avatar: avatar, act: work.action, size: 42)
                 .frame(width: 46, height: 48)
