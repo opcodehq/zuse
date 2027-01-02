@@ -360,8 +360,15 @@ fn segments(periods: &[Value], start: i64, end: i64) -> Result<Vec<(i64, i64)>, 
 /// Whose machine this is. Asked for every machine of every pass, so its
 /// settings come as a fingerprint (`terms`), never whole (EGRESS-2).
 async fn resource(pool: &sqlx::PgPool, machine: &str) -> Result<Option<Value>, ApiError> {
-    // Old retired machine IDs remain attributed through their durable observation.
-    let direct:Option<Value>=sqlx::query_scalar("SELECT jsonb_build_object('accountId',account_id,'kind','workspace','id',workspace_id,'createdAt',created_at,'config',jsonb_build_object('providerConnectionId',request_config->'providerConnectionId'),'terms',md5(request_config::text)) FROM api_cloud_workspaces WHERE provider='boxd' AND provider_sandbox_id=$1 UNION ALL SELECT jsonb_build_object('accountId',account_id,'kind','build','id',build_id,'createdAt',created_at,'config',jsonb_build_object('providerConnectionId',settings->'providerConnectionId'),'terms',md5(settings::text)) FROM api_cloud_project_builds WHERE provider='boxd' AND provider_sandbox_id=$1 LIMIT 1").bind(machine).fetch_optional(pool).await?;
+    // A chat deleted before its day settled no longer names its machine; the
+    // machine ledger still does, and the chat's tombstone names its account.
+    let direct: Option<Value> = sqlx::query_scalar("SELECT COALESCE(
+  (SELECT jsonb_build_object('accountId',w.account_id,'kind','workspace','id',w.workspace_id,'createdAt',w.created_at,'config',jsonb_build_object('providerConnectionId',w.request_config->'providerConnectionId'),'terms',md5(w.request_config::text)) FROM api_cloud_workspaces w WHERE w.provider='boxd' AND w.provider_sandbox_id=$1 LIMIT 1),
+  (SELECT jsonb_build_object('accountId',b.account_id,'kind','build','id',b.build_id,'createdAt',b.created_at,'config',jsonb_build_object('providerConnectionId',b.settings->'providerConnectionId'),'terms',md5(b.settings::text)) FROM api_cloud_project_builds b WHERE b.provider='boxd' AND b.provider_sandbox_id=$1 LIMIT 1),
+  (SELECT jsonb_build_object('accountId',w.account_id,'kind','workspace','id',w.workspace_id,'createdAt',w.created_at,'config',jsonb_build_object('providerConnectionId',w.request_config->'providerConnectionId'),'terms',md5(w.request_config::text)) FROM zuse_rust_machine_ledger l JOIN api_cloud_workspaces w ON w.workspace_id=l.workspace_id WHERE l.machine_key='id:'||$1 AND w.provider='boxd'))")
+        .bind(machine)
+        .fetch_one(pool)
+        .await?;
     if direct.is_some() {
         return Ok(direct);
     }
@@ -376,6 +383,7 @@ async fn resource(pool: &sqlx::PgPool, machine: &str) -> Result<Option<Value>, A
     if image.is_some() {
         return Ok(image);
     }
+    // Old retired machine IDs remain attributed through their durable observation.
     let observation:Option<Value>=sqlx::query_scalar("SELECT observation FROM api_cloud_runtime_observations WHERE provider='boxd' AND provider_sandbox_id=$1").bind(machine).fetch_optional(pool).await?;
     let Some(o) = observation else {
         return Ok(None);

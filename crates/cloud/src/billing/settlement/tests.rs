@@ -97,6 +97,7 @@ async fn rpc(
                 usage("legacy-machine", 1, true),
                 usage("image-builder", 4_000_000, true),
                 usage("image-verifier", 1_000_000, true),
+                usage("deleted-machine", 2_000_000, true),
             ],
         })
     } else {
@@ -128,6 +129,7 @@ async fn rpc(
             "cap-machine" => 100_000_000,
             "image-builder" => 4_000_000,
             "image-verifier" => 1_000_000,
+            "deleted-machine" => 2_000_000,
             _ => panic!("Unowned/incomplete/finalized resource read"),
         };
         reply(wire::VmUsageResponse {
@@ -245,6 +247,11 @@ async fn boxd_reports_settle_periods_old_machines_manual_caps_and_atomic_retries
     // An account machine image build: its builder and verifier machines.
     sqlx::query("INSERT INTO cloud_machine_images(image_id,owner_id,provider,reason,state,phase,recipe_revision,recipe_digest,identity_key,plan,resources,next_attempt_at,created_at,updated_at) VALUES($1,'user-imager','boxd','recipe','building','verify',1,$2,$2,'{\"frozen\":true}','{\"provider\":{\"builderId\":\"image-builder\",\"verifierId\":\"image-verifier\"}}',0,$3,$3)")
         .bind(format!("uimg_{}", "a".repeat(32))).bind("b".repeat(64)).bind(start + 1000).execute(&pool).await.unwrap();
+    // A chat deleted the day it ran: its row no longer names its machine.
+    sqlx::query("INSERT INTO api_cloud_workspaces(workspace_id,account_id,project_id,build_id,provider,runtime_state,chat_id,initial_session_id,branch,base_ref,state,desired_state,status_code,revision,created_at,updated_at,last_activity_at) VALUES('ws-deleted','user-imager','project','image','boxd','offline','chat-deleted','session-deleted','','','deleted','deleted','deleted',2,$1,$1,$1)")
+        .bind(start + 1000).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO zuse_rust_machine_ledger VALUES('id:deleted-machine','ws-deleted','zuse_rust_provider_creates',$1)")
+        .bind(start + 1000).execute(&pool).await.unwrap();
     for machine in ["retired-machine", "legacy-machine"] {
         sqlx::query("INSERT INTO api_cloud_runtime_observations VALUES('boxd',$1,$2)").bind(machine).bind(json!({"accountId":"user-alice","resourceKind":"workspace","resourceId":"ws-alice"})).execute(&pool).await.unwrap();
     }
@@ -293,7 +300,7 @@ async fn boxd_reports_settle_periods_old_machines_manual_caps_and_atomic_retries
         .settle_boxd_once(&provider, config, now, false)
         .await
         .unwrap();
-    assert_eq!((first.settled, first.deferred), (6, 1));
+    assert_eq!((first.settled, first.deferred), (7, 1));
     let partial: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM api_cloud_billing_usage WHERE resource_id='build-alice'",
     )
@@ -320,7 +327,7 @@ async fn boxd_reports_settle_periods_old_machines_manual_caps_and_atomic_retries
         .fetch_one(&pool)
         .await
         .unwrap();
-    assert_eq!(rows, 10);
+    assert_eq!(rows, 11);
     let reservations: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM api_cloud_billing_reservations")
             .fetch_one(&pool)
@@ -328,7 +335,7 @@ async fn boxd_reports_settle_periods_old_machines_manual_caps_and_atomic_retries
             .unwrap();
     assert_eq!(reservations, 0);
     let telemetry:i64=sqlx::query_scalar("SELECT COUNT(*) FROM api_cloud_usage_outbox WHERE payload->'metadata'->>'billable'='false'").fetch_one(&pool).await.unwrap();
-    assert_eq!(telemetry, 9, "nothing of a comped period is sent on");
+    assert_eq!(telemetry, 10, "nothing of a comped period is sent on");
     let comped: (i64, i64) = sqlx::query_as("SELECT (SELECT count(*) FROM api_cloud_billing_usage WHERE account_id='manual'),(SELECT count(*) FROM api_cloud_billing_outbox WHERE account_id='manual')")
         .fetch_one(&pool)
         .await
@@ -338,6 +345,7 @@ async fn boxd_reports_settle_periods_old_machines_manual_caps_and_atomic_retries
         (1, 0),
         "a comped period records its use and bills nobody"
     );
+    // The image build's machines, and the deleted chat's.
     let images: Vec<(String, String, i64)> = sqlx::query_as("SELECT resource_kind,resource_id,provider_cost_micros FROM api_cloud_billing_usage WHERE account_id='user-imager' ORDER BY provider_cost_micros")
         .fetch_all(&pool)
         .await
@@ -347,6 +355,7 @@ async fn boxd_reports_settle_periods_old_machines_manual_caps_and_atomic_retries
         images,
         [
             ("machine-image".to_owned(), image.clone(), 1_000_000),
+            ("workspace".to_owned(), "ws-deleted".to_owned(), 2_000_000),
             ("machine-image".to_owned(), image, 4_000_000),
         ]
     );
