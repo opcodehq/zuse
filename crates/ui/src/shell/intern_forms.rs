@@ -8,6 +8,7 @@ use zuse_protocol::interns::*;
 use zuse_protocol::presentation::intern_files::folder_confirmation;
 use zuse_protocol::presentation::intern_mascots;
 use zuse_protocol::presentation::intern_templates;
+use zuse_protocol::presentation::repository_labels;
 use zuse_viewport::onboarding::look;
 
 #[derive(Clone)]
@@ -291,29 +292,15 @@ fn field_heading(
 struct RepoChoice {
     space_id: String,
     device_id: String,
-    /// `owner/repo` when the project has a hosted remote, else its name.
+    /// What the lists call it ([`repository_labels`]).
     name: String,
+    /// The project's own name, which a search finds too.
+    own_name: String,
     path: String,
-    /// Whether `name` came from the remote rather than the folder.
-    hosted: bool,
+    /// Whether `name` says which repository or folder it is.
+    clear: bool,
     /// Set when the projects span more than one device.
     device: Option<String>,
-}
-
-/// `owner/repo` from a stamped remote (`host/owner/repo`).
-fn remote_name(remote: &str) -> Option<String> {
-    let (_host, path) = remote.trim_end_matches(".git").split_once('/')?;
-    let mut segments = path.split('/').filter(|s| !s.is_empty());
-    let owner = segments.next()?;
-    let repo = segments.next()?;
-    Some(format!("{owner}/{repo}"))
-}
-
-fn space_name(space: &zuse_protocol::Space) -> (String, bool) {
-    match space.remote_repository.as_deref().and_then(remote_name) {
-        Some(name) => (name, true),
-        None => (space.display_name().to_owned(), false),
-    }
 }
 
 fn repo_choices(
@@ -327,36 +314,37 @@ fn repo_choices(
     });
     spaces
         .iter()
-        .map(|space| {
-            let (name, hosted) = space_name(space);
-            RepoChoice {
-                space_id: space.id.clone(),
-                device_id: space.device_id.clone(),
-                name,
-                path: space.path.clone(),
-                hosted,
-                device: several.then(|| {
-                    devices
-                        .iter()
-                        .find(|d| d.id == space.device_id)
-                        .map(|d| d.name.clone())
-                        .unwrap_or_else(|| space.device_id.clone())
-                }),
-            }
+        .zip(repository_labels(spaces))
+        .map(|(space, name)| RepoChoice {
+            space_id: space.id.clone(),
+            device_id: space.device_id.clone(),
+            clear: name != space.display_name(),
+            name,
+            own_name: space.display_name().to_owned(),
+            path: space.path.clone(),
+            device: several.then(|| {
+                devices
+                    .iter()
+                    .find(|d| d.id == space.device_id)
+                    .map(|d| d.name.clone())
+                    .unwrap_or_else(|| space.device_id.clone())
+            }),
         })
         .collect()
 }
 
-/// Indices of the choices whose name or path contains the query, ignoring
-/// case. Name and path prefixes rank first; order is otherwise kept.
+/// Indices of the choices whose label, own name or path contains the query,
+/// ignoring case. Prefixes rank first; order is otherwise kept.
 fn filter_repo_choices(query: &str, choices: &[RepoChoice]) -> Vec<usize> {
     let mut ranked: Vec<(usize, usize)> = choices
         .iter()
         .enumerate()
         .filter_map(|(index, choice)| {
-            let name = popover::match_rank(query, &choice.name);
-            let path = popover::match_rank(query, &choice.path);
-            name.into_iter().chain(path).min().map(|rank| (rank, index))
+            [&choice.name, &choice.own_name, &choice.path]
+                .into_iter()
+                .filter_map(|text| popover::match_rank(query, text))
+                .min()
+                .map(|rank| (rank, index))
         })
         .collect();
     ranked.sort();
@@ -1965,7 +1953,7 @@ impl Shell {
                 let highlighted = active == Some(index);
                 // The path only when the name alone may not say which
                 // checkout it is; the device when there are several.
-                let detail = match (&choice.device, choice.hosted) {
+                let detail = match (&choice.device, choice.clear) {
                     (Some(device), _) => Some(device.clone()),
                     (None, false) => Some(choice.path.clone()),
                     (None, true) => None,

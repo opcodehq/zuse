@@ -26,7 +26,7 @@ public struct CanonicalWorkspace: Sendable {
     return ProjectRow(
       id: id, name: !rename.isEmpty ? rename : folder.isEmpty ? path : folder,
       repositoryId: space["repositoryId"].string,
-      remoteRepository: space["remoteRepository"].string)
+      remoteRepository: space["remoteRepository"].string, path: space["path"].string)
   }
 
   public func sessions(projectID: String) async throws -> [SessionRow] {

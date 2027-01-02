@@ -503,6 +503,7 @@ class CanonicalWorkspace(private val rpc: RpcClient) {
                     space.text("name") ?: path.trimEnd('/').substringAfterLast('/').ifEmpty { path },
                     space.text("repositoryId")?.takeIf { it.isNotEmpty() },
                     space.text("remoteRepository")?.takeIf { it.isNotEmpty() },
+                    space.text("path"),
                 )
             } + Project(PROJECTLESS, ChatList.NO_PROJECT)
 

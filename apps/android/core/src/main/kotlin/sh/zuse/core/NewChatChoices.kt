@@ -86,17 +86,24 @@ data class NewChatChoices(
     }
 }
 
-/** How pickers name repositories: `owner/repo`, so two of the same name are told apart. */
+/**
+ * How pickers name repositories, by the rule every client follows (`repository_labels` in
+ * crates/protocol): `owner/repo`, then the project's own name in brackets where another reads the
+ * same, or its path where that is the same too.
+ */
 object RepositoryNames {
-    data class Entry(val name: String, val repository: String?)
+    data class Entry(val name: String, val repository: String?, val path: String? = null)
 
-    /** One label per entry. Two checkouts of one repository also show their own names. */
     fun labels(entries: List<Entry>): List<String> {
         val full = entries.map { it.repository?.let(RepositorySpelling::ownerAndName) ?: it.name }
-        val counts = full.groupingBy { it.lowercase() }.eachCount()
+        val twins =
+            full.zip(entries).groupBy({ it.first.lowercase() }, { it.second.name.lowercase() })
         return entries.zip(full).map { (entry, label) ->
-            if ((counts[label.lowercase()] ?: 0) <= 1 || entry.name.lowercase() == label.lowercase()) label
-            else "$label (${entry.name})"
+            val names = twins[label.lowercase()].orEmpty()
+            if (names.size <= 1) return@map label
+            val own = entry.name.lowercase()
+            val clear = own != label.lowercase() && names.count { it == own } == 1
+            (if (clear) entry.name else entry.path)?.let { "$label ($it)" } ?: label
         }
     }
 }

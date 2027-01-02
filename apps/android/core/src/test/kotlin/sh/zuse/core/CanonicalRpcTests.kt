@@ -193,7 +193,7 @@ class CanonicalRpcTests {
                     upgrade.getHeader("Origin"),
                 )
                 val workspace = CanonicalWorkspace(client)
-                assertEquals(Project("project", "project"), workspace.projects().first())
+                assertEquals(Project("project", "project", path = "/home/code/project"), workspace.projects().first())
                 assertEquals(CanonicalWorkspace.PROJECTLESS, workspace.projects().last().id)
                 assertTrue(workspace.sessions("project").isEmpty())
                 assertTrue(
