@@ -736,6 +736,31 @@ async fn unsettled_machine_time_is_estimated_after_settled_time() {
     // settled for it) since it was created.
     assert_eq!(plan.estimated_machine_minutes, 60 * 4 + 21 * 60 * 8);
 
+    // Deleted computers: one that slept from its first hour adds that hour, one
+    // that ran until it was deleted adds all its time, until the day it was
+    // deleted has had a day to settle.
+    let estimate = async |id: &str, now: i64| {
+        let p = period(&pool, owner, now).await;
+        let mut conn = pool.acquire().await.unwrap();
+        crate::billing::unsettled::unsettled(&mut conn, &p, Some(id), now)
+            .await
+            .unwrap()
+            .unwrap()
+            .minutes()
+    };
+    for (id, config) in [
+        ("ws-slept", json!({"asleepSince": today + HOUR})),
+        ("ws-ran", json!({})),
+    ] {
+        workspace(&pool, owner, id, today, config).await;
+        sqlx::query("UPDATE api_cloud_workspaces SET state='deleted',desired_state='deleted',deleted_at=$2 WHERE workspace_id=$1")
+            .bind(id).bind(today + 10 * HOUR).execute(&pool).await.unwrap();
+    }
+    assert_eq!(estimate("ws-slept", today + 12 * HOUR).await, 60 * 4);
+    assert_eq!(estimate("ws-ran", today + 12 * HOUR).await, 10 * 60 * 4);
+    assert_eq!(estimate("ws-ran", today + DAY + HOUR).await, 10 * 60 * 4);
+    assert_eq!(estimate("ws-ran", today + 2 * DAY + HOUR).await, 0);
+
     pool.close().await;
     sqlx::raw_sql(&format!("DROP SCHEMA {} CASCADE", db.schema))
         .execute(&db.admin)
@@ -942,6 +967,19 @@ async fn machine_time_our_faults_caused_is_credited_or_never_billed() {
     assert_eq!(metadata["awakeMs"], 0);
     assert_eq!(metadata["correction"]["reason"], ASLEEP_IN_LIFECYCLE);
     assert_eq!(metadata["correction"]["originalAwakeMs"], 4 * HOUR);
+
+    // Also once the chat is deleted and its lifecycle record is gone.
+    let deleted = json!({"accountId":owner,"kind":"workspace","id":"ws-gone","createdAt":t0,"config":{"asleepSince":t0 + HOUR}});
+    let mut tx = pool.begin().await.unwrap();
+    for (from, asleep) in [(t0 + 2 * HOUR, true), (t0 + HOUR / 2, false)] {
+        assert_eq!(
+            asleep_throughout(&mut tx, &deleted, from, t0 + 6 * HOUR)
+                .await
+                .unwrap(),
+            asleep
+        );
+    }
+    tx.rollback().await.unwrap();
 
     // A resume inside the segment is the account's own use.
     lifecycle(&pool, &ws, "resume", "ready", t0 + 8 * HOUR).await;

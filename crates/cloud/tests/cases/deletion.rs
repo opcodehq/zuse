@@ -121,6 +121,10 @@ async fn permanent_delete_purges_archives_and_ciphertext_then_keeps_a_content_fr
         "workspaces/ws-alice/history".into(),
         b"other account".to_vec(),
     );
+    // Its last sleep outlives it: billing settles the chat's last day later.
+    let slept = chrono::Utc::now().timestamp_millis();
+    sqlx::query("INSERT INTO zuse_rust_lifecycle_operations(operation_id,workspace_id,command_id,generation,source_machine_id,storage_incarnation_id,action,phase,provider_effects,created_at,updated_at) VALUES('last-sleep','ws-bob','last-sleep',1,'m','i','pause','paused',jsonb_build_object('timings',jsonb_build_object('paused',$1::bigint)),$1,$1)")
+        .bind(slept).execute(&f.api.pool).await.unwrap();
     let value = f.delete("delete-retired-workspace").await;
     assert_eq!(value["state"], "deleting");
     assert_eq!(value["deletion"]["phase"], "providers");
@@ -162,6 +166,7 @@ async fn permanent_delete_purges_archives_and_ciphertext_then_keeps_a_content_fr
     assert_eq!(row["branch"], "");
     assert_eq!(row["base_ref"], "");
     assert!(row["request_config"].get("recoveryArchive").is_none());
+    assert_eq!(row["request_config"]["asleepSince"], slept);
     assert!(
         row["request_config"]
             .get("runtimeBootstrapReceipt")
@@ -219,7 +224,10 @@ async fn permanent_delete_purges_archives_and_ciphertext_then_keeps_a_content_fr
     );
     // A delayed create retry with the original idempotency key cannot recreate deleted content.
     let (status,refused)=runtime_post_for_url(&format!("{}/v1/cloud/workspaces",f.api.origin),"bob",&json!({"idempotencyKey":"ws-bob","projectId":"create-project","providerId":"boxd","agent":"claude","agentConnectionId":"connection-bob","model":"fixture","baseRef":"main","branch":"late-create","firstMessage":"Do not resurrect"})).await;
-    assert_eq!((status, refused["error"].as_str()), (409, Some("cloud_workspace_deleted")));
+    assert_eq!(
+        (status, refused["error"].as_str()),
+        (409, Some("cloud_workspace_deleted"))
+    );
 
     sqlx::query("UPDATE api_cloud_workspaces SET deletion_tombstone_expires_at=0 WHERE workspace_id='ws-bob'").execute(&f.api.pool).await.unwrap();
     assert_eq!(

@@ -402,8 +402,13 @@ impl RuntimeControl {
         let complete = match deletion["phase"].as_str() {
             Some("metadata") => {
                 effects.purge()?;
+                let asleep_since =
+                    crate::billing::unsettled::asleep_since(&mut tx, &job.resource_id).await?;
                 purge_metadata(&mut tx, &job.resource_id).await?;
-                let config = tombstone_config(&row, job.generation, &deletion["operation_id"]);
+                let mut config = tombstone_config(&row, job.generation, &deletion["operation_id"]);
+                if let Some(at) = asleep_since {
+                    config["asleepSince"] = json!(at);
+                }
                 sqlx::query("UPDATE api_cloud_workspaces SET state='deleted',desired_state='deleted',status_code='deleted',runtime_state='offline',provider_sandbox_id=NULL,runtime_boot_token_hash=NULL,runtime_boot_token_expires_at=NULL,runtime_credential_hash=NULL,wrapped_transcript_key=NULL,request_config=$2,branch='',base_ref='',archive_requested_at=NULL,archive_delete_at=NULL,deleted_at=$3,deletion_tombstone_expires_at=$4,revision=revision+1,updated_at=GREATEST(updated_at+1,$3),next_action_at=9007199254740991 WHERE workspace_id=$1").bind(&job.resource_id).bind(config).bind(now).bind(now+TOMBSTONE_MS).execute(&mut *tx).await?;
                 if row.get("idempotency_key").is_some() {
                     sqlx::query(
