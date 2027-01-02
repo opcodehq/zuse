@@ -258,6 +258,36 @@ object ToolPresentation {
                 }
         }
     }
+
+    /**
+     * What an Intern is doing, in the web's words (`activityLabel` in turn-activity.ts): never a
+     * tool's name or its input.
+     */
+    fun internDoing(groups: List<TranscriptGroup>): String {
+        val last = groups.lastOrNull() ?: return "Thinking"
+        if (last.agents) return if (SubagentGroup(last, live = true).running) "Delegating" else "Thinking"
+        if (!last.isActivity)
+            return if (last.rows.first().message.role == "assistant") "Writing" else "Thinking"
+        val current = last.rows.lastOrNull { it.running } ?: return "Thinking"
+        return when (category(step(current.message))) {
+            Category.Command -> "Running command"
+            Category.Read -> "Reading files"
+            Category.Write -> "Writing files"
+            Category.Edit -> "Editing files"
+            Category.Search -> "Searching files"
+            Category.WebSearch -> "Searching the web"
+            Category.Fetch -> "Fetching page"
+            Category.Agent -> "Delegating"
+            Category.Plan,
+            Category.Tool -> "Working"
+        }
+    }
+
+    /** The work finished so far, without failures; null when there is only thought or a first step. */
+    fun finished(rows: List<TranscriptRow>): String? =
+        rows.filter { it.message.kind == "tool_use" && !it.running }
+            .takeIf { it.isNotEmpty() }
+            ?.let { summary(it, failures = false) }
 }
 
 /** A tool call joined to its output, when a host reports them separately. */

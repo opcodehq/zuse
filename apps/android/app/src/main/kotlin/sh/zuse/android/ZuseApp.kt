@@ -1333,10 +1333,13 @@ private fun LiveTranscript(workspace: WorkspaceViewModel, session: Session, modi
                     if (
                         preparing ||
                             workspace.activeTurnId != null &&
-                                groups.lastOrNull()?.let {
-                                    if (it.agents) SubagentGroup(it, live = true).running
-                                    else it.isActivity && it.hasRunningTool
-                                } != true
+                                // An Intern's row always says what it's doing, until it asks you.
+                                if (coordinator != null) workspace.interactions.isEmpty()
+                                else
+                                    groups.lastOrNull()?.let {
+                                        if (it.agents) SubagentGroup(it, live = true).running
+                                        else it.isActivity && it.hasRunningTool
+                                    } != true
                     )
                         item("working") {
                             Row(
@@ -1350,7 +1353,8 @@ private fun LiveTranscript(workspace: WorkspaceViewModel, session: Session, modi
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                                 Text(
-                                    "Working…",
+                                    if (coordinator != null) ToolPresentation.internDoing(groups)
+                                    else "Working…",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -1486,6 +1490,7 @@ private fun LiveTranscript(workspace: WorkspaceViewModel, session: Session, modi
                                         (workspace.activeTurnId != null && group == lastGroup),
                                 client = workspace.paneClient,
                                 since = turnStart.takeIf { groups.indexOf(group) > lastUser },
+                                intern = coordinator != null,
                             )
                             return@items
                         }
